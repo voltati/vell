@@ -3,12 +3,13 @@
   if (window.webkit?.messageHandlers?.blood) return;
   const limit = 4 * 1024 * 1024;
   const queue = [];
-  let socket, connectedBefore = false;
+  let socket, connectedBefore = false, chat = "";
   const tell = data => window.receive?.({ kind: "notice", data });
 
   function post(message) {
     if (message.op === "copy") { navigator.clipboard?.writeText(message.data); return; }
-    const text = JSON.stringify(message);
+    // Name the chat on this screen: the PC may have switched since.
+    const text = JSON.stringify(chat ? { chat, ...message } : message);
     if (new TextEncoder().encode(text).length >= limit) {
       tell("That is too large to send from here (over 4 MB).");
       return;
@@ -21,11 +22,15 @@
     socket = new WebSocket((location.protocol === "http:" ? "ws://" : "wss://") + location.host + "/bridge");
     socket.onopen = () => {
       // After a gap the screen may be stale, so ask for everything again.
-      if (connectedBefore) { queue.length = 0; socket.send('{"op":"ready"}'); }
+      if (connectedBefore) socket.send('{"op":"ready"}');
       connectedBefore = true;
       for (const text of queue.splice(0)) socket.send(text);
     };
-    socket.onmessage = event => window.receive?.(JSON.parse(event.data));
+    socket.onmessage = event => {
+      const message = JSON.parse(event.data);
+      if (message.kind === "state") chat = JSON.parse(message.data).selected || "";
+      window.receive?.(message);
+    };
     socket.onclose = () => {
       tell("Reconnecting…");
       setTimeout(async () => {
@@ -37,6 +42,11 @@
       }, 2000);
     };
   }
+
+  // A phone that slept may hold a connection that only looks open.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && socket.readyState === WebSocket.OPEN) socket.close();
+  });
 
   window.webkit = { messageHandlers: { blood: { postMessage: post } } };
   document.body.classList.add("remote");

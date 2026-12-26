@@ -6,27 +6,29 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../view/remote.js"), "utf8");
 
 function load({ desktop = false, signedOut = false, local = false } = {}) {
-  const sockets = [], timers = [], got = [], copied = [], moved = [], classes = [];
+  const sockets = [], timers = [], got = [], copied = [], moved = [], classes = [], listeners = {};
   class Socket {
     static OPEN = 1;
     constructor(url) { this.url = url; this.sent = []; this.readyState = 0; sockets.push(this); }
     send(text) { this.sent.push(text); }
     open() { this.readyState = 1; this.onopen(); }
     drop() { this.readyState = 3; this.onclose(); }
+    close() { this.drop(); }
   }
   const window = { receive: message => got.push(message) };
   if (desktop) window.webkit = { messageHandlers: { blood: {} } };
   const context = {
     window, WebSocket: Socket, TextEncoder, JSON,
     location: { protocol: local ? "http:" : "https:", host: "pc.tail.ts.net", replace: to => moved.push(to) },
-    document: { body: { classList: { add: name => classes.push(name) } } },
+    document: { visibilityState: "visible", body: { classList: { add: name => classes.push(name) } },
+      addEventListener: (name, run) => { listeners[name] = run; } },
     navigator: { clipboard: { writeText: async text => copied.push(text) } },
     setTimeout: (run, ms) => timers.push({ run, ms }),
     fetch: async () => ({ type: signedOut ? "opaqueredirect" : "basic" }),
   };
   vm.runInNewContext(source, context);
   const send = message => window.webkit.messageHandlers.blood.postMessage(message);
-  return { window, sockets, timers, got, copied, moved, classes, send };
+  return { window, sockets, timers, got, copied, moved, classes, send, listeners };
 }
 
 const tests = {
@@ -71,6 +73,34 @@ const tests = {
     page.send({ op: "prompt", data: "ä".repeat(2.1 * 1024 * 1024) });
     assert.deepEqual(page.sockets[0].sent, []);
     assert.match(page.got.at(-1).data, /too large/);
+  },
+  "messages name the chat that was on screen"() {
+    const page = load();
+    page.sockets[0].open();
+    page.sockets[0].onmessage({ data: JSON.stringify({ kind: "state", data: JSON.stringify({ selected: "/p#2" }) }) });
+    page.send({ op: "prompt", data: "hi" });
+    assert.equal(JSON.parse(page.sockets[0].sent[0]).chat, "/p#2");
+  },
+  async "a message typed while disconnected is sent afterwards"() {
+    const page = load();
+    page.sockets[0].open();
+    page.sockets[0].drop();
+    page.send({ op: "prompt", data: "later" });
+    page.timers[0].run();
+    await new Promise(resolve => setImmediate(resolve));
+    page.sockets[1].open();
+    assert.deepEqual(page.sockets[1].sent.map(text => JSON.parse(text).op), ["ready", "prompt"]);
+  },
+  async "waking the phone reconnects at once"() {
+    const page = load();
+    page.sockets[0].open();
+    page.listeners.visibilitychange();
+    page.send({ op: "prompt", data: "awake" });
+    assert.deepEqual(page.sockets[0].sent, []);
+    page.timers[0].run();
+    await new Promise(resolve => setImmediate(resolve));
+    page.sockets[1].open();
+    assert.equal(page.sockets[1].sent.length, 2);
   },
   "copy uses this device's clipboard"() {
     const page = load();

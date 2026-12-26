@@ -781,3 +781,14 @@ test "sent images are remembered and pasted ones are removed" {
     assert sent.contains("paste")
     assert !sent.contains("skipped")
 }
+
+test "a remote message goes to the chat its sender saw" {
+    let saved = Saved {
+        projects: [Project { id: "/a", root: "/a" }, Project { id: "/b", root: "/b" }],
+        selected: "/b"
+    }
+    let app = App { saved: move saved, connections: [], state_file: "", state_root: "" }
+    assert target_chat(app, "/a").unwrap_or(9) == 0
+    assert target_chat(app, "").unwrap_or(9) == 1
+    assert target_chat(app, "/gone").is_none()
+}

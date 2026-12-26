@@ -182,7 +182,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
             }
         }
         _ => {
-            if selected(app) is .Some(index) { project_action(mut app, index, op, data, request) }
+            if target_chat(app, property(request, "chat")) is .Some(index) { project_action(mut app, index, op, data, request) }
         }
     }
 }

@@ -22,7 +22,7 @@ static const char *const ALLOWED[] = {
     "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "addRef", "deleteRef", NULL};
 
 /* The view sends these by itself, so refusing them is not news. */
-static const char *const QUIET[] = {"uiPrefs", "focus", "vimMode", "vimKey", "terminalResize", "remote", "hidePreview", NULL};
+static const char *const QUIET[] = {"uiPrefs", "focus", "vimMode", "vimKey", "terminalResize", "remote", "hidePreview", "chatView", "fold", "moveChat", NULL};
 
 static const char LOGIN_PAGE[] =
     "<!doctype html><meta charset=utf-8><meta name=apple-mobile-web-app-capable content=yes>"
@@ -241,7 +241,15 @@ static void connected(SoupServer *unused_server, SoupServerMessage *message, con
     (void)path;
     (void)unused;
     soup_websocket_connection_set_max_incoming_payload_size(client, MAX_MESSAGE);
-    soup_websocket_connection_set_keepalive_interval(client, 30);
+#if SOUP_CHECK_VERSION(3, 8, 0)
+    /* Without this libsoup closes the connection at 128 KiB, less than one photo. */
+    soup_websocket_connection_set_max_total_message_size(client, MAX_MESSAGE);
+#endif
+    /* A sleeping phone stops answering; dropping it frees what is queued for it. */
+    soup_websocket_connection_set_keepalive_interval(client, 20);
+#if SOUP_CHECK_VERSION(3, 6, 0)
+    soup_websocket_connection_set_keepalive_pong_timeout(client, 10);
+#endif
     g_signal_connect(client, "message", G_CALLBACK(received), NULL);
     g_signal_connect(client, "closed", G_CALLBACK(gone), NULL);
     clients = g_list_prepend(clients, g_object_ref(client));
@@ -291,10 +299,37 @@ void web_stop(void) {
     g_clear_pointer(&root, g_free);
 }
 
+/* The state carries the stored API keys. The remote view cannot edit them, so it never gets them. */
+static char *without_keys(const char *text) {
+    g_autoptr(JsonParser) outer = json_parser_new();
+    g_autoptr(JsonParser) inner = json_parser_new();
+    if (!json_parser_load_from_data(outer, text, -1, NULL)) return NULL;
+    JsonObject *message = json_node_get_object(json_parser_get_root(outer));
+    if (!json_parser_load_from_data(inner, json_object_get_string_member_with_default(message, "data", ""), -1, NULL))
+        return NULL;
+    JsonNode *state = json_parser_get_root(inner);
+    if (!state || !JSON_NODE_HOLDS_OBJECT(state)) return NULL;
+    JsonNode *bindings = json_object_get_member(json_node_get_object(state), "bindings");
+    if (bindings && JSON_NODE_HOLDS_ARRAY(bindings)) {
+        JsonArray *list = json_node_get_array(bindings);
+        for (guint i = 0; i < json_array_get_length(list); ++i)
+            json_object_set_string_member(json_array_get_object_element(list, i), "api_key", "");
+    }
+    g_autofree char *data = json_to_string(state, FALSE);
+    json_object_set_string_member(message, "data", data);
+    return json_to_string(json_parser_get_root(outer), FALSE);
+}
+
 /* Terminal output stays on the PC: the remote view has no terminal. */
 void web_broadcast(const char *json, size_t length) {
-    if (!clients || g_strstr_len(json, (gssize)MIN(length, 64), "\"kind\":\"terminalData\"")) return;
+    if (!clients || g_strstr_len(json, (gssize)MIN(length, 64), "\"kind\":\"terminal")) return;
     g_autofree char *text = g_utf8_make_valid(json, (gssize)length);
+    if (g_str_has_prefix(text, "{\"kind\":\"state\"")) {
+        char *clean = without_keys(text);
+        if (!clean) return; /* rather nothing than a key */
+        g_free(text);
+        text = clean;
+    }
     for (GList *item = clients; item; item = item->next)
         if (soup_websocket_connection_get_state(item->data) == SOUP_WEBSOCKET_STATE_OPEN)
             soup_websocket_connection_send_text(item->data, text);

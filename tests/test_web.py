@@ -104,8 +104,13 @@ class Web(unittest.TestCase):
 
     def send(self, s, text):
         data, mask = text.encode(), os.urandom(4)
-        size = bytes([0x80 | len(data)]) if len(data) < 126 else bytes([0x80 | 126]) + struct.pack(">H", len(data))
-        s.sendall(b"\x81" + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        if len(data) < 126:
+            size = bytes([0x80 | len(data)])
+        elif len(data) < 65536:
+            size = bytes([0x80 | 126]) + struct.pack(">H", len(data))
+        else:
+            size = bytes([0x80 | 127]) + struct.pack(">Q", len(data))
+        s.sendall(b"\x81" + size + mask + bytes(map(int.__xor__, data, mask * (len(data) // 4 + 1))))
 
     def receive(self, s):
         def exactly(n):
@@ -119,6 +124,8 @@ class Web(unittest.TestCase):
         first, size = exactly(2)
         if size == 126:
             size = struct.unpack(">H", exactly(2))[0]
+        elif size == 127:
+            size = struct.unpack(">Q", exactly(8))[0]
         payload = exactly(size)
         if first & 0x0F == 8:
             raise ConnectionError("closed")
@@ -180,9 +187,28 @@ class Web(unittest.TestCase):
             self.send(s, '{"op":"%s"}' % op)
             self.assertEqual(json.loads(self.receive(s)), {"op": op})
 
+    def test_photo_sized_message_arrives(self):
+        _, s = self.upgrade(self.cookie())
+        self.send(s, '{"op":"addRef","data_url":"%s"}' % ("A" * 2_000_000))
+        self.assertGreater(len(self.receive(s)), 2_000_000)
+
+    def test_api_keys_stay_on_the_pc(self):
+        _, s = self.upgrade(self.cookie())
+        self.send(s, '{"op":"ready","x":"show-state"}')
+        message = self.receive(s)
+        self.assertNotIn("sk-secret", message)
+        self.assertEqual(json.loads(json.loads(message)["data"]), {"bindings": [{"id": "a", "api_key": ""}], "selected": "p"})
+
+    def test_silent_client_is_dropped(self):
+        _, s = self.upgrade(self.cookie())
+        s.settimeout(40)
+        started = time.time()
+        while s.recv(4096):  # pings arrive and are never answered
+            self.assertLess(time.time() - started, 35)
+
     def test_refused_action_says_so(self):
         _, s = self.upgrade(self.cookie())
-        for op in ("uiPrefs", "focus", "hidePreview", "newSession"):  # the view sends all but the last on its own
+        for op in ("uiPrefs", "focus", "hidePreview", "chatView", "fold", "moveChat", "newSession"):  # only the last is worth a notice
             self.send(s, '{"op":"%s"}' % op)
         self.assertEqual(json.loads(self.receive(s)), {"kind": "notice", "data": "That can only be done on the PC."})
         self.send(s, '{"op":"ready"}')

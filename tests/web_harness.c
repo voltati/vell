@@ -6,8 +6,16 @@
 #include "../web.h"
 
 static void sink(const char *json, size_t length) {
-    const char *secret = "{\"kind\":\"terminalData\",\"data\":\"secret\"}";
-    web_broadcast(secret, strlen(secret));
+    static const char *const hidden[] = {"terminal", "terminalReady", "terminalExit"};
+    for (size_t i = 0; i < G_N_ELEMENTS(hidden); ++i) {
+        g_autofree char *secret = g_strdup_printf("{\"kind\":\"%s\",\"key\":\"p\",\"data\":\"secret\"}", hidden[i]);
+        web_broadcast(secret, strlen(secret));
+    }
+    if (strstr(json, "show-state")) {
+        const char *state = "{\"kind\":\"state\",\"key\":\"\",\"data\":\"{\\\"bindings\\\":[{\\\"id\\\":\\\"a\\\",\\\"api_key\\\":\\\"sk-secret\\\"}],\\\"selected\\\":\\\"p\\\"}\"}";
+        web_broadcast(state, strlen(state));
+        return;
+    }
     web_broadcast(json, length);
 }
 

@@ -896,6 +896,11 @@ priv fn selected(app: App) -> Option<u64> {
     project_index(app, app.saved.selected)
 }
 
+/// A remote message names the chat its sender saw; the PC's own messages do not.
+priv fn target_chat(app: App, chat: str) -> Option<u64> {
+    if chat.is_empty() { selected(app) } else { project_index(app, chat) }
+}
+
 priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
     let root = resolve(path)
     if root.is_empty() || kind(root) != 1 {

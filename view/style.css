@@ -2625,7 +2625,7 @@ dialog button, dialog input:not([type="checkbox"]):not([type="range"]), dialog s
 /* In a browser: controls that only act on the PC are not offered. */
 body.remote :is(#remote-open, #new-project-open, #open-project, #sidebar-add, #first-new-project, #first-project,
   #skills, #plugins, #bindings, #a11y-open, #workbar-terminal, #terminal-panel, #split-terminal, #split-work,
-  .inspection, #voice-btn, #export-md, #mcp-open, #access-group, #env-group) { display: none !important; }
+  .inspection, #voice-btn, #export-md, #mcp-open, #env-group) { display: none !important; }
 body:not(.remote) #attach-image { display: none; }
 
 body.remote .conversation { flex: 1 1 auto; }
@@ -2640,3 +2640,5 @@ body.remote :is(#panel-toggle, #new-session) { display: none !important; }
   body.remote #sidebar-toggle { width: 44px; height: 44px; }
   body.remote :is(textarea, input, select) { font-size: 16px; }
 }
+/* The level is shown, so a Full-access chat is not prompted blindly; it is changed on the PC. */
+body.remote #access-mode { pointer-events: none; }
