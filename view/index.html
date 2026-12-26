@@ -159,7 +159,7 @@
               <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
               <form id="prompt">
                 <label class="sr-only" for="prompt-text">Message your agent</label>
-                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? Type / for commands, @ for files · Ctrl+Enter to send"></textarea>
+                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? Type / for commands, @ for files · Enter to send, Shift+Enter for a new line"></textarea>
                 <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
                 <button type="submit" class="primary" id="send">Send <span aria-hidden="true">▸</span></button>
               </form>
@@ -753,7 +753,9 @@
     <form method="dialog" class="dialog-header"><h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2><button aria-label="Close keyboard shortcuts">Close</button></form>
     <table class="shortcuts-table">
       <tbody>
-        <tr><th><kbd>Ctrl</kbd> + <kbd>Enter</kbd></th><td>Send prompt</td></tr>
+        <tr><th><kbd>Enter</kbd></th><td>Send prompt</td></tr>
+        <tr><th><kbd>Shift</kbd> + <kbd>Enter</kbd></th><td>Insert a new line in the prompt</td></tr>
+        <tr><th><kbd>Tab</kbd></th><td>Complete the highlighted command or file mention</td></tr>
         <tr><th><kbd>Ctrl</kbd> + <kbd>`</kbd></th><td>Toggle &amp; focus Terminal</td></tr>
         <tr><th><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>`</kbd></th><td>New terminal tab</td></tr>
         <tr><th><kbd>Ctrl</kbd> + <kbd>M</kbd></th><td>Toggle voice-to-text dictation</td></tr>

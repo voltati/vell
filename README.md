@@ -104,7 +104,9 @@ bloodline /path/to/project-a /path/to/project-b
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send prompt |
+| `Enter` | Send prompt |
+| `Shift+Enter` | Insert a new line in the prompt |
+| `Tab` | Complete the highlighted command or file mention |
 | `Ctrl+P` | Command Palette & prompt templates |
 | `Ctrl+Shift+D` | Prompt Dictionary (find better words) |
 | `Ctrl+M` | Toggle voice-to-text dictation |

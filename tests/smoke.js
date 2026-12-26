@@ -80,7 +80,26 @@ async function smoke() {
   savePrefs({ terminal_dock: "right", font_scale: 120, high_contrast: true }, true);
   await wait(() => prefs().terminal_dock === "right" && prefs().font_scale === 120 && prefs().high_contrast, "Could not save view/a11y prefs");
 
-  send("prompt", { data: "Fix the draft save problem." });
+  const prompt = byId("prompt-text");
+  const press = (key, modifiers = {}) => prompt.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers })
+  );
+  prompt.value = "Fix @main";
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  prompt.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(() => !byId("mention-menu").hidden, "File mentions did not open");
+  if (!press("Enter", { shiftKey: true })) throw new Error("Shift+Enter did not allow a new line");
+  if (!press("Enter", { isComposing: true })) throw new Error("Enter interrupted text composition");
+  if (press("Tab") || prompt.value !== "Fix @main.txt ") throw new Error("Tab did not complete the mention");
+
+  const multiline = "Fix @main.txt\nKeep drafts open, and check @main";
+  prompt.value = multiline;
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  prompt.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(() => !byId("mention-menu").hidden, "File mentions did not reopen");
+  if (press("Enter") || prompt.value !== "") throw new Error("Enter did not submit the prompt");
+  await wait(() => project().messages.some(entry => entry.role === "you" && entry.text === multiline),
+    "The submitted prompt did not preserve the new line");
   await wait(() => latest("approval")?.key === a && latest("approval").data.includes("101"), "Codex approval did not appear");
   select(b);
   await wait(() => root() === b, "Could not select the second project");

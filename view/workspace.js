@@ -1821,6 +1821,8 @@ byId("prompt").onsubmit = event => {
   const text = field.value.trim();
   if (!text) return;
   hideSlashMenu();
+  pendingMentionRange = null;
+  hideMentionMenu();
   if (text.startsWith("/") && handleSlashCommand(text)) {
     field.value = "";
     return;
@@ -1832,12 +1834,13 @@ byId("prompt").onsubmit = event => {
 };
 byId("prompt-text").addEventListener("input", () => { updateSlashMenu(); updateMentionMenu(); });
 byId("prompt-text").onkeydown = event => {
+  if (event.isComposing) return;
   const mMenu = byId("mention-menu");
   if (!mMenu.hidden) {
     const items = [...mMenu.querySelectorAll(".slash-item")];
     if (event.key === "ArrowDown") { event.preventDefault(); mentionIndex = (mentionIndex + 1) % items.length; highlightMention(); return; }
     if (event.key === "ArrowUp") { event.preventDefault(); mentionIndex = (mentionIndex - 1 + items.length) % items.length; highlightMention(); return; }
-    if ((event.key === "Tab" || (event.key === "Enter" && !event.ctrlKey && !event.metaKey)) && items[mentionIndex]) {
+    if (event.key === "Tab" && items[mentionIndex]) {
       event.preventDefault();
       items[mentionIndex].click();
       return;
@@ -1870,7 +1873,7 @@ byId("prompt-text").onkeydown = event => {
       return;
     }
   }
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+  if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     byId("prompt").requestSubmit();
   }
