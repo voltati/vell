@@ -520,7 +520,8 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str, lead:
     let claude_perm = if project.access_mode == "full" { "bypassPermissions" } else { "manual" }
     let args: Vec<str> = match project.provider {
         "claude" => ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--permission-mode", claude_perm, "--permission-prompts", "host"]
+            "--verbose", "--include-partial-messages", "--permission-mode", claude_perm, "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio"]
         "antigravity" => if project.access_mode == "full" { ["agy", "acp", "--dangerously-skip-permissions"] } else { ["agy", "acp", "--sandbox"] }
         "opencode" => ["opencode", "acp"]
         "gemini" => ["gemini", "-p", run.prompt.clone(), "--output-format", "text"]
