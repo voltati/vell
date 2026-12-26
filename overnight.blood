@@ -195,6 +195,24 @@ fn local_reply_outcome(reply: str, step: u64, max_steps: u64) -> str {
     if step < max_steps { "retry" } else { "out_of_steps" }
 }
 
+/// Tool calls since the run last changed a file or ran the checks.
+fn local_looking_count(so_far: u64, tool: str, command: str) -> u64 {
+    if tool == "edit_file" || tool == "write_file" { return 0 }
+    if command.contains("blood test") || command.contains("blood check") || command.contains("blood build") { return 0 }
+    so_far + 1
+}
+
+/// A reminder for a local model that only reads or is about to run out of steps, or "".
+fn local_step_nudge(step: u64, max_steps: u64, looking: u64) -> str {
+    if max_steps >= 30 && step + 15 == max_steps {
+        return "15 steps left. Stop exploring: get the code compiling and the tests passing."
+    }
+    if looking > 0 && looking % 20 == 0 {
+        return "You have read or searched $looking times without changing a file or running the tests. Write the change now; the compiler will show what is wrong."
+    }
+    ""
+}
+
 fn git_head(root: str) -> str needs { std.sys.Process } {
     if capture(root, "git", ["rev-parse", "HEAD"]) is .Some(out) { return "${out.stdout.trim()}" }
     ""
@@ -224,6 +242,7 @@ priv fn run_local_agent_sync(
     let timeout_sec = clamp_u64(binding.timeout_sec, 30, 3600)
     let max_steps = clamp_u64(step_budget, 1, 120)
     let consecutive_errors: u64 = 0
+    let looking: u64 = 0
 
     let step: u64 = 0
     while step <= max_steps {
@@ -313,6 +332,7 @@ priv fn run_local_agent_sync(
             } else {
                 consecutive_errors = 0
             }
+            looking = local_looking_count(looking, tc.name, property(args, "command"))
             out.transcript.push("[tool ${tc.name}] ${excerpt(result, 1200)}\n")
             messages.push(LocalMessage {
                 role: "tool",
@@ -324,6 +344,12 @@ priv fn run_local_agent_sync(
                 log_line("[bloodline] stopped after 4 consecutive tool errors")
                 return move out
             }
+        }
+        let nudge = local_step_nudge(step, max_steps, looking)
+        if !nudge.is_empty() {
+            out.transcript.push("[reminder] $nudge\n")
+            log_line("[bloodline] reminder: $nudge")
+            messages.push(LocalMessage { role: "user", content: nudge })
         }
     }
     out.transcript.push("Reached max tool step budget ($max_steps).\n")

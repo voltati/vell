@@ -5,9 +5,15 @@ Use only what this reference, `blood guide <topic>` (run_command) or the existin
 To find a std function: `blood map --sig std/text.blood` (or another std file), inside the package folder.
 
 ## Workflow
-1. After each edit run `blood test` in the folder that holds `package.blood`. Read the diagnostic and fix it first.
-2. Test the awkward inputs too: empty text, one item, non-ASCII letters, and non-ASCII punctuation such as `—` `…` `«`.
-3. Before you finish, reread your comments: they may claim only what the code does.
+1. Find the place with search_code, then read only the lines around it. Do not read whole files or reread them.
+2. Write the code early: the compiler shows what is wrong faster than more reading does.
+3. After each edit run `blood test` in the folder that holds `package.blood`. Read the diagnostic and fix it first.
+4. There is no `let mut`: every `let` can be changed, `let n: u64 = 0` then `n += 1`.
+5. A failed `assert a == b` prints `"left" != "right"`: left is `a`, what the code returned. Work out the right
+   answer by hand from the task text. Never copy the program's output into a test's expectation to make it pass.
+6. Test the awkward inputs too: empty text, one item, non-ASCII letters, and non-ASCII punctuation such as `—` `…` `«`.
+7. Before you finish, go through the task sentence by sentence and check the code does each one.
+8. Then reread your comments: they may claim only what the code does.
 
 ## Characters and text
 Never classify or lower-case text byte by byte: a byte of `ä` or `—` is not a character. Use
@@ -52,6 +58,17 @@ fn tally(names: Vec<str>) -> Map<str, u64> {
         counts.insert(name.clone(), so_far + 1)
     }
     move counts
+}
+
+/// In a test, `catch` must cover every failure of the call: end it with `_ => ?`.
+test "a failure can be checked" {
+    let got = try {
+        std.num.parse_u64("x")?
+    } catch {
+        std.Malformed { .. } => 7u64
+        _ => ?
+    }
+    assert got == 7u64
 }
 
 test "examples" {

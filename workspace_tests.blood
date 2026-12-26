@@ -868,3 +868,15 @@ test "run diff summary lists only what the run changed" {
         assert run_shell_capture("/tmp", "rm -rf $dir", 30).exit_code == 0
     }
 }
+
+test "a local run is told to stop reading and to watch its step budget" {
+    assert local_step_nudge(5, 80, 5) == ""
+    assert local_step_nudge(30, 80, 20).contains("without changing a file")
+    assert local_step_nudge(30, 80, 21) == ""
+    assert local_step_nudge(65, 80, 0).contains("15 steps left")
+    assert local_step_nudge(5, 20, 0).contains("15 steps left") == false
+    assert local_looking_count(4, "read_file", "") == 5
+    assert local_looking_count(4, "run_command", "grep -n fn app/main.blood") == 5
+    assert local_looking_count(4, "run_command", "cd app && blood test 2>&1 | head") == 0
+    assert local_looking_count(4, "edit_file", "") == 0
+}
