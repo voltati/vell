@@ -305,6 +305,34 @@ priv fn asset_preview_swarm_svg() -> str {
     move out
 }
 
+priv fn asset_languages_svg() -> str {
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 960 96\" width=\"960\" height=\"96\" role=\"img\" aria-label=\"True source-code breakdown: Blood 49.6%, JavaScript 26.7%, CSS 8.9%, HTML 8.8%, C 3.6%, Python 1.3%, Shell 1.0%\">\n"
+    out.push("  <rect width=\"960\" height=\"96\" fill=\"#0a0a0a\"/><rect x=\"0.5\" y=\"0.5\" width=\"959\" height=\"95\" fill=\"none\" stroke=\"#2a2826\"/>\n")
+    out.push("  <g font-family=\"ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace\">\n")
+    out.push("    <text x=\"20\" y=\"24\" fill=\"#f2f0eb\" font-size=\"11\" font-weight=\"700\">TRUE SOURCE BREAKDOWN</text>\n")
+    out.push("    <text x=\"940\" y=\"24\" fill=\"#6f6b66\" font-size=\"10\" text-anchor=\"end\">GitHub Linguist does not index .blood yet</text>\n")
+    // Stacked sharp 0px bar: total width = 920px (x=20..940)
+    out.push("    <rect x=\"20\" y=\"34\" width=\"456\" height=\"16\" fill=\"#dc1f3a\"/>\n")
+    out.push("    <rect x=\"476\" y=\"34\" width=\"246\" height=\"16\" fill=\"#e8c547\"/>\n")
+    out.push("    <rect x=\"722\" y=\"34\" width=\"82\" height=\"16\" fill=\"#8ecae6\"/>\n")
+    out.push("    <rect x=\"804\" y=\"34\" width=\"81\" height=\"16\" fill=\"#f07167\"/>\n")
+    out.push("    <rect x=\"885\" y=\"34\" width=\"33\" height=\"16\" fill=\"#9e9a94\"/>\n")
+    out.push("    <rect x=\"918\" y=\"34\" width=\"12\" height=\"16\" fill=\"#3572a5\"/>\n")
+    out.push("    <rect x=\"930\" y=\"34\" width=\"10\" height=\"16\" fill=\"#84e6ae\"/>\n")
+    // Legend
+    out.push("    <rect x=\"20\" y=\"64\" width=\"8\" height=\"8\" fill=\"#dc1f3a\"/><text x=\"34\" y=\"72\" fill=\"#f2f0eb\" font-size=\"10\" font-weight=\"700\">Blood 49.6%</text>\n")
+    out.push("    <rect x=\"124\" y=\"64\" width=\"8\" height=\"8\" fill=\"#e8c547\"/><text x=\"138\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">JavaScript 26.7%</text>\n")
+    out.push("    <rect x=\"258\" y=\"64\" width=\"8\" height=\"8\" fill=\"#8ecae6\"/><text x=\"272\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">CSS 8.9%</text>\n")
+    out.push("    <rect x=\"346\" y=\"64\" width=\"8\" height=\"8\" fill=\"#f07167\"/><text x=\"360\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">HTML 8.8%</text>\n")
+    out.push("    <rect x=\"440\" y=\"64\" width=\"8\" height=\"8\" fill=\"#9e9a94\"/><text x=\"454\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">C 3.6%</text>\n")
+    out.push("    <rect x=\"514\" y=\"64\" width=\"8\" height=\"8\" fill=\"#3572a5\"/><text x=\"528\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">Python 1.3%</text>\n")
+    out.push("    <rect x=\"622\" y=\"64\" width=\"8\" height=\"8\" fill=\"#84e6ae\"/><text x=\"636\" y=\"72\" fill=\"#9e9a94\" font-size=\"10\">Shell 1.0%</text>\n")
+    out.push("    <text x=\"940\" y=\"72\" fill=\"#dc1f3a\" font-size=\"10\" text-anchor=\"end\">311.5 KB Blood · ~2× JS</text>\n")
+    out.push("  </g>\n")
+    out.push("</svg>\n")
+    move out
+}
+
 priv fn regenerate_assets(root: str) -> bool needs { std.sys.Fs } {
     let assets_dir = std.path.join(root, "assets")
     try {
@@ -316,6 +344,7 @@ priv fn regenerate_assets(root: str) -> bool needs { std.sys.Fs } {
         std.sys.write_text(std.path.join(assets_dir, "streaming.svg"), asset_streaming_svg())?
         std.sys.write_text(std.path.join(assets_dir, "preview-workbench.svg"), asset_preview_workbench_svg())?
         std.sys.write_text(std.path.join(assets_dir, "preview-swarm.svg"), asset_preview_swarm_svg())?
+        std.sys.write_text(std.path.join(assets_dir, "languages.svg"), asset_languages_svg())?
         true
     } catch { std.sys.IoError { .. } => false }
 }

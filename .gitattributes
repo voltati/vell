@@ -1,0 +1,4 @@
+*.blood text eol=lf
+view/vendor/** linguist-vendored
+assets/*.svg linguist-generated=true
+blood-workspace.svg linguist-generated=true

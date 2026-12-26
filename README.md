@@ -71,6 +71,10 @@
 </p>
 
 <p align="center">
+  <img src="assets/languages.svg" alt="True source breakdown: Blood 49.6%, JavaScript 26.7%, CSS 8.9%, HTML 8.8%, C 3.6%, Python 1.3%, Shell 1.0%" width="100%">
+</p>
+
+<p align="center">
   <img src="assets/divider.svg" width="100%" alt="" />
 </p>
 
