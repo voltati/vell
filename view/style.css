@@ -656,15 +656,49 @@ details.tool-entry pre.tool-body {
 #prompt textarea { flex: 1; max-height: 150px; }
 #approval {
   margin: 8px;
-  padding: 9px 10px;
+  padding: 7px 10px;
   border: 1px solid var(--red);
   background: var(--surface);
-  overflow: auto;
-  max-height: 150px;
+  display: grid;
+  gap: 6px;
 }
-#approval .approval-title { margin-bottom: 6px; font-weight: bold; }
-#approval .approval-hint { color: var(--muted); font-size: .84em; margin-left: 8px; }
-#approval button { margin: 4px 6px 0 0; }
+#approval .approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+#approval .approval-title {
+  font-weight: bold;
+  font-size: 0.86em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#approval .approval-title.expandable { cursor: pointer; }
+#approval .approval-title.expandable:hover { color: var(--hot); }
+#approval .approval-hint { color: var(--muted); font-size: .84em; margin-left: 8px; font-weight: normal; }
+#approval .approval-full {
+  margin: 0;
+  padding: 7px 9px;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  font-family: var(--mono-font);
+  font-size: 0.78em;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+}
+#approval .approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+#approval button { margin: 0; padding: 3px 10px; font-size: 0.8em; }
 
 /* Inspection tabs & panes */
 .tabs {

@@ -1452,20 +1452,70 @@ function paintApproval(message) {
   const pane = byId("approval");
   pane.hidden = !item.title;
   if (!item.title) { pane.replaceChildren(); return; }
+
+  const rawTitle = String(item.title);
+  const firstLine = rawTitle.split("\n")[0];
+  const isLong = rawTitle.includes("\n") || rawTitle.length > 96;
+  const compactText = isLong
+    ? (firstLine.length > 96 ? firstLine.slice(0, 96) + "…" : firstLine + "…")
+    : firstLine;
+
+  const head = document.createElement("div");
+  head.className = "approval-head";
+
   const title = document.createElement("div");
   title.className = "approval-title";
-  title.textContent = item.title;
+  title.textContent = compactText;
+  if (isLong) {
+    title.classList.add("expandable");
+    title.title = "Click to toggle full context";
+  }
+
   const hint = document.createElement("span");
   hint.className = "approval-hint";
   hint.textContent = "(Alt+Y / Alt+N)";
   title.append(hint);
-  pane.replaceChildren(title, ...(item.options || []).map((option, idx) => {
+  head.append(title);
+
+  let expanded = false;
+  let fullPre = null;
+  let toggleBtn = null;
+  const setExpanded = next => {
+    expanded = next;
+    if (fullPre) fullPre.hidden = !expanded;
+    if (toggleBtn) {
+      toggleBtn.textContent = expanded ? "Collapse" : "Full context";
+      toggleBtn.setAttribute("aria-expanded", String(expanded));
+    }
+    pane.classList.toggle("expanded", expanded);
+  };
+
+  if (isLong) {
+    fullPre = document.createElement("pre");
+    fullPre.className = "approval-full";
+    fullPre.textContent = rawTitle;
+    fullPre.hidden = true;
+    title.onclick = () => setExpanded(!expanded);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  (item.options || []).forEach((option, idx) => {
     const btn = button(option.label, () => send("approvalDecision", { data: option.value }));
     if (idx === 0) btn.classList.add("primary");
     btn.dataset.approvalValue = option.value;
-    return btn;
-  }));
-  announce("Agent requested permission: " + item.title);
+    actions.append(btn);
+  });
+  if (isLong) {
+    toggleBtn = button("Full context", () => setExpanded(!expanded));
+    toggleBtn.classList.add("ghost");
+    toggleBtn.setAttribute("aria-expanded", "false");
+    actions.append(toggleBtn);
+  }
+
+  pane.classList.remove("expanded");
+  pane.replaceChildren(head, ...(fullPre ? [fullPre] : []), actions);
+  announce("Agent requested permission: " + compactText);
 }
 
 /* Splitters (Pointer + Keyboard) */
