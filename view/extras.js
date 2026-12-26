@@ -2,6 +2,8 @@
 let customCommands = [];
 let commandsFor = "";
 let warnedFor = "";
+const activityButtons = new Map();
+let attentionTarget = "";
 
 byId("pref-notify").onchange = event => savePrefs({ notify: event.target.checked }, true);
 
@@ -41,7 +43,7 @@ byId("prompt-text").addEventListener("paste", event => {
 /* Sidebar: projects, their categories and chats. */
 const chatMemory = id => {
   for (const t of [...ensureProjectTabs(id)]) disposeTerminal(id, t.id);
-  for (const store of [projectTabs, activeTermTab, drafts, previewLogs, projectFiles, openToolLogs]) store.delete(id);
+  for (const store of [projectTabs, activeTermTab, chatViews, previewLogs, projectFiles, approvalViews, gitBadges]) store.delete(id);
 };
 
 function sideButton(label, title, action, className) {
@@ -54,11 +56,17 @@ function sideButton(label, title, action, className) {
 
 /* One state per chat, the most urgent first. */
 function chatState(item) {
-  if (item.waiting) return ["waiting", "Waiting for your answer"];
-  if (item.running) return ["working", "Working"];
-  if (item.attention === "failed") return ["failed", "Stopped with an error"];
-  if (item.attention === "done") return ["done", "Finished, not read yet"];
-  return ["idle", ""];
+  return {
+    approval: ["waiting", "Needs you"],
+    pending: ["working", "Starting"],
+    queued: ["queued", "Queued"],
+    running: ["working", "Working"],
+    stopping: ["working", "Stopping"],
+    failed: ["failed", "Failed"],
+    cancelled: ["cancelled", "Cancelled"],
+    finished: [item.attention === "done" ? "done" : "idle", "Finished"],
+    ready: ["idle", "Ready"]
+  }[turnPhase(item)] || ["idle", "Ready"];
 }
 
 function stateDot(item) {
@@ -70,30 +78,28 @@ function stateDot(item) {
 }
 
 function chatMeta(item) {
-  const meta = document.createElement("span");
-  meta.className = "chat-meta";
   const parts = [];
+  if (["waiting", "queued", "failed", "cancelled"].includes(chatState(item)[0])) parts.push(chatState(item)[1]);
   if (item.plan_mode) parts.push("plan");
   if (item.files?.length) parts.push(`±${item.files.length}`);
   if (item.queued?.length) parts.push(`${item.queued.length} queued`);
-  meta.textContent = parts.join(" · ");
-  return meta;
+  return parts.join(" · ");
 }
 
 function chatRow(item, isMain) {
   const id = idOf(item);
-  const active = id === root();
   const row = document.createElement("div");
-  row.className = "project-row" + (active ? " active" : "") + (isMain ? "" : " chat-row");
+  row.className = "project-row" + (isMain ? "" : " chat-row");
+  row.dataset.chatId = id;
   const label = isMain ? displayName(item.root) : (item.title || "Chat");
   const entry = button("", () => send("select", { key: id }));
   entry.className = "project";
   const name = document.createElement("span");
   name.className = "chat-name";
   name.textContent = label;
-  entry.append(stateDot(item), name, chatMeta(item));
-  entry.title = `${isMain ? item.root : label} · ${providerLabel(item.provider)}`;
-  entry.setAttribute("aria-current", String(active));
+  const meta = document.createElement("span");
+  meta.className = "chat-meta";
+  entry.append(stateDot(item), name, meta);
   row.append(entry);
   return row;
 }
@@ -124,27 +130,32 @@ function rowMenu(label, entries) {
   return menu;
 }
 
+const sidebarGroups = new Map();
 function renderSidebar(next) {
-  const open = byId("projects").querySelector("details[open]")?.dataset.key;
   const all = next.projects || [];
+  const container = byId("projects");
+  const owners = new Set(mainProjects(all).map(idOf));
+  for (const [id, group] of sidebarGroups) {
+    if (!owners.has(id)) { group.node.remove(); sidebarGroups.delete(id); }
+  }
   const groups = mainProjects(all).map(home => {
     const owner = idOf(home);
     const chats = all.filter(item => item.parent === owner);
     const categories = home.categories || [];
     const name = displayName(home.root);
+    const topology = JSON.stringify([home.root, home.folded, categories, chats.map(chat => [idOf(chat), chat.title, chat.category])]);
+    const existing = sidebarGroups.get(owner);
+    if (existing?.topology === topology) return existing.node;
     const group = document.createElement("div");
     group.className = "project-group";
+    if (existing) existing.node.replaceWith(group);
+    sidebarGroups.set(owner, { topology, node: group });
     const head = chatRow(home, true);
     const fold = sideButton(home.folded ? "▸" : "▾", `${home.folded ? "Show" : "Hide"} chats of ${name}`,
       () => send("fold", { key: owner, data: home.folded ? "0" : "1" }), "fold");
     fold.setAttribute("aria-expanded", String(!home.folded));
     fold.style.visibility = chats.length || categories.length ? "" : "hidden";
     head.prepend(fold);
-    if (home.folded) {
-      // A folded project still shows the most urgent state among its chats.
-      const urgent = ["waiting", "working", "failed", "done"].map(state => chats.find(chat => chatState(chat)[0] === state)).find(Boolean);
-      if (urgent && chatState(home)[0] === "idle") head.querySelector(".state").replaceWith(stateDot(urgent));
-    }
     head.append(
       sideButton("+", `New chat in ${name}`, () => openChatDialog(home, null, ""), "row-action"),
       rowMenu(`More for ${name}`, [
@@ -155,14 +166,14 @@ function renderSidebar(next) {
           byId("auto-project").value = home.root;
           byId("auto-name").focus();
         }],
-        ["Close project", () => closeChat(home, chats)]
+        ["Close project", () => closeChat(model.projects.find(item => idOf(item) === owner) || home, model.projects.filter(item => item.parent === owner))]
       ]));
     group.append(head);
     const addChat = chat => {
       const row = chatRow(chat, false);
       row.append(rowMenu(`More for ${chat.title || "chat"}`, [
         ["Rename or move", () => openChatDialog(home, chat, chat.category)],
-        ["Close chat", () => closeChat(chat, [])]
+        ["Close chat", () => closeChat(model.projects.find(item => idOf(item) === idOf(chat)) || chat, [])]
       ]));
       group.append(row);
     };
@@ -183,14 +194,31 @@ function renderSidebar(next) {
     }
     return group;
   });
-  byId("projects").replaceChildren(...groups);
-  if (open) [...byId("projects").querySelectorAll("details")].find(menu => menu.dataset.key === open)?.setAttribute("open", "");
+  groups.forEach((group, index) => {
+    if (container.children[index] !== group) container.insertBefore(group, container.children[index] || null);
+  });
+  const items = new Map(all.map(item => [idOf(item), item]));
+  for (const row of container.querySelectorAll("[data-chat-id]")) {
+    const item = items.get(row.dataset.chatId);
+    const active = row.dataset.chatId === root();
+    row.classList.toggle("active", active);
+    const entry = row.querySelector(".project");
+    if (entry.getAttribute("aria-current") !== String(active)) entry.setAttribute("aria-current", String(active));
+    const urgent = item.folded && chatState(item)[0] === "idle"
+      ? ["waiting", "working", "failed", "queued", "done"].map(state => all.find(chat => chat.parent === idOf(item) && chatState(chat)[0] === state)).find(Boolean)
+      : null;
+    const [state, label] = chatState(urgent || item);
+    const dot = entry.querySelector(".state");
+    if (dot.className !== `state state-${state}` || dot.title !== label) dot.replaceWith(stateDot(urgent || item));
+    entry.title = `${item.parent ? item.title || "Chat" : item.root} · ${providerLabel(item.provider)} · ${label}`;
+    updateText(entry.querySelector(".chat-meta"), chatMeta(urgent || item));
+  }
   const select = byId("auto-project");
   const chosen = select.value;
-  select.replaceChildren(...mainProjects(all).map(home => new Option(displayName(home.root), home.root)));
-  select.value = chosen || project()?.root || "";
+  updateOptions(select, mainProjects(all).map(home => [home.root, displayName(home.root)]));
+  updateValue(select, chosen || project()?.root || "");
   if (select.selectedIndex < 0) select.selectedIndex = 0;
-  byId("conversation-title").textContent = project()?.title || "Conversation";
+  updateText(byId("conversation-title"), project()?.title || (project() ? "Main chat" : "Conversation"));
   renderActivity(next);
 }
 
@@ -269,9 +297,23 @@ byId("sidebar-add").onclick = () => send("chooseProject");
 function showPanel(shown) {
   byId("workgrid").classList.toggle("no-panel", !shown);
   byId("panel-toggle").setAttribute("aria-pressed", String(shown));
+  if (!shown) byId("workgrid").dataset.narrowView = "conversation";
   localStorage.setItem("panel", shown ? "1" : "0");
 }
-byId("panel-toggle").onclick = () => showPanel(byId("workgrid").classList.contains("no-panel"));
+byId("panel-toggle").onclick = () => {
+  const grid = byId("workgrid");
+  if (compactWorkspace()) {
+    showPanel(true);
+    grid.dataset.narrowView = "review";
+    byId(`tab-${currentTab}`).focus();
+  } else {
+    showPanel(grid.classList.contains("no-panel"));
+  }
+};
+byId("conversation-back").onclick = () => {
+  byId("workgrid").dataset.narrowView = "conversation";
+  byId("panel-toggle").focus();
+};
 showPanel(localStorage.getItem("panel") !== "0");
 
 /* Plan mode, the agent's task list, waiting messages and context use. */
@@ -476,30 +518,60 @@ function showMcp(output, code) {
 }
 
 /* What is going on elsewhere, and what runs by itself. */
+function focusAttention() {
+  if (attentionTarget !== root()) return;
+  const action = byId("approval").querySelector("[data-approval-value]");
+  if (project()?.waiting || turnPhase(project()) === "approval") {
+    if (!action || byId("approval").hidden) return;
+    action.focus();
+  } else {
+    byId("conversation").focus();
+  }
+  attentionTarget = "";
+}
+function jumpToActivity(states) {
+  const items = states.flatMap(state => model.projects.filter(item => chatState(item)[0] === state));
+  if (!items.length) { announce("No chats need your attention."); return; }
+  const at = items.findIndex(item => idOf(item) === root());
+  const id = idOf(items[(at + 1) % items.length]);
+  if (states.includes("waiting") || states.includes("failed")) {
+    attentionTarget = id;
+    byId("workgrid").dataset.narrowView = "conversation";
+  }
+  if (id !== root()) send("select", { key: id });
+  else focusAttention();
+}
+
 function renderActivity(next) {
   const all = next.projects || [];
-  const groups = [["waiting", "waiting"], ["working", "working"], ["failed", "failed"], ["done", "new"]]
+  const groups = [["waiting", "Need you"], ["working", "working"], ["queued", "queued"], ["failed", "failed"], ["done", "finished"]]
     .map(([state, word]) => [state, word, all.filter(item => chatState(item)[0] === state)])
     .filter(([, , items]) => items.length);
-  byId("activity").hidden = !groups.length;
-  byId("activity").replaceChildren(...groups.map(([state, word, items]) => {
-    const jump = button("", () => {
-      const at = items.findIndex(item => idOf(item) === root());
-      send("select", { key: idOf(items[(at + 1) % items.length]) });
-    });
-    const dot = document.createElement("span");
-    dot.className = `state state-${state}`;
-    jump.append(dot, `${items.length} ${word}`);
-    jump.title = `Go to the next chat that is ${state === "done" ? "finished and unread" : state}`;
-    return jump;
-  }));
+  const activity = byId("activity");
+  activity.hidden = !groups.length;
+  const shown = new Set(groups.map(([state]) => state));
+  for (const [state, entry] of activityButtons) if (!shown.has(state)) entry.remove();
+  groups.forEach(([state, word, items], index) => {
+    let jump = activityButtons.get(state);
+    if (!jump) {
+      jump = button("", () => jumpToActivity([state]));
+      const dot = document.createElement("span");
+      dot.className = `state state-${state}`;
+      dot.setAttribute("aria-hidden", "true");
+      jump.append(dot, document.createElement("span"));
+      jump.title = state === "waiting" ? "Next chat that needs you" : `Next chat: ${word}`;
+      activityButtons.set(state, jump);
+    }
+    updateText(jump.lastElementChild, `${items.length} ${state === "waiting" && items.length === 1 ? "Needs you" : word}`);
+    if (activity.children[index] !== jump) activity.insertBefore(jump, activity.children[index] || null);
+  });
 
   const automations = next.automations || [];
   const active = automations.filter(item => item.enabled && item.schedule !== "manual");
   const foot = byId("sidebar-automations");
   foot.hidden = !automations.length;
   const running = automations.filter(item => item.last_status === "running").length;
-  foot.textContent = `Automations: ${active.length} scheduled${running ? ` · ${running} running` : ""}`;
+  updateText(foot, `Automations: ${active.length} scheduled${running ? ` · ${running} running` : ""}`);
 }
 byId("sidebar-automations").onclick = () => tab("automations");
 byId("new-chat").onclick = () => {

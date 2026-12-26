@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Collect one project's context from every local agent, for a new Bloodline session.
+"""Read local agent history and prepare optional context for a Bloodline project.
 
 Reads Claude Code, Codex and Antigravity history, their rule and memory files and
 ~/.config/bloodline/context.md. --export also writes an archive of all conversations,
 an index of installed skills and any web chat exports (ChatGPT, claude.ai, Gemini)
-placed in ~/.local/share/bloodline/exports. Prints a capped <bloodline-context> block.
+placed in ~/.local/share/bloodline/exports. --preview returns individually selectable
+excerpts without exporting or modifying the source logs.
 """
 import argparse
+import heapq
 import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import zipfile
 from collections import Counter
@@ -51,7 +52,9 @@ def records(path):
         with open(path, errors="replace") as lines:
             for line in lines:
                 try:
-                    yield json.loads(line)
+                    record = json.loads(line)
+                    if isinstance(record, dict):
+                        yield record
                 except ValueError:
                     continue
     except OSError:
@@ -190,6 +193,50 @@ def memory_files(home, root, provider):
 
 def clip(text, limit):
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def context_items(home, root, provider):
+    root = os.path.normpath(root)
+    items = []
+    remaining = TOTAL
+
+    def add(source, content, limit):
+        nonlocal remaining
+        content = SECRET.sub("[redacted]", content).replace("<bloodline-context>", "").replace("</bloodline-context>", "")
+        content = clip(content.strip(), min(limit, remaining)) if remaining > 1 else ""
+        if content:
+            items.append({"id": len(items), "source": source, "content": content})
+            remaining -= len(content)
+
+    preferences = home / ".config/bloodline/context.md"
+    add(str(preferences), read(preferences), NOTES)
+    rule_room = RULES
+    for path, content in (*rule_files(home, root, provider), *memory_files(home, root, provider)):
+        if rule_room <= 1 or len(items) >= 12:
+            break
+        before = remaining
+        add(str(path), content, rule_room)
+        rule_room -= before - remaining
+
+    if root not in (str(home), os.sep):
+        entries = (
+            entry
+            for source in (claude_prompts, codex_prompts, antigravity_prompts)
+            for entry in source(home, root)
+            if len(entry[2]) > 12
+        )
+        recent = heapq.nlargest(REQUESTS * 4, entries)
+        seen = set()
+        for when, agent, content in recent:
+            if content in seen:
+                continue
+            seen.add(content)
+            day = datetime.fromtimestamp(when).strftime("%Y-%m-%d") if when else "Unknown date"
+            add(f"{agent} history · {day} · {root}", content, PROMPT)
+            if len(seen) >= REQUESTS or remaining <= 1:
+                break
+
+    return {"project": root, "provider": provider, "items": items}
 
 
 def build(home, root, provider):
@@ -499,6 +546,7 @@ def main():
     parser.add_argument("--cwd", default=os.getcwd())
     parser.add_argument("--provider", default="")
     parser.add_argument("--export", action="store_true", help="write the archive of all conversations")
+    parser.add_argument("--preview", action="store_true", help="return selectable excerpts for --cwd as JSON")
     parser.add_argument("--list", action="store_true", help="resumable sessions of --cwd as JSON")
     parser.add_argument("--search", default="", help="sessions of any project that mention this text, as JSON")
     parser.add_argument("--dump", default="", help="the messages of the session with this id, as JSON")
@@ -510,15 +558,10 @@ def main():
     if args.export:
         print(f"{export(Path.home())} projects in {archive_dir(Path.home())}")
         return
+    if args.preview:
+        print(json.dumps(context_items(Path.home(), args.cwd, args.provider), ensure_ascii=False))
+        return
     print(build(Path.home(), args.cwd, args.provider), end="")
-    # Refresh the archive without making the new session wait for it.
-    subprocess.Popen(
-        [sys.executable, "-I", os.path.abspath(__file__), "--export"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
 
 
 if __name__ == "__main__":

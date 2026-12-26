@@ -39,12 +39,14 @@ const terminals = new Map();       // key: root + "\0" + tabId -> { root, tab, l
 const projectTabs = new Map();     // root -> [{ id, label }]
 const activeTermTab = new Map();   // root -> tabId
 const termCounter = new Map();     // root -> next numeric id
-const drafts = new Map();
 const previewLogs = new Map();
 const bloodLogs = new Map();
 const catalogs = new Map();        // provider -> { provider, source, options }
 const projectFiles = new Map();    // root -> string[]
-const openToolLogs = new Map();    // root -> Set<number>
+const chatViews = new Map();
+const gitBadges = new Map();
+const selectOptions = new WeakMap();
+const approvalViews = new Map();
 
 const defaultPrefs = {
   terminal_dock: "right",
@@ -95,8 +97,6 @@ const slashCommands = [
   { cmd: "/help", desc: "Open Keyboard Shortcuts" }
 ];
 let slashIndex = 0;
-let openThinkingLogs = new Map();
-
 let model = { projects: [], selected: "", prefs: { ...defaultPrefs } };
 let currentTab = "changes";
 let lastSourcePath = "";
@@ -109,11 +109,41 @@ let lastPrefsJson = "";
 let lastAnalytics = null;
 let prefsTimer = null;
 let lastDialogTrigger = null;
+let chatViewTimer = 0;
+let draftTimer = 0;
 
 function root() { return model.selected; }
 const idOf = item => item.id || item.root;
 const mainProjects = list => (list || []).filter(item => !item.parent);
 function project() { return model.projects.find(item => idOf(item) === root()); }
+function updateText(el, text) { if (el.textContent !== text) el.textContent = text; }
+function updateValue(el, value) { if (el.value !== value) el.value = value; }
+function updateOptions(select, options) {
+  const key = JSON.stringify(options);
+  if (selectOptions.get(select) === key) return;
+  selectOptions.set(select, key);
+  const previous = select.value;
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  if (options.some(([value]) => value === previous)) select.value = previous;
+}
+function chatView(id) {
+  if (!chatViews.has(id)) chatViews.set(id, { open: new Map() });
+  return chatViews.get(id);
+}
+function saveChatView(id, patch) {
+  if (!id) return;
+  const view = chatView(id);
+  Object.assign(view, patch);
+  const { draft, selected_file, inspector_tab, scroll_top } = patch;
+  send("chatView", { key: id, draft, selected_file, inspector_tab, scroll_top });
+}
+function turnPhase(item) {
+  return item?.phase || (item?.waiting ? "approval" : item?.running ? "running" : item?.attention === "failed" ? "failed" : item?.attention === "done" ? "finished" : "ready");
+}
+function busy(item) {
+  return Boolean(item?.running) || ["pending", "running", "approval", "stopping", "queued"].includes(turnPhase(item));
+}
+function can(item, capability, fallback = true) { return item?.capabilities?.[capability] ?? fallback; }
 function prefs() { return { ...defaultPrefs, ...(model.prefs || {}) }; }
 function status(text) { byId("notice").textContent = text; }
 function announce(text) {
@@ -225,7 +255,13 @@ function fitActiveTerminal() {
 }
 
 /* Tabs with WAI-ARIA keyboard support */
-function tab(name) {
+function tab(name, { restore = false } = {}) {
+  if (!byId("pane-" + name)) name = "changes";
+  if (!restore) {
+    showPanel(true);
+    byId("workgrid").dataset.narrowView = "review";
+    if (name !== currentTab) saveChatView(root(), { inspector_tab: name });
+  }
   currentTab = name;
   document.querySelectorAll("#inspection-tabs .tab").forEach(item => {
     const active = item.dataset.tab === name;
@@ -245,7 +281,7 @@ function tab(name) {
   if (name !== "live") send("hidePreview");
   if (name !== "media") pauseMedia();
   if (name !== "motion") cancelAnimationFrame(animPreviewRaf);
-  if (name === "code") send("files");
+  if (name === "code") send("files", { key: root() });
   const item = project();
   if (!item) return;
   if (name === "swarm") { renderSwarm(item); send("swarmTemplates"); }
@@ -278,80 +314,34 @@ function setupTablistKeys(container, getTabs, onSelect) {
 function renderModelPickers(item) {
   const select = byId("model-select");
   const customForm = byId("model-custom-form");
-  const customInput = byId("model-custom");
   const effortSelect = byId("effort-select");
-  const catalog = catalogs.get(item.provider) || { provider: item.provider, source: "preset", options: [] };
+  const catalog = catalogs.get(item.provider) || { options: [] };
   const options = catalog.options || [];
-
-  const fragment = document.createDocumentFragment();
-  const defOpt = document.createElement("option");
-  defOpt.value = "";
-  defOpt.textContent = item.active_model && !item.model
-    ? `Default (${item.active_model})`
-    : "Provider default";
-  fragment.append(defOpt);
-
-  let foundSelected = !item.model;
-  for (const opt of options) {
-    const el = document.createElement("option");
-    el.value = opt.id;
-    el.textContent = opt.is_default ? `${opt.label} (default)` : opt.label;
-    if (opt.id === item.model) foundSelected = true;
-    fragment.append(el);
+  const modelOptions = [["", item.active_model && !item.model ? `Default (${item.active_model})` : "Provider default"]];
+  for (const opt of options) modelOptions.push([opt.id, opt.is_default ? `${opt.label} (default)` : opt.label]);
+  if (item.model && !options.some(opt => opt.id === item.model)) modelOptions.push([item.model, `${item.model} (custom)`]);
+  modelOptions.push(["__custom__", "Custom model…"]);
+  updateOptions(select, modelOptions);
+  if (customForm.hidden) {
+    updateValue(select, item.model || "");
+    updateValue(byId("model-custom"), item.model || "");
   }
-
-  if (item.model && !foundSelected) {
-    const cur = document.createElement("option");
-    cur.value = item.model;
-    cur.textContent = `${item.model} (custom)`;
-    fragment.append(cur);
-  }
-
-  const customOpt = document.createElement("option");
-  customOpt.value = "__custom__";
-  customOpt.textContent = "Custom model…";
-  fragment.append(customOpt);
-
-  select.replaceChildren(fragment);
-  select.value = item.model || "";
-  select.disabled = item.running;
-  byId("model-refresh").disabled = item.running;
-  if (customForm.hidden) customInput.value = item.model || "";
+  select.disabled = busy(item);
+  byId("model-refresh").disabled = busy(item);
 
   const matched = options.find(opt => opt.id === item.model) || options.find(opt => opt.is_default);
-  const efforts = (matched && matched.efforts && matched.efforts.length)
-    ? matched.efforts
-    : (defaultEfforts[item.provider] || ["low", "medium", "high"]);
-
-  const effFrag = document.createDocumentFragment();
-  const effDef = document.createElement("option");
-  effDef.value = "";
-  effDef.textContent = "Default";
-  effFrag.append(effDef);
-  for (const level of efforts) {
-    const el = document.createElement("option");
-    el.value = level;
-    el.textContent = level.charAt(0).toUpperCase() + level.slice(1);
-    effFrag.append(el);
-  }
-  if (item.effort && !efforts.includes(item.effort)) {
-    const curEff = document.createElement("option");
-    curEff.value = item.effort;
-    curEff.textContent = item.effort;
-    effFrag.append(curEff);
-  }
-  effortSelect.replaceChildren(effFrag);
-  effortSelect.value = item.effort || "";
-  effortSelect.disabled = item.running;
+  const efforts = matched?.efforts?.length ? matched.efforts : (defaultEfforts[item.provider] || []);
+  const effortOptions = [["", "Default"], ...efforts.map(level => [level, level[0].toUpperCase() + level.slice(1)])];
+  if (item.effort && !efforts.includes(item.effort)) effortOptions.push([item.effort, item.effort]);
+  updateOptions(effortSelect, effortOptions);
+  updateValue(effortSelect, item.effort || "");
+  byId("effort-group").hidden = !can(item, "effort", efforts.length > 0);
+  effortSelect.disabled = busy(item);
 
   const badge = byId("active-model-badge");
   const shownModel = item.active_model || item.model;
-  if (shownModel) {
-    badge.textContent = item.effort ? `${shownModel} · ${item.effort}` : shownModel;
-    badge.hidden = false;
-  } else {
-    badge.hidden = true;
-  }
+  updateText(badge, shownModel ? (item.effort ? `${shownModel} · ${item.effort}` : shownModel) : "");
+  badge.hidden = !shownModel;
 }
 
 /* Multi-tab Terminal Manager */
@@ -559,252 +549,303 @@ function appendInlineMarkdown(parent, text) {
   if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
+const markdownBlocks = new WeakMap();
 function renderMarkdownBlocks(container, text) {
   const lines = text.split("\n");
+  const previous = markdownBlocks.get(container) || [];
+  const blocks = [];
+  const fence = /^```([\w.+-]*)\s*$/;
+  const heading = /^(#{1,3})\s+(.+)$/;
+  const unordered = /^\s*[-*]\s+/;
+  const ordered = /^\s*\d+\.\s+/;
   let i = 0;
   while (i < lines.length) {
-    const line = lines[i];
-    const fence = line.match(/^```([\w.+-]*)\s*$/);
-    if (fence) {
-      const lang = fence[1] || "code";
-      const codeLines = [];
-      i += 1;
-      while (i < lines.length && !lines[i].startsWith("```")) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
+    const line = lines[i++];
+    const code = line.match(fence);
+    const header = line.match(heading);
+    if (code) {
+      const start = i;
+      while (i < lines.length && !lines[i].startsWith("```")) i += 1;
+      blocks.push({ kind: "code", label: code[1] || "code", text: lines.slice(start, i).join("\n") });
       if (i < lines.length) i += 1;
-      const codeText = codeLines.join("\n");
-      const wrap = document.createElement("div");
-      wrap.className = "md-code";
-      const head = document.createElement("div");
-      head.className = "md-code-head";
-      const tag = document.createElement("span");
-      tag.textContent = lang;
-      const copyBtn = button("Copy", () => copyText(codeText, "Copied code block"));
-      head.append(tag, copyBtn);
-      const pre = document.createElement("pre");
-      const code = document.createElement("code");
-      code.append(highlightCodeBlock(codeText));
-      pre.append(code);
-      wrap.append(head, pre);
-      container.append(wrap);
-      continue;
+    } else if (line.trim() && header) {
+      blocks.push({ kind: header[1].length <= 2 ? "h3" : "h4", text: header[2] });
+    } else if (line.trim() && (unordered.test(line) || ordered.test(line))) {
+      const pattern = unordered.test(line) ? unordered : ordered;
+      const start = i - 1;
+      while (i < lines.length && pattern.test(lines[i])) i += 1;
+      blocks.push({ kind: pattern === unordered ? "ul" : "ol", text: lines.slice(start, i).map(value => value.replace(pattern, "")).join("\n") });
+    } else if (line.trim()) {
+      const start = i - 1;
+      while (i < lines.length && lines[i].trim() && !fence.test(lines[i]) &&
+        !heading.test(lines[i]) && !unordered.test(lines[i]) && !ordered.test(lines[i])) i += 1;
+      blocks.push({ kind: "p", text: lines.slice(start, i).join("\n") });
     }
-    if (!line.trim()) { i += 1; continue; }
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) {
-      const h = document.createElement(heading[1].length <= 2 ? "h3" : "h4");
-      appendInlineMarkdown(h, heading[2]);
-      container.append(h);
-      i += 1;
-      continue;
+  }
+  blocks.forEach((block, index) => {
+    const old = previous[index];
+    if (old?.kind === block.kind && old.text === block.text && old.label === block.label) {
+      block.node = old.node;
+      return;
     }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const ul = document.createElement("ul");
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        const li = document.createElement("li");
-        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*]\s+/, ""));
-        ul.append(li);
-        i += 1;
+    if (block.kind === "code") {
+      const wrap = old?.kind === "code" ? old.node : document.createElement("div");
+      if (!wrap.firstChild) {
+        wrap.className = "md-code";
+        const head = document.createElement("div");
+        head.className = "md-code-head";
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.textContent = "Copy";
+        head.append(document.createElement("span"), copy);
+        const pre = document.createElement("pre");
+        pre.append(document.createElement("code"));
+        wrap.append(head, pre);
       }
-      container.append(ul);
-      continue;
-    }
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const ol = document.createElement("ol");
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const li = document.createElement("li");
-        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
-        ol.append(li);
-        i += 1;
+      updateText(wrap.querySelector(".md-code-head span"), block.label);
+      wrap.querySelector("button").onclick = () => copyText(block.text, "Copied code block");
+      wrap.querySelector("code").replaceChildren(highlightCodeBlock(block.text));
+      block.node = wrap;
+    } else {
+      const el = document.createElement(block.kind);
+      if (block.kind === "ul" || block.kind === "ol") {
+        for (const line of block.text.split("\n")) {
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, line);
+          el.append(li);
+        }
+      } else {
+        appendInlineMarkdown(el, block.text);
       }
-      container.append(ol);
-      continue;
+      block.node = el;
     }
-    const paraLines = [];
-    while (i < lines.length && lines[i].trim() && !lines[i].startsWith("```") &&
-      !/^#{1,3}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i])) {
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    const p = document.createElement("p");
-    appendInlineMarkdown(p, paraLines.join("\n"));
-    container.append(p);
+    if (old && old.node !== block.node) old.node.replaceWith(block.node);
+    else if (!old) container.append(block.node);
+  });
+  for (const block of previous.slice(blocks.length)) block.node.remove();
+  markdownBlocks.set(container, blocks);
+}
+
+function makeEmptyConversation(item) {
+  const wrap = document.createElement("div");
+  wrap.className = "conv-empty-art";
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 380 124");
+  const defs = document.createElementNS(ns, "defs");
+  const pat = document.createElementNS(ns, "pattern");
+  pat.setAttribute("id", "conv-ht");
+  pat.setAttribute("width", "4"); pat.setAttribute("height", "4");
+  pat.setAttribute("patternUnits", "userSpaceOnUse");
+  const r1 = document.createElementNS(ns, "rect");
+  r1.setAttribute("width", "2"); r1.setAttribute("height", "2"); r1.setAttribute("fill", "#dc1f3a");
+  const r2 = document.createElementNS(ns, "rect");
+  r2.setAttribute("x", "2"); r2.setAttribute("y", "2"); r2.setAttribute("width", "1"); r2.setAttribute("height", "1"); r2.setAttribute("fill", "#8f1226");
+  pat.append(r1, r2); defs.append(pat);
+
+  const ring = document.createElementNS(ns, "circle");
+  ring.setAttribute("cx", "190"); ring.setAttribute("cy", "62"); ring.setAttribute("r", "42");
+  ring.setAttribute("fill", "none"); ring.setAttribute("stroke", "#2a2826"); ring.setAttribute("stroke-dasharray", "3 4");
+  const cell = document.createElementNS(ns, "circle");
+  cell.setAttribute("cx", "190"); cell.setAttribute("cy", "62"); cell.setAttribute("r", "26");
+  cell.setAttribute("fill", "url(#conv-ht)"); cell.setAttribute("stroke", "#f2f0eb"); cell.setAttribute("stroke-opacity", "0.3");
+  const core = document.createElementNS(ns, "circle");
+  core.setAttribute("cx", "190"); core.setAttribute("cy", "62"); core.setAttribute("r", "9");
+  core.setAttribute("fill", "#0a0a0a"); core.setAttribute("stroke", "#ff4057");
+
+  const addCallout = (pts, tx, ty, txt, anchor, color) => {
+    const pl = document.createElementNS(ns, "polyline");
+    pl.setAttribute("points", pts); pl.setAttribute("fill", "none"); pl.setAttribute("stroke", color);
+    const t = document.createElementNS(ns, "text");
+    t.setAttribute("x", String(tx)); t.setAttribute("y", String(ty));
+    t.setAttribute("fill", color); t.setAttribute("font-size", "11"); t.setAttribute("text-anchor", anchor);
+    t.textContent = txt;
+    svg.append(pl, t);
+  };
+  svg.append(defs, ring, cell, core);
+  addCallout("166,48 134,30 104,30", 98, 34, providerLabel(item.provider), "end", "#f2f0eb");
+  addCallout("166,76 134,94 104,94", 98, 98, item.active_model || item.model || "default", "end", "#ff4057");
+  addCallout("214,48 246,30 276,30", 282, 34, "/ commands", "start", "#9e9a94");
+  addCallout("214,76 246,94 276,94", 282, 98, "@ file refs", "start", "#9e9a94");
+
+  const empty = document.createElement("p");
+  empty.className = "muted";
+  empty.textContent = "Send a prompt to " + providerLabel(item.provider) + ".";
+  wrap.append(svg, empty);
+  return wrap;
+}
+
+let transcriptChat = "";
+let transcriptRows = [];
+let emptyConversationKey = "";
+let streamFrame = 0;
+let transcriptSequence = 0;
+
+function nearLatest(list) {
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+}
+
+function transcriptPosition(list) {
+  const top = list.getBoundingClientRect().top;
+  const anchor = [...list.children].find(node => node.getBoundingClientRect().bottom > top);
+  return { scroll: list.scrollTop, anchor, offset: anchor ? anchor.getBoundingClientRect().top - top : 0 };
+}
+
+function restoreTranscriptPosition(list, position) {
+  if (position.anchor?.parentElement === list) {
+    list.scrollTop += position.anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - position.offset;
+  } else {
+    list.scrollTop = position.scroll;
   }
 }
 
-function renderConversation(item) {
-  const list = byId("conversation");
-  const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
-  const scroll = list.scrollTop;
-  const messages = (item.messages || []).slice(-250);
-  if (!openToolLogs.has(idOf(item))) openToolLogs.set(idOf(item), new Set());
-  const openSet = openToolLogs.get(idOf(item));
-
-  const hasTools = messages.some(m => m.role === "tool");
-  const toggleToolsBtn = byId("toggle-tools");
-  toggleToolsBtn.hidden = !hasTools;
-  toggleToolsBtn.textContent = openSet.size > 0 ? "Collapse tools" : "Expand tools";
-
-  if (!messages.length) {
-    const wrap = document.createElement("div");
-    wrap.className = "conv-empty-art";
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 380 124");
-    const defs = document.createElementNS(ns, "defs");
-    const pat = document.createElementNS(ns, "pattern");
-    pat.setAttribute("id", "conv-ht");
-    pat.setAttribute("width", "4"); pat.setAttribute("height", "4");
-    pat.setAttribute("patternUnits", "userSpaceOnUse");
-    const r1 = document.createElementNS(ns, "rect");
-    r1.setAttribute("width", "2"); r1.setAttribute("height", "2"); r1.setAttribute("fill", "#dc1f3a");
-    const r2 = document.createElementNS(ns, "rect");
-    r2.setAttribute("x", "2"); r2.setAttribute("y", "2"); r2.setAttribute("width", "1"); r2.setAttribute("height", "1"); r2.setAttribute("fill", "#8f1226");
-    pat.append(r1, r2); defs.append(pat);
-
-    const ring = document.createElementNS(ns, "circle");
-    ring.setAttribute("cx", "190"); ring.setAttribute("cy", "62"); ring.setAttribute("r", "42");
-    ring.setAttribute("fill", "none"); ring.setAttribute("stroke", "#2a2826"); ring.setAttribute("stroke-dasharray", "3 4");
-    const cell = document.createElementNS(ns, "circle");
-    cell.setAttribute("cx", "190"); cell.setAttribute("cy", "62"); cell.setAttribute("r", "26");
-    cell.setAttribute("fill", "url(#conv-ht)"); cell.setAttribute("stroke", "#f2f0eb"); cell.setAttribute("stroke-opacity", "0.3");
-    const core = document.createElementNS(ns, "circle");
-    core.setAttribute("cx", "190"); core.setAttribute("cy", "62"); core.setAttribute("r", "9");
-    core.setAttribute("fill", "#0a0a0a"); core.setAttribute("stroke", "#ff4057");
-
-    const addCallout = (pts, tx, ty, txt, anchor, color) => {
-      const pl = document.createElementNS(ns, "polyline");
-      pl.setAttribute("points", pts); pl.setAttribute("fill", "none"); pl.setAttribute("stroke", color);
-      const t = document.createElementNS(ns, "text");
-      t.setAttribute("x", String(tx)); t.setAttribute("y", String(ty));
-      t.setAttribute("fill", color); t.setAttribute("font-size", "11"); t.setAttribute("text-anchor", anchor);
-      t.textContent = txt;
-      svg.append(pl, t);
-    };
-    svg.append(defs, ring, cell, core);
-    addCallout("166,48 134,30 104,30", 98, 34, providerLabel(item.provider), "end", "#f2f0eb");
-    addCallout("166,76 134,94 104,94", 98, 98, item.active_model || item.model || "default", "end", "#ff4057");
-    addCallout("214,48 246,30 276,30", 282, 34, "/ commands", "start", "#9e9a94");
-    addCallout("214,76 246,94 276,94", 282, 98, "@ file refs", "start", "#9e9a94");
-
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "Send a prompt to " + providerLabel(item.provider) + ".";
-    wrap.append(svg, empty);
-    list.replaceChildren(wrap);
-    return;
-  }
-
-  const showThinking = prefs().show_thinking;
-  if (!openThinkingLogs.has(idOf(item))) openThinkingLogs.set(idOf(item), new Set());
-  const thinkSet = openThinkingLogs.get(idOf(item));
-
-  const BLOOD_THINKING_VERBS = [
-    "Circulating",
-    "Oxygenating context",
-    "Pumping logic",
-    "Checking the pulse",
-    "Clotting edge cases",
-    "Mapping arteries",
-    "Sequencing tokens",
-    "Filtering plasma",
-    "Synthesizing hemoglobin",
-    "Reading the ECG",
-    "Transfusing state",
-    "Running lab work",
-    "Coagulating plan",
-    "Drawing a fresh sample",
-    "Pulsing through code",
-    "Distilling serum",
-    "Scanning marrow",
-    "Calibrating pressure",
-    "Pressurizing pipeline",
-    "Cross-matching types"
-  ];
-  const visibleMessages = showThinking ? messages : messages.filter(m => m.role !== "thinking");
-  let thinkingCounter = 0;
-  const nodes = visibleMessages.map((message, idx) => {
-    if (message.role === "thinking") {
-      const thinkOrder = thinkingCounter++;
-      const seed = (message.text.length + thinkOrder * 7) % BLOOD_THINKING_VERBS.length;
-      const verb = BLOOD_THINKING_VERBS[seed];
-      const details = document.createElement("details");
-      details.className = "thinking-entry";
-      details.open = thinkSet.has(idx);
-      details.addEventListener("toggle", () => {
-        if (details.open) thinkSet.add(idx);
-        else thinkSet.delete(idx);
-      });
-      const summary = document.createElement("summary");
-      const lines = message.text.split("\n");
-      const isLive = item.running && idx === visibleMessages.length - 1;
-      summary.textContent = isLive
-        ? `${verb}…`
-        : `${verb} · ${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
-      const pre = document.createElement("pre");
-      pre.className = "thinking-body";
-      pre.textContent = message.text;
-      details.append(summary, pre);
-      return details;
-    }
-    if (message.role === "tool") {
-      const details = document.createElement("details");
-      details.className = "tool-entry";
-      details.open = openSet.has(idx);
-      details.addEventListener("toggle", () => {
-        if (details.open) openSet.add(idx);
-        else openSet.delete(idx);
-        toggleToolsBtn.textContent = openSet.size > 0 ? "Collapse tools" : "Expand tools";
-      });
-      const summary = document.createElement("summary");
-      const lines = message.text.split("\n");
-      const preview = lines[0].length > 96 ? lines[0].slice(0, 96) + "…" : lines[0];
-      summary.textContent = lines.length > 1
-        ? `Agent activity: ${preview} (${lines.length} lines)`
-        : `Agent activity: ${preview}`;
-      const pre = document.createElement("pre");
-      pre.className = "tool-body";
-      pre.textContent = message.text;
-      details.append(summary, pre);
-      return details;
-    }
-
-    const entry = document.createElement("div");
-    entry.className = "entry";
-    entry.dataset.role = message.role;
-
-    const head = document.createElement("div");
-    head.className = "entry-head";
-    const who = document.createElement("span");
-    who.textContent = {
-      you: "You",
-      agent: providerLabel(message.agent || item.provider),
-      status: "Status"
-    }[message.role] || message.role;
-    head.append(who);
-    if (message.role === "agent" && message.model) {
-      const tag = document.createElement("span");
-      tag.className = "entry-model";
-      tag.textContent = message.model;
-      head.append(tag);
-    }
-    entry.append(head);
-
-    if (message.role === "agent") {
-      const body = document.createElement("div");
+function createTranscriptRow(role) {
+  const details = role === "thinking" || role === "tool";
+  const node = document.createElement(details ? "details" : "article");
+  node.className = details ? `${role}-entry` : "entry";
+  node.dataset.role = role;
+  const heading = document.createElement(details ? "summary" : "header");
+  const body = document.createElement(details ? "pre" : "div");
+  if (details) {
+    body.className = `${role}-body`;
+  } else {
+    heading.className = "entry-head";
+    const speaker = document.createElement("span");
+    speaker.className = "entry-speaker";
+    heading.append(speaker);
+    if (role === "agent") {
+      const modelTag = document.createElement("span");
+      modelTag.className = "entry-model";
+      heading.append(modelTag);
       body.className = "md-body";
-      renderMarkdownBlocks(body, message.text);
-      entry.append(body);
-    } else {
-      entry.append(document.createTextNode(message.text));
     }
-    return entry;
-  });
+  }
+  node.append(heading, body);
+  return { node, heading, body, role };
+}
 
-  list.replaceChildren(...nodes);
-  list.scrollTop = nearEnd ? list.scrollHeight : scroll;
+function updateTranscriptRow(row, message, item, live) {
+  const { node, heading, body, role } = row;
+  if (node.tagName === "DETAILS") {
+    if (row.text !== message.text || row.live !== live) {
+      const lines = message.text.split("\n");
+      const suffix = `${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
+      const preview = lines[0].length > 96 ? lines[0].slice(0, 96) + "…" : lines[0];
+      updateText(heading, role === "thinking" ? (live ? "Thinking…" : `Thinking · ${suffix}`)
+        : `Agent activity: ${preview}${lines.length > 1 ? ` · ${suffix}` : ""}`);
+      updateText(body, message.text);
+    }
+  } else {
+    const speaker = { you: "You", agent: providerLabel(message.agent || item.provider), status: "Status", error: "Error" }[role] || role;
+    updateText(heading.firstElementChild, speaker);
+    if (role === "agent") {
+      const tag = heading.lastElementChild;
+      tag.hidden = !message.model;
+      updateText(tag, message.model || "");
+      if (row.text !== message.text) renderMarkdownBlocks(body, message.text);
+      const turnId = message.turn_id;
+      const review = turnId && (item.reviews || []).find(entry => entry.id === turnId);
+      if (review && !row.review) {
+        row.review = button("Review this turn", () => openTurnReview(turnId));
+        row.review.className = "entry-review ghost";
+        node.append(row.review);
+      }
+      if (row.review) row.review.hidden = !review;
+    } else if (row.text !== message.text) {
+      updateText(body, message.text);
+    }
+  }
+  row.text = message.text;
+  row.live = live;
+  row.agent = message.agent;
+}
+
+function renderConversation(item) {
+  if (streamFrame) cancelAnimationFrame(streamFrame);
+  streamFrame = 0;
+  const id = idOf(item);
+  const list = byId("conversation");
+  const switched = transcriptChat !== id;
+  const follow = switched ? false : nearLatest(list);
+  const view = chatView(id);
+  const position = switched ? { scroll: view.scroll_top ?? item.scroll_top } : transcriptPosition(list);
+  const messages = (item.messages || []).slice(-250);
+  const showThinking = prefs().show_thinking;
+  const visible = messages.filter(message => showThinking || message.role !== "thinking");
+  if (switched) {
+    transcriptChat = id;
+    transcriptRows = [];
+    list.replaceChildren();
+  }
+  if (!messages.length) {
+    const key = `${id}\0${item.provider}\0${item.active_model || item.model || ""}`;
+    if (key !== emptyConversationKey || transcriptRows.length) {
+      list.replaceChildren(makeEmptyConversation(item));
+      emptyConversationKey = key;
+    }
+    transcriptRows = [];
+  } else {
+    emptyConversationKey = "";
+    list.querySelector(".conv-empty-art")?.remove();
+    // Older histories lack entry IDs. A match with a later row identifies a rolled-off prefix.
+    const match = (row, message) => row?.role === message.role && row.agent === message.agent && row.text === message.text;
+    const shift = visible.length && !match(transcriptRows[0], visible[0])
+      ? Math.max(0, transcriptRows.findIndex((row, i) => match(row, visible[0]) && (!visible[1] || match(transcriptRows[i + 1], visible[1])))) : 0;
+    const old = transcriptRows.slice(shift);
+    const messageKeys = new Map();
+    const keyedRows = new Map(old.filter(row => row.keyed).map(row => [row.key, row]));
+    transcriptRows = visible.map((message, index) => {
+      const base = message.id || (message.turn_id ? `${message.turn_id}:${message.role}` : "");
+      const occurrence = messageKeys.get(base) || 0;
+      if (base) messageKeys.set(base, occurrence + 1);
+      const legacy = old[index];
+      const key = base ? `${base}:${occurrence}` : legacy?.role === message.role && !legacy.keyed ? legacy.key : `legacy:${++transcriptSequence}`;
+      let row = base ? keyedRows.get(key) : legacy;
+      if (!row || row.role !== message.role || (row.keyed && row.key !== key)) {
+        row = createTranscriptRow(message.role);
+        if (row.node.tagName === "DETAILS") {
+          const label = message.text.split("\n", 1)[0].slice(0, 96);
+          const expansion = base ? key : `${message.role}:${index}:${label}`;
+          row.node.open = view.open.get(expansion) || false;
+          row.node.addEventListener("toggle", () => {
+            view.open.set(expansion, row.node.open);
+            if (transcriptChat === id) updateToolToggle();
+          });
+        }
+      }
+      row.key = key;
+      row.keyed = Boolean(base);
+      updateTranscriptRow(row, message, item, busy(item) && index === visible.length - 1);
+      return row;
+    });
+    const currentNodes = new Set(transcriptRows.map(row => row.node));
+    for (const node of [...list.children]) if (!currentNodes.has(node)) node.remove();
+    transcriptRows.forEach((row, index) => {
+      if (list.children[index] !== row.node) list.insertBefore(row.node, list.children[index] || null);
+    });
+  }
+  if (follow || (switched && (view.follow ?? position.scroll == null))) list.scrollTop = list.scrollHeight;
+  else restoreTranscriptPosition(list, position);
+  updateToolToggle();
+  updateJumpButton();
+}
+
+function updateToolToggle() {
+  const tools = transcriptRows.filter(row => row.role === "tool");
+  const toggle = byId("toggle-tools");
+  toggle.hidden = !tools.length;
+  updateText(toggle, tools.some(row => row.node.open) ? "Collapse tools" : "Expand tools");
+}
+
+function updateJumpButton() { byId("jump-latest").hidden = nearLatest(byId("conversation")); }
+
+function scheduleConversation(id) {
+  if (id !== root() || streamFrame) return;
+  streamFrame = requestAnimationFrame(() => {
+    streamFrame = 0;
+    const item = project();
+    if (item && idOf(item) === id) renderConversation(item);
+  });
 }
 
 /* Colored Diff Renderer (preserves exact textContent) */
@@ -1034,7 +1075,7 @@ function renderFileTree(rootPath) {
 function renderState(next) {
   const previous = root();
   const changed = previous !== next.selected;
-  if (changed && previous) drafts.set(previous, byId("prompt-text").value);
+  if (changed && previous) saveChatView(previous, { draft: byId("prompt-text").value });
   model = next;
   applyPrefs();
 
@@ -1046,29 +1087,17 @@ function renderState(next) {
   byId("top-project").textContent = item?.root || "";
   maybeShowOnboarding(next);
 
-  // Rebuild provider select options with dynamic API bindings
+  // Update provider select options only when bindings change (preserves focus & option identity)
   const provSel = byId("provider");
-  const baseProviders = [
+  const provOptions = [
     ["codex", "Codex"],
     ["claude", "Claude Code"],
     ["antigravity", "Antigravity"],
     ["gemini", "Gemini CLI"],
-    ["opencode", "OpenCode"]
+    ["opencode", "OpenCode"],
+    ...(next.bindings || []).map(b => ["api:" + b.id, b.label + " (API)"])
   ];
-  const provFrag = document.createDocumentFragment();
-  for (const [val, text] of baseProviders) {
-    const opt = document.createElement("option");
-    opt.value = val;
-    opt.textContent = text;
-    provFrag.append(opt);
-  }
-  for (const b of (next.bindings || [])) {
-    const opt = document.createElement("option");
-    opt.value = "api:" + b.id;
-    opt.textContent = b.label + " (API)";
-    provFrag.append(opt);
-  }
-  provSel.replaceChildren(provFrag);
+  updateOptions(provSel, provOptions);
   renderBindingList(next.bindings || []);
 
   renderSidebar(next);
@@ -1076,13 +1105,15 @@ function renderState(next) {
   if (!item) return;
 
   if (changed) {
-    byId("prompt-text").value = drafts.get(root()) || "";
-    byId("code-path").value = "";
+    const view = chatView(root());
+    const nextDraft = view.draft !== undefined ? view.draft : (item.draft || "");
+    byId("prompt-text").value = nextDraft;
+    byId("code-path").value = item.selected_file || "";
     byId("file-filter").value = "";
     byId("code-current-path").textContent = "No file selected";
     lastSourcePath = "";
-    lastSourceText = "";
-    lastDiffText = "";
+    lastSourceText = null;
+    lastDiffText = null;
     renderCode("");
     renderDiff("");
     byId("files").replaceChildren();
@@ -1795,12 +1826,14 @@ byId("stop").onclick = () => send("stop");
 byId("toggle-tools").onclick = () => {
   const item = project();
   if (!item) return;
-  if (!openToolLogs.has(idOf(item))) openToolLogs.set(idOf(item), new Set());
-  const set = openToolLogs.get(idOf(item));
-  if (set.size > 0) {
-    set.clear();
+  const openMap = chatView(idOf(item)).open;
+  const anyOpen = [...openMap.entries()].some(([k, v]) => v && k.startsWith("tool:"));
+  if (anyOpen) {
+    for (const k of [...openMap.keys()]) { if (k.startsWith("tool:")) openMap.delete(k); }
   } else {
-    (item.messages || []).slice(-250).forEach((m, idx) => { if (m.role === "tool") set.add(idx); });
+    (item.messages || []).slice(-250).forEach((m, idx) => {
+      if (m.role === "tool") openMap.set("tool:" + idx, true);
+    });
   }
   renderConversation(item);
 };

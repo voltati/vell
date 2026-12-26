@@ -3,6 +3,9 @@ namespace workbench
 pub fn main() -> u8 {
     provide { std.sys.Host, Desktop } {
         let arguments = std.os.args()
+        if arguments.len() == 3 && arguments[0] == "--snapshot" {
+            return snapshot_worker(arguments[1], arguments[2])
+        }
         let assets = arguments.get_cloned(0).unwrap_or("")
         if Desktop.init(std.bytes.of_str(assets)) == 0 {
             std.sys.Stdio.eprintln("Bloodline could not open the desktop window or locate its view files.")
@@ -29,7 +32,10 @@ pub fn main() -> u8 {
         clean_stage(app.plugin_import_dir)
         clean_stage(app.skill.stage_root)
         clean_stage(app.plugin.stage_root)
-        for run in app.connections { clean_stage(run.explain_dir) }
+        for run in app.connections {
+            clean_stage(run.snapshot_dir)
+            clean_stage(run.explain_dir)
+        }
         0
     }
 }
@@ -78,6 +84,8 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "addRef" => add_reference(mut app, request)
         "updateRefScope" => update_reference_scope(mut app, request)
         "deleteRef" => delete_reference(mut app, key)
+        "contextShow" | "contextPreview" | "contextUse" | "contextClear" | "contextExport" |
+        "contextSkipImage" | "contextIncludeImage" => context_action(mut app, op, data)
         "focus" => app.focused = data == "1"
         "tick" => run_due_automations(mut app, data, request.u64_or("epoch", 0) ?? 0)
         "previewAnimation" => {
@@ -352,42 +360,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "prompt" => {
             let prompt_text = excerpt(data, 60000)
-            if app.saved.projects[index].running && !app.saved.projects[index].explaining {
-                if find_binding(app.saved, app.saved.projects[index].provider).is_some() {
-                    queue_message(mut app.saved.projects[index], prompt_text)
-                } else {
-                    let text = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, prompt_text)
-                    steer(mut app.saved.projects[index], mut app.connections[index], text)
-                }
-            } else if app.connections[index].stage == "stopping" {
-                // A setting just changed: send as soon as the old process is gone.
-                queue_message(mut app.saved.projects[index], prompt_text)
-            } else if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
-                if !prompt_text.is_empty() && !app.saved.projects[index].running && !app.saved.projects[index].explaining {
-                    // An API call carries no session, so every prompt brings the context along.
-                    let lead = lead_context(app.saved.projects[index])
-                    append_message(mut app.saved.projects[index], "you", prompt_text)
-                    app.saved.projects[index].running = true
-                    app.api_buffers.insert(chat_id(app.saved.projects[index]), "")
-                    start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, "$lead$prompt_text")
-                }
-            } else {
-                if app.saved.prefs.auto_route && !app.saved.projects[index].running {
-                    let hint = recommend_model(app.saved.projects[index].provider, prompt_text)
-                    if app.saved.projects[index].model.is_empty() && app.saved.projects[index].effort.is_empty() {
-                        set_model(mut app.saved.projects[index], mut app.connections[index], hint.model, hint.effort)
-                        let named = if hint.model.is_empty() { "the default model" } else { hint.model.clone() }
-                        notice("Auto-routed to $named (${hint.effort} · ${hint.reason})")
-                    }
-                }
-                let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
-                let lead = if fresh { lead_context(app.saved.projects[index]) } else { "" }
-                title_from_prompt(mut app.saved.projects[index], prompt_text)
-                let text = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, prompt_text)
-                attach_images(mut app, index)
-                start_prompt(mut app.saved.projects[index], mut app.connections[index], text, lead)
-                drop_sent_images(mut app, index)
-            }
+            submit_prompt(mut app, index, prompt_text, property(request, "mode"))
         }
         "exportMarkdown" => {
             let md = export_conversation_markdown(app.saved.projects[index])
@@ -425,17 +398,19 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "gitDiff" => {
             let scope = property(request, "scope")
-            if load_git_changes(mut app.saved.projects[index], scope) {
+            if scope == "turn" {
+                inspect_checkpoint(mut app.saved.projects[index], app.connections[index], "")
+            } else if load_git_changes(mut app.saved.projects[index], scope) {
                 emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Refreshed Git diff.")
             } else {
-                notice("This folder is not a Git repository.")
+                notice("Git comparison unavailable. Check the repository and base branch.")
             }
         }
         "gitCommit" => {
             let msg = property(request, "message")
             if git_commit_all(selected_dir(app), msg) {
-                let _ok = load_git_changes(mut app.saved.projects[index], "head")
+                let _ok = load_git_changes(mut app.saved.projects[index], "uncommitted")
                 emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Committed changes to Git.")
             } else {
@@ -454,24 +429,14 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 return
             }
         }
-        "checkpointInspect" => {
-            let cp_id = property(request, "id")
-            for cp in app.connections[index].checkpoints {
-                if cp.id == cp_id {
-                    app.saved.projects[index].diff = cp.diff.clone()
-                    app.saved.projects[index].files = cp.files.clone()
-                    app.saved.projects[index].summary = "Inspecting checkpoint: ${cp.label} (${cp.files.len()} files)."
-                    break
-                }
-            }
+        "turnInspect" | "checkpointInspect" => {
+            inspect_checkpoint(mut app.saved.projects[index], app.connections[index], property(request, "id"))
         }
-        "checkpointRevert" => {
-            let cp_id = property(request, "id")
-            if revert_checkpoint(mut app.saved.projects[index], app.connections[index], cp_id) {
+        "checkpointPreview" | "checkpointRevert" => {
+            restore_checkpoint(mut app.saved.projects[index], mut app.connections[index], property(request, "id"), op == "checkpointRevert")
+            if op == "checkpointRevert" {
+                send_code(mut app, true)
                 emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
-                notice("Reverted files to checkpoint.")
-            } else {
-                notice("Could not revert checkpoint.")
             }
         }
         "stop" => {
@@ -666,7 +631,7 @@ priv fn drop_sent_images(mut app: App, index: u64) {
 }
 
 /// Starts the next waiting message once its chat is free.
-priv fn send_queued(mut app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn send_queued(mut app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
     if app.saved.projects[index].running || app.saved.projects[index].explaining { return }
     if app.saved.projects[index].queued.len() == 0 || app.connections[index].stage == "stopping" { return }
     let .Some(text) = app.saved.projects[index].queued.try_remove(0) else { return }
@@ -689,6 +654,7 @@ priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) ne
 priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
+    if context_child_event(mut app, op, key, data) { return }
     if key == "skillImport" {
         if op == "childExit" { github_import_done(mut app, data) }
         return
@@ -720,6 +686,75 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     if kind == "voice" {
         voice_event(mut app, path, op, data)
+        return
+    }
+    if kind == "snapshot" {
+        if op != "childExit" { return }
+        let first = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
+        let second = try { std.text.split_once(first.after, ":")? } catch { std.NotFound { .. } => return }
+        let when = first.before
+        let turn_id = second.before
+        let target_id = second.after
+        let .Some(index) = project_index(app, target_id) else { return }
+        if app.saved.projects[index].turn_id != turn_id || app.connections[index].snapshot_phase != when { return }
+        let snapshot = snapshot_done(mut app.connections[index], data)
+        if when == "before" {
+            launch_provider(mut app.saved.projects[index], mut app.connections[index], move snapshot)
+        } else if when == "after" {
+            finalize_review(mut app.saved.projects[index], mut app.connections[index], snapshot)
+            drain_turns(mut app)
+        }
+        if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
+        render(app)
+        return
+    }
+    if kind == "agent" {
+        let split = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
+        let agent_gen = split.before
+        let target_id = split.after
+        let .Some(index) = project_index(app, target_id) else { return }
+        if app.saved.projects[index].agent_id != agent_gen { return }
+        let was_busy = app.saved.projects[index].running
+        let waiting = app.connections[index].approvals.len()
+        app.connections[index].streaming_only = false
+        match op {
+            "childLog" => {
+                if app.saved.projects[index].provider == "gemini" {
+                    agent_chunk(mut app.saved.projects[index], data)
+                    emit_agent_chunk(app.saved.projects[index], data)
+                    app.connections[index].streaming_only = true
+                }
+            }
+            "childLine" => {
+                on_agent_line(mut app.saved.projects[index], mut app.connections[index], mut app.catalogs, data)
+                maybe_auto_approve(app.saved.projects[index], mut app.connections[index])
+            }
+            "childError" => {
+                let message = excerpt(data.trim(), 1400)
+                if !message.is_empty() { append_message(mut app.saved.projects[index], "status", message) }
+            }
+            "childExit" => {
+                let was_running = app.saved.projects[index].running
+                if data != "0" && was_running {
+                    app.connections[index].failure = true
+                    append_message(mut app.saved.projects[index], "status", "Agent exited ($data). Check its CLI login or start a new session.")
+                }
+                finish_turn(mut app.saved.projects[index], mut app.connections[index])
+                app.connections[index].started = false
+                app.connections[index].stage = ""
+                if !app.saved.projects[index].running { drain_turns(mut app) }
+            }
+            _ => {}
+        }
+        if app.saved.selected == target_id && !app.saved.projects[index].running {
+            send_code(mut app, false)
+            emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
+        }
+        if app.connections[index].streaming_only { return }
+        update_status(mut app, index, was_busy)
+        notify_change(mut app, index, was_busy, waiting)
+        if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
+        render(app)
         return
     }
     if kind == "terminal" {
@@ -769,7 +804,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     let .Some(index) = project_index(app, path) else { return }
     let was_busy = app.saved.projects[index].running
-    let waiting = app.connections[index].approvals.len()
+    let _waiting = app.connections[index].approvals.len()
     match kind {
         "blood" => {
             if op == "childExit" {
@@ -794,59 +829,34 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         }
         "api" => {
             if op == "childLog" {
-                let prev = app.api_buffers.lookup(path).unwrap_or("")
-                if prev.len() < 120000 {
-                    app.api_buffers.insert(path.clone(), "$prev$data")
+                if app.connections[index].api_buffer.len() < 120000 {
+                    app.connections[index].api_buffer.push(data)
                 }
                 return
             }
             if op == "childExit" {
-                let raw = app.api_buffers.remove(path).unwrap_or("")
-                app.saved.projects[index].running = false
+                let raw = app.connections[index].api_buffer.clone()
+                app.connections[index].api_buffer = ""
                 app.connections[index].stage = "ready"
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
                     let reply = extract_api_reply(binding.protocol, raw)
-                    if !reply.is_empty() { append_message(mut app.saved.projects[index], "agent", reply) }
-                    else if data != "0" { append_message(mut app.saved.projects[index], "status", "API request exited ($data).") }
-                }
-            }
-        }
-        "agent" => {
-            app.connections[index].streaming_only = false
-            match op {
-                "childLog" => {
-                    if app.saved.projects[index].provider == "gemini" {
-                        agent_chunk(mut app.saved.projects[index], data)
-                        emit_agent_chunk(app.saved.projects[index], data)
-                        app.connections[index].streaming_only = true
+                    if !reply.is_empty() {
+                        append_message(mut app.saved.projects[index], "agent", reply)
+                    } else {
+                        app.connections[index].failure = true
+                        if data != "0" {
+                            append_message(mut app.saved.projects[index], "status", "API request exited ($data).")
+                        } else {
+                            append_message(mut app.saved.projects[index], "status", "API binding returned an empty reply.")
+                        }
                     }
+                } else {
+                    app.connections[index].failure = true
+                    append_message(mut app.saved.projects[index], "status", "The selected API binding is unavailable.")
                 }
-                "childLine" => {
-                    on_agent_line(mut app.saved.projects[index], mut app.connections[index], mut app.catalogs, data)
-                    maybe_auto_approve(app.saved.projects[index], mut app.connections[index])
-                }
-                "childError" => {
-                    let message = excerpt(data.trim(), 1400)
-                    if !message.is_empty() { append_message(mut app.saved.projects[index], "status", message) }
-                }
-                "childExit" => {
-                    let was_running = app.saved.projects[index].running
-                    finish_turn(mut app.saved.projects[index], mut app.connections[index])
-                    app.connections[index].started = false
-                    app.connections[index].stage = ""
-                    if data != "0" && was_running {
-                        append_message(mut app.saved.projects[index], "status", "Agent exited ($data). Check its CLI login or start a new session.")
-                    }
-                }
-                _ => {}
+                turn_end(mut app.saved.projects[index], mut app.connections[index])
+                drain_turns(mut app)
             }
-            if app.saved.selected == path && !app.saved.projects[index].running {
-                send_code(mut app, false)
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
-            }
-            send_queued(mut app, index)
-            notify_change(mut app, index, was_busy, waiting)
-            if app.connections[index].streaming_only { return }
         }
         _ => {}
     }

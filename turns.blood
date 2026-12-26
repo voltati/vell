@@ -76,12 +76,10 @@ priv fn set_plan_mode(mut project: Project, mut run: Connection, on: bool) needs
     if project.running { run.needs_restart = true } else { restart_agent(project, mut run) }
 }
 
-priv fn queue_message(mut project: Project, text: str) needs { Desktop } {
-    if project.queued.len() >= 10 {
-        notice("Ten messages are already waiting.")
-        return
-    }
-    project.queued.push(excerpt(text, 60000))
+priv fn can_steer(project: Project, run: Connection) -> bool {
+    if !project.running || !project.capabilities.steer || !run.started || run.stage != "active" ||
+        !run.snapshot_phase.is_empty() || !run.prompt.is_empty() || run.cancelled { return false }
+    project.provider == "claude" || (project.provider == "codex" && !run.turn.is_empty() && run.last_steer.is_empty())
 }
 
 /// A message sent while the agent works. Claude Code and Codex take it into the running turn,
@@ -89,20 +87,18 @@ priv fn queue_message(mut project: Project, text: str) needs { Desktop } {
 priv fn steer(mut project: Project, mut run: Connection, text: str) needs { Desktop } {
     if text.is_empty() { return }
     let key = agent_key(project)
-    let ready = run.started && run.stage == "active" && run.prompt.is_empty()
-    if ready && project.provider == "claude" {
+    if project.provider == "claude" {
         append_message(mut project, "you", text)
         send_line(key, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${claude_content(text, [])}}}")
-    } else if ready && project.provider == "codex" && !run.turn.is_empty() {
+    } else if project.provider == "codex" {
+        run.last_steer = text.clone()
         append_message(mut project, "you", text)
         rpc(key, 8, "turn/steer", "{\"threadId\":${quote(project.session)},\"expectedTurnId\":${quote(run.turn)},\"input\":${codex_input(text, [])}}")
-    } else {
-        queue_message(mut project, text)
     }
 }
 
 priv fn compact_context(mut project: Project, mut run: Connection) needs {
-    Desktop, std.sys.Fs, std.sys.Process
+    Desktop, std.sys.Fs
 } {
     if project.running {
         notice("Wait for the agent to finish before compacting.")

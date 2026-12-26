@@ -28,35 +28,25 @@ priv fn run_preview(mut project: Project, request: std.json.Cursor) needs { Desk
 }
 
 priv fn describe_changes(mut project: Project, mut run: Connection, directory: str) needs {
-    Desktop, std.sys.Process, std.sys.Fs
+    Desktop, std.sys.Fs
 } {
     run_diff_analysis(mut project, mut run, directory, project.provider.clone(), false)
 }
 
 priv fn review_changes(mut project: Project, mut run: Connection, directory: str, reviewer: str) needs {
-    Desktop, std.sys.Process, std.sys.Fs
+    Desktop, std.sys.Fs
 } {
-    let target = if is_provider(reviewer) && !reviewer.starts_with("api:") { reviewer } else { project.provider.clone() }
+    let target = if !reviewer.is_empty() { reviewer } else { project.provider.clone() }
     run_diff_analysis(mut project, mut run, directory, target, true)
 }
 
 priv fn run_diff_analysis(mut project: Project, mut run: Connection, directory: str, provider: str, is_review: bool) needs {
-    Desktop, std.sys.Process, std.sys.Fs
+    Desktop, std.sys.Fs
 } {
     if project.running || project.explaining || project.diff.is_empty() { return }
-    let context = ""
-    if kind(std.path.join(project.root, "package.blood")) == 2 ||
-        kind(std.path.join(project.root, "workspace.blood")) == 2 {
-        let added: u64 = 0
-        for path in project.files {
-            if added >= 4 { break }
-            if path.ends_with(".blood") && !path.starts_with("-") {
-                if capture(project.root, "blood", ["map", "--outline", "--limit", "35", "--file", path.clone()]) is .Some(out) {
-                    context.push("$path:\n${excerpt(out.stdout, 2200)}\n")
-                    added += 1
-                }
-            }
-        }
+    if provider != "codex" && provider != "claude" && provider != "antigravity" && provider != "gemini" {
+        notice("This provider does not support diff analysis. Choose a supported reviewer.")
+        return
     }
     let instructions = if is_review {
         """
@@ -76,9 +66,9 @@ priv fn run_diff_analysis(mut project: Project, mut run: Connection, directory: 
         Answer from this evidence. Do not read files, run tools, or alter anything.
         """
     }
-    let checks = excerpt(run.checks, 6000)
+    let checks = if project.review_checks.is_empty() { "No recorded verification for this comparison." } else { excerpt(project.review_checks, 6000) }
     let diff = excerpt(project.diff, 46000)
-    let prompt = "$instructions\nRecorded command outcomes:\n$checks\nBlood compiler outline when available:\n$context\nSource changes:\n$diff"
+    let prompt = "$instructions\nComparison: ${project.review_scope} ${project.selected_review}\n${project.review_coverage}\nState limitations and avoid inferring authorship.\nRecorded command outcomes:\n$checks\nSource changes:\n$diff"
 
     let key = "explain:${chat_id(project)}"
     let scratch = temp_dir(directory)

@@ -4,6 +4,7 @@ const NEW_SESSION: str = "The next prompt will start a new provider session."
 
 @derive(std.Json)
 priv struct Message {
+    turn_id: str = ""
     role: str
     text: str
     agent: str = ""
@@ -97,6 +98,9 @@ priv struct SavedCheckpoint {
     label: str
     diff: str
     files: Vec<str>
+    after_files: Map<str, str>
+    coverage: str
+    checks: str
     before_files: Map<str, str>
     created_files: Vec<str>
 }
@@ -104,6 +108,19 @@ priv struct SavedCheckpoint {
 @derive(std.Json)
 priv struct Project {
     root: str
+    checkout: str = ""
+    turn_id: str = ""
+    agent_id: str = ""
+    phase: str = "ready"
+    capabilities: ProviderCapabilities = ProviderCapabilities {}
+    draft: str = ""
+    failed_draft: str = ""
+    active_prompt: str = ""
+    selected_file: str = ""
+    inspector_tab: str = ""
+    scroll_top: u64 = 0
+    queue_paused: bool = false
+    queue_order: u64 = 0
     tasks: Vec<TaskItem> = []
     plan_mode: bool = false
     queued: Vec<str> = []
@@ -125,6 +142,11 @@ priv struct Project {
     preview_kind: str = "web"
     preview_command: str = ""
     preview_url: str = ""
+    review_scope: str = ""
+    selected_review: str = ""
+    review_coverage: str = ""
+    review_checks: str = ""
+    reviews: Vec<TurnReview> = []
     diff: str = ""
     files: Vec<str> = []
     summary: str = ""
@@ -194,6 +216,7 @@ priv struct ReferenceAsset {
 
 @derive(std.Json)
 priv struct Saved {
+    turn_seq: u64 = 0
     projects: Vec<Project> = []
     selected: str = ""
     prefs: UiPrefs = UiPrefs {}
@@ -212,6 +235,8 @@ priv struct Choice {
 
 @derive(std.Json)
 priv struct ApprovalView {
+    id: str = ""
+    turn_id: str = ""
     title: str = ""
     options: Vec<Choice> = []
 }
@@ -230,6 +255,13 @@ priv struct TerminalTarget {
 }
 
 priv struct Connection {
+    snapshot_phase: str = ""
+    failure: bool = false
+    cancelled: bool = false
+    api_buffer: str = ""
+    history_list: str = ""
+    history_open: str = ""
+    last_steer: str = ""
     started: bool = false
     stage: str = ""
     prompt: str = ""
@@ -242,6 +274,8 @@ priv struct Connection {
     skipped_source: bool = false
     complete_snapshot: bool = false
     explain_text: str = ""
+    snapshot_dir: str = ""
+    previewed_checkpoint: str = ""
     explain_dir: str = ""
     checks: str = ""
     commands: Map<str, str> = Map.new()
@@ -309,7 +343,7 @@ priv struct App {
     codex_probe_active: bool = false
     claude_probe_active: bool = false
     agy_probe_active: bool = false
-    api_buffers: Map<str, str> = Map.new()
+    context_drafts: Map<str, ContextDraft> = Map.new()
     fork_seq: u64 = 0
     sub_seq: u64 = 0
     auto_seq: u64 = 0
@@ -511,6 +545,7 @@ priv fn append_message(mut project: Project, role: str, data: str) {
         project.stats.tool_calls += 1
     }
     project.messages.push(Message {
+        turn_id: project.turn_id.clone(),
         role: role.clone(),
         text: excerpt(data, 24000),
         agent: project.provider.clone(),
@@ -557,7 +592,7 @@ priv fn prepare_state(directory: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn open_app(directory: str) -> App needs { std.sys.Fs } {
+priv fn open_app(directory: str) -> App needs { Desktop, std.sys.Fs } {
     let file = std.path.join(directory, "workspace.json")
     let content = std.sys.Fs.read_text(file) ?? ""
     let state = std.json.decode<Saved>(content) ?? Saved {}
@@ -565,7 +600,8 @@ priv fn open_app(directory: str) -> App needs { std.sys.Fs } {
     let connections: Vec<Connection> = []
     for project in mut state.projects {
         if project.id.is_empty() { project.id = project.root.clone() }
-        project.running = false
+        restore_chat(mut project)
+        project.checkout = checkout_root(project.root)
         project.waiting = false
         project.preview_running = false
         project.explaining = false
@@ -595,7 +631,7 @@ priv fn render(app: App) needs { Desktop } {
     if project_index(app, app.saved.selected) is .Some(index) {
         let queue = app.connections[index].approvals
         if queue.get_view(0) is .Some(approval) {
-            emit("approval", app.saved.selected, std.json.encode(approval.view))
+            emit("approval", app.saved.selected, std.json.encode(approval_payload(app.saved.projects[index], approval)))
         } else {
             emit("approval", app.saved.selected, std.json.encode(ApprovalView {}))
         }
@@ -702,6 +738,7 @@ priv fn switch_fork(mut app: App, index: u64, fork_id: str) needs { Desktop, std
     }
     app.saved.projects[index].forks[fi] = move prev
     reset_agent(mut app.saved.projects[index], mut app.connections[index])
+    app.saved.projects[index].capabilities = provider_capabilities(target.provider)
     app.saved.projects[index].provider = target.provider
     app.saved.projects[index].model = target.model
     app.saved.projects[index].session = target.session
@@ -771,7 +808,7 @@ priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
     if project_index(app, root).is_none() {
         let is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
             kind(std.path.join(root, "workspace.blood")) == 2
-        app.saved.projects.push(Project { root: root.clone(), id: root.clone(), is_blood: is_blood })
+        app.saved.projects.push(Project { root: root.clone(), checkout: checkout_root(root), id: root.clone(), is_blood: is_blood, capabilities: provider_capabilities("codex") })
         app.connections.push(Connection {})
     } else if project_index(app, root) is .Some(existing) {
         app.saved.projects[existing].is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
@@ -781,9 +818,10 @@ priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
 }
 
 priv fn select_chat(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
-    if project_index(app, id) is .Some(seen) { app.saved.projects[seen].attention = "" }
+    let .Some(seen) = project_index(app, id) else { return }
+    app.saved.projects[seen].attention = ""
     app.saved.selected = id.clone()
-    app.code_path = ""
+    app.code_path = app.saved.projects[seen].selected_file.clone()
     app.last_code_root = ""
     app.last_code_path = ""
     app.last_code_text = ""
@@ -794,13 +832,19 @@ priv fn select_chat(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
 
 priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
     let id = chat_id(app.saved.projects[index])
-    Desktop.stop(std.bytes.of_str("agent:$id"))
-    Desktop.stop(std.bytes.of_str("api:$id"))
+    Desktop.stop(std.bytes.of_str(agent_key(app.saved.projects[index])))
+    Desktop.stop(std.bytes.of_str(api_key_for_turn(app.saved.projects[index])))
+    Desktop.stop(std.bytes.of_str("blood:$id"))
+    for sub in app.saved.projects[index].subagents {
+        if sub.kind == "manual" { Desktop.stop(std.bytes.of_str("sub:${sub.id}:$id")) }
+    }
+    let _draft = app.context_drafts.remove(id)
     Desktop.stop(std.bytes.of_str("preview:$id"))
     Desktop.stop(std.bytes.of_str("explain:$id"))
     for tab in app.connections[index].active_terminals {
         Desktop.stop(std.bytes.of_str(terminal_key(id, tab)))
     }
+    clean_stage(app.connections[index].snapshot_dir)
     clean_stage(app.connections[index].explain_dir)
     let _removed_project = app.saved.projects.try_remove(index)
     let _removed_conn = app.connections.try_remove(index)
@@ -911,6 +955,7 @@ priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, st
         api_key_env: move api_key_env,
         api_key: move api_key
     }
+    if binding_in_use(app.saved, id) { notice("Wait for queued and active requests before changing the binding."); return }
     if binding_index(app.saved, id) is .Some(index) {
         if binding.api_key.is_empty() && binding.api_key_env == app.saved.bindings[index].api_key_env {
             binding.api_key = app.saved.bindings[index].api_key.clone()
@@ -926,6 +971,7 @@ priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, st
 
 priv fn delete_binding(mut app: App, raw_id: str) needs { Desktop, std.sys.Fs } {
     let .Some(index) = binding_index(app.saved, raw_id) else { return }
+    if binding_in_use(app.saved, raw_id) { notice("Wait for queued and active requests before removing the binding."); return }
     let target_provider = "api:$raw_id"
     for i in 0..app.saved.projects.len() {
         if app.saved.projects[i].provider == target_provider && !app.saved.projects[i].running {
@@ -1202,9 +1248,11 @@ priv fn delete_animation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
 }
 
 priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs { Desktop } {
-    if is_provider(name) && project.provider != name && !project.running {
+    if is_provider(name) && project.provider != name && !project.running && project.queued.is_empty() {
         reset_agent(mut project, mut run)
         project.provider = name.clone()
+        project.capabilities = provider_capabilities(name)
+        if !project.capabilities.plan { project.plan_mode = false }
         project.model = ""
         project.effort = ""
         project.active_model = ""
@@ -1222,7 +1270,7 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
 
 priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop } {
     if run.started {
-        Desktop.stop(std.bytes.of_str("agent:${chat_id(project)}"))
+        Desktop.stop(std.bytes.of_str(agent_key(project)))
         run.stage = "stopping"
     }
     run.approvals.clear()
@@ -1234,7 +1282,9 @@ priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop }
     run.allowed.clear()
     run.context_now = 0
     project.tasks.clear()
-    project.queued.clear()
+    project.phase = "ready"
+    project.waiting = false
+    project.turn_id = ""
     project.stats.context_used = 0
     project.stats.context_limit = 0
     run.images.clear()

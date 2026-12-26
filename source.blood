@@ -14,7 +14,7 @@ priv struct Snapshot {
 priv fn source_path(root: str, path: str) -> str needs { Desktop } {
     if path.is_empty() || path.starts_with("/") { return "" }
     let full = resolve(std.path.join(root, path))
-    if full.starts_with("$root/") && kind(full) == 2 { return move full }
+    if full == "$root/$path" && full.starts_with("$root/") && kind(full) == 2 { return move full }
     ""
 }
 
@@ -81,13 +81,22 @@ priv fn paths_for(root: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, De
 priv fn take_snapshot(root: str) -> Snapshot needs { std.sys.Process, std.sys.Fs, Desktop } {
     let snapshot = Snapshot {}
     let paths = paths_for(root)
+    if capture(root, "git", ["rev-parse", "--is-inside-work-tree"]).is_none() {
+        snapshot.skipped = true
+    }
     let available = std.num.min(paths.len(), MAX_FILES)
     snapshot.complete = paths.len() <= MAX_FILES
     let size: u64 = 0
     for index in 0..available {
         let path = paths[index]
         let full = source_path(root, path)
-        if full.is_empty() { continue }
+        if full.is_empty() {
+            if kind(std.path.join(root, path)) != 0 {
+                snapshot.known.insert(path.clone())
+                snapshot.skipped = true
+            }
+            continue
+        }
         snapshot.known.insert(path.clone())
         if read_resolved(full) is .Some(content) {
             if size + content.len() > MAX_SNAPSHOT {
@@ -99,6 +108,65 @@ priv fn take_snapshot(root: str) -> Snapshot needs { std.sys.Process, std.sys.Fs
         } else {
             snapshot.skipped = true
         }
+    }
+    move snapshot
+}
+
+@derive(std.Json)
+priv struct SnapshotEntry {
+    path: str
+    text: str
+    readable: bool
+}
+
+@derive(std.Json)
+priv struct SnapshotData {
+    entries: Vec<SnapshotEntry> = []
+    complete: bool = false
+    skipped: bool = true
+}
+
+priv fn snapshot_worker(root: str, directory: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Process } {
+    let snapshot = take_snapshot(root)
+    let data = SnapshotData { complete: snapshot.complete, skipped: snapshot.skipped }
+    for path in snapshot.known.items_view() {
+        data.entries.push(SnapshotEntry {
+            path: path.clone(),
+            text: snapshot.files.lookup(path).unwrap_or(""),
+            readable: snapshot.files.get_view(path).is_some()
+        })
+    }
+    try {
+        std.sys.write_text(std.path.join(directory, "snapshot.json"), std.json.encode(data))?
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}
+
+priv fn begin_snapshot(project: Project, mut run: Connection, when: str) -> bool needs { Desktop, std.sys.Fs } {
+    clean_stage(run.snapshot_dir)
+    run.snapshot_dir = temp_dir("/tmp")
+    if run.snapshot_dir.is_empty() { return false }
+    let key = "snapshot:$when:${project.turn_id}:${chat_id(project)}"
+    if spawn(key, project.root, "log", ["/proc/self/exe", "--snapshot", project.root.clone(), run.snapshot_dir.clone()]) {
+        return true
+    }
+    clean_stage(run.snapshot_dir)
+    run.snapshot_dir = ""
+    false
+}
+
+priv fn snapshot_done(mut run: Connection, status: str) -> Snapshot needs { Desktop, std.sys.Fs } {
+    let data = SnapshotData {}
+    if status == "0" && !run.snapshot_dir.is_empty() {
+        let raw = std.sys.Fs.read_text(std.path.join(run.snapshot_dir, "snapshot.json")) ?? ""
+        data = std.json.decode<SnapshotData>(raw) ?? SnapshotData {}
+    }
+    clean_stage(run.snapshot_dir)
+    run.snapshot_dir = ""
+    let snapshot = Snapshot { complete: data.complete, skipped: data.skipped }
+    for entry in data.entries {
+        snapshot.known.insert(entry.path.clone())
+        if entry.readable { snapshot.files.insert(entry.path.clone(), entry.text.clone()) }
     }
     move snapshot
 }
@@ -144,7 +212,7 @@ priv fn set_changes(mut project: Project, before: Map<str, str>, before_paths: S
     touched.sort()
     let diff = ""
     for path in touched {
-        if diff.len() >= 76000 { break }
+        if diff.len() >= 76000 { diff.push("[truncated]"); break }
         let previous = before.lookup(path).unwrap_or("")
         let current = after.files.lookup(path).unwrap_or("")
         diff.push(patch_file(path, previous, current))
@@ -246,34 +314,65 @@ priv fn git_status_badge(root: str) -> GitBadge needs { std.sys.Process } {
     move badge
 }
 
-priv fn load_git_changes(mut project: Project, scope: str) -> bool needs { std.sys.Process } {
-    let diff = if scope == "unstaged" {
-        if capture(project.root, "git", ["diff"]) is .Some(out) { out.stdout } else { return false }
-    } else if capture(project.root, "git", ["diff", "HEAD"]) is .Some(out) {
-        out.stdout
-    } else if capture(project.root, "git", ["diff"]) is .Some(out) {
-        out.stdout
-    } else {
-        return false
-    }
-    let files: Vec<str> = []
-    if capture(project.root, "git", ["status", "--porcelain"]) is .Some(st) {
-        for line in st.stdout.lines() {
-            if line.len() > 3 {
-                let p = line[3..line.len()].clone().trim()
-                if !p.is_empty() && !files.contains(p) { files.push(move p) }
-            }
+priv fn branch_base(root: str) -> str needs { std.sys.Process } {
+    for branch in ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"] {
+        if capture(root, "git", ["merge-base", "HEAD", branch.clone()]) is .Some(out) {
+            return out.stdout.trim()
         }
+    }
+    ""
+}
+
+priv fn load_git_changes(mut project: Project, scope: str) -> bool needs { std.sys.Process, Desktop, std.sys.Fs } {
+    if project.explaining { return false }
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+    let coverage = ""
+    if scope == "branch" {
+        let base = branch_base(project.root)
+        if base.is_empty() { return false }
+        args.push(base.clone())
+        args.push("HEAD")
+        coverage = "Committed changes from merge base $base to HEAD. Local edits excluded."
+    } else if scope == "uncommitted" {
+        if capture(project.root, "git", ["rev-parse", "--verify", "HEAD"]).is_some() {
+            args.push("HEAD")
+        } else {
+            args.push("--cached")
+            coverage = "Partial comparison before first commit. Staged and untracked files only."
+        }
+        if coverage.is_empty() { coverage = "Staged, unstaged and untracked changes against HEAD." }
+    } else { return false }
+    let names = args.clone()
+    names.push("--name-only")
+    names.push("-z")
+    names.push("--")
+    args.push("--")
+    let .Some(out) = capture(project.root, "git", move args) else { return false }
+    let .Some(list) = capture(project.root, "git", move names) else { return false }
+    let diff = out.stdout.clone()
+    let files = [path.clone() for path in list.stdout.split("\u{0}") if !path.is_empty()]
+    if scope == "uncommitted" {
+        let .Some(untracked) = capture(project.root, "git", ["ls-files", "-o", "--exclude-standard", "-z"]) else { return false }
+        let incomplete = false
+        for path in untracked.stdout.split("\u{0}") {
+            if path.is_empty() { continue }
+            files.push(path.clone())
+            if diff.len() >= 80000 { incomplete = true; continue }
+            if read_source(project.root, path) is .Some(text) {
+                diff.push(patch_file(path, "", text))
+            } else { incomplete = true }
+        }
+        if incomplete { coverage.push(" Partial untracked file content.") }
     }
     files.sort()
     project.diff = excerpt(diff, 80000)
+    if project.diff.contains("[truncated]") { coverage.push(" Diff truncated.") }
     project.files = move files
-    if project.files.is_empty() {
-        project.summary = "Working tree is clean."
-    } else {
-        let tag = if scope == "unstaged" { "unstaged" } else { "uncommitted" }
-        project.summary = "${project.files.len()} $tag files in Git."
-    }
+    project.review_scope = scope.clone()
+    project.selected_review = ""
+    project.review_coverage = move coverage
+    project.review_checks = ""
+    project.summary = "${project.files.len()} files in this Git comparison."
     true
 }
 
@@ -290,15 +389,26 @@ priv fn create_git_worktree(root: str, raw_branch: str) -> Option<str> needs { s
     .None
 }
 
+@derive(std.Json)
+priv struct TurnReview {
+    id: str
+    label: str
+    files: Vec<str>
+    coverage: str
+    checks: str
+    diff: str
+}
+
 priv fn save_turn_checkpoint(
     mut project: Project,
     mut run: Connection,
     before: Map<str, str>,
     before_paths: Set<str>,
-    label: str
+    label: str,
+    after: Snapshot
 ) {
-    if project.files.is_empty() { return }
     let saved_before: Map<str, str> = Map.new()
+    let observed: Map<str, str> = Map.new()
     let created: Vec<str> = []
     for path in project.files {
         if before.lookup(path) is .Some(old_text) {
@@ -306,58 +416,138 @@ priv fn save_turn_checkpoint(
         } else if !before_paths.contains(path) {
             created.push(path.clone())
         }
+        if after.files.lookup(path) is .Some(text) { observed.insert(path.clone(), move text) }
     }
     run.checkpoint_seq += 1
-    let id = "cp-${run.checkpoint_seq}"
+    run.previewed_checkpoint = ""
+    let id = if project.turn_id.is_empty() { "cp-${run.checkpoint_seq}" } else { project.turn_id.clone() }
     let title = excerpt(label.trim(), 48)
     if title.is_empty() { title = "Turn ${run.checkpoint_seq}" }
+    let coverage = "Source snapshots before and after this turn. Other edits during this interval may be included."
+    if !run.complete_snapshot || !after.complete || run.skipped_source || after.skipped || project.diff.contains("[truncated]") {
+        coverage = "Partial comparison. Some paths or content were skipped or truncated. Concurrent edits may be included."
+    }
+    project.selected_review = id.clone()
+    project.review_scope = "turn"
+    project.review_coverage = coverage.clone()
+    project.review_checks = excerpt(run.checks, 6000)
+    if project.reviews.len() >= 10 { let _old = project.reviews.try_remove(0) }
+    project.reviews.push(TurnReview {
+        id: id.clone(), label: title.clone(), files: project.files.clone(),
+        diff: project.diff.clone(), coverage: coverage.clone(), checks: project.review_checks.clone()
+    })
+    if project.files.is_empty() { return }
     if run.checkpoints.len() >= 10 {
         let _old = run.checkpoints.try_remove(0)
         if !project.checkpoints.is_empty() { let _old_meta = project.checkpoints.try_remove(0) }
     }
     run.checkpoints.push(SavedCheckpoint {
-        id: id.clone(),
-        label: title.clone(),
-        diff: project.diff.clone(),
-        files: project.files.clone(),
-        before_files: move saved_before,
-        created_files: move created
+        id: id.clone(), label: title.clone(), diff: project.diff.clone(), files: project.files.clone(),
+        before_files: move saved_before, after_files: move observed, created_files: move created,
+        checks: project.review_checks.clone(), coverage: move coverage
     })
-    project.checkpoints.push(CheckpointMeta {
-        id: move id,
-        label: move title,
-        files: project.files.clone()
-    })
+    project.checkpoints.push(CheckpointMeta { id: move id, label: move title, files: project.files.clone() })
 }
 
-priv fn revert_checkpoint(mut project: Project, run: Connection, cp_id: str) -> bool needs { Desktop, std.sys.Fs } {
-    let found: Option<u64> = .None
-    for i in 0..run.checkpoints.len() {
-        if run.checkpoints[i].id == cp_id {
-            found = .Some(i)
-            break
-        }
+priv fn inspect_checkpoint(mut project: Project, run: Connection, cp_id: str) needs { Desktop } {
+    if project.explaining { notice("Wait for the current explanation to finish."); return }
+    let id = cp_id.clone()
+    if id.is_empty() && !project.reviews.is_empty() { id = project.reviews[project.reviews.len() - 1].id.clone() }
+    for turn in project.reviews {
+        if turn.id != id { continue }
+        project.diff = turn.diff.clone()
+        project.files = turn.files.clone()
+        project.review_scope = "turn"
+        project.selected_review = id.clone()
+        project.review_coverage = turn.coverage.clone()
+        project.review_checks = turn.checks.clone()
+        project.summary = "${turn.label} · ${turn.files.len()} observed changes."
+        return
     }
-    let .Some(idx) = found else { return false }
-    let cp = run.checkpoints[idx]
-    for path in cp.before_files.keys_view() {
-        if cp.before_files.get_view(path) is .Some(content) {
-            let full = std.path.join(project.root, path)
-            let parent_dir = std.path.parent(full) ?? project.root
-            try {
-                std.sys.Fs.make_dir_all(parent_dir)?
-                std.sys.write_text(full, content)?
-            } catch { std.sys.IoError { .. } => return false }
-        }
+    for cp in run.checkpoints {
+        if cp.id != id { continue }
+        project.diff = cp.diff.clone()
+        project.files = cp.files.clone()
+        project.review_scope = "turn"
+        project.selected_review = id.clone()
+        project.review_coverage = cp.coverage.clone()
+        project.review_checks = cp.checks.clone()
+        project.summary = "${cp.label} · ${cp.files.len()} observed changes."
+        return
     }
-    for path in cp.created_files {
-        let full = source_path(project.root, path)
-        if !full.is_empty() {
-            try { std.sys.Fs.remove(full)? } catch { std.sys.IoError { .. } => return false }
-        }
+    notice("That turn is unavailable.")
+}
+
+@derive(std.Json)
+priv struct RestoreRow {
+    path: str
+    action: str
+    status: str
+}
+
+@derive(std.Json)
+priv struct RestorePlan {
+    id: str
+    ready: bool = false
+    rows: Vec<RestoreRow> = []
+    message: str = "Checkpoint unavailable. Inspect a current session checkpoint."
+}
+
+priv fn restore_file(root: str, cp: SavedCheckpoint, path: str, apply: bool) -> RestoreRow needs { Desktop } {
+    let original = cp.before_files.lookup(path)
+    let expected = cp.after_files.lookup(path)
+    let mode: i32 = if original.is_none() { 3 } else if expected.is_none() { 2 } else { 1 }
+    let action = if mode == 3 { "remove" } else if mode == 2 { "recreate" } else { "restore" }
+    let row = RestoreRow { path: path.clone(), action: move action, status: "unavailable" }
+    if mode == 3 && (expected.is_none() || !cp.created_files.contains(path)) { return move row }
+    let result = Desktop.restore(std.bytes.of_str(root), std.bytes.of_str(path),
+        std.bytes.of_str(expected.unwrap_or("")), std.bytes.of_str(original.unwrap_or("")), if apply { mode } else { -mode })
+    row.status = if result == 1 { if apply { "applied" } else { "ready" } }
+        else if result == 0 { "conflict" } else if apply { "failed" } else { "unavailable" }
+    move row
+}
+
+priv fn checkpoint_plan(project: Project, cp: SavedCheckpoint, apply: bool) -> RestorePlan needs { Desktop } {
+    let plan = RestorePlan { id: cp.id.clone(), ready: !cp.files.is_empty() }
+    for path in cp.files {
+        let row = restore_file(project.root, cp, path, false)
+        if row.status != "ready" { plan.ready = false }
+        plan.rows.push(move row)
     }
-    project.summary = "Reverted checkpoint: ${cp.label}."
-    true
+    plan.message = "Conflicting or unavailable files. Nothing was changed."
+    if !plan.ready { return move plan }
+    plan.message = "Restore the listed source contents only. Recreated files use private permissions."
+    if !apply { return move plan }
+    plan.ready = false
+    let stopped = false
+    let applied: u64 = 0
+    for i in 0..plan.rows.len() {
+        if stopped { plan.rows[i].status = "pending"; continue }
+        let row = restore_file(project.root, cp, cp.files[i], true)
+        if row.status == "applied" { applied += 1 } else { stopped = true }
+        plan.rows[i] = move row
+    }
+    plan.message = if stopped { "Restore stopped. Applied $applied of ${plan.rows.len()}. Inspect the remaining files." }
+        else { "Restored $applied files. Historical comparisons are unchanged." }
+    move plan
+}
+
+priv fn restore_checkpoint(mut project: Project, mut run: Connection, id: str, apply: bool) needs { Desktop } {
+    let authorized = !apply || (!id.is_empty() && run.previewed_checkpoint == id)
+    run.previewed_checkpoint = ""
+    let plan = RestorePlan { id: id.clone() }
+    if project.running || project.explaining {
+        plan.message = "Wait for the current operation to finish."
+    } else if !authorized {
+        plan.message = "Preview this checkpoint before restoring."
+    } else {
+        for cp in run.checkpoints {
+            if cp.id == id { plan = checkpoint_plan(project, cp, apply); break }
+        }
+        if plan.ready { run.previewed_checkpoint = id.clone() }
+    }
+    emit("checkpointPlan", chat_id(project), std.json.encode(plan))
+    if apply { notice(plan.message) }
 }
 
 priv fn git_commit_all(root: str, raw_message: str) -> bool needs { std.sys.Process } {
@@ -391,5 +581,5 @@ priv fn send_code(mut app: App, force: bool) needs { Desktop, std.sys.Fs } {
     app.last_code_root = app.saved.selected.clone()
     app.last_code_path = app.code_path.clone()
     app.last_code_text = content.clone()
-    emit("code", app.saved.selected, content)
+    emit_terminal("code", TerminalTarget { root: app.saved.selected.clone(), tab: app.code_path.clone() }, content)
 }

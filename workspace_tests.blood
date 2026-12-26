@@ -332,7 +332,7 @@ test "turn checkpoints capture modified before-snapshots and created files compa
     before_paths.insert("edited.txt")
     before_paths.insert("untouched.txt")
 
-    save_turn_checkpoint(mut project, mut run, before, before_paths, "Refactor handler")
+    save_turn_checkpoint(mut project, mut run, before, before_paths, "Refactor handler", Snapshot {})
     assert project.checkpoints.len() == 1
     assert project.checkpoints[0].label == "Refactor handler"
     assert run.checkpoints.len() == 1

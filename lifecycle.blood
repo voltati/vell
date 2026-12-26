@@ -1,0 +1,241 @@
+namespace workbench
+
+// Capabilities describe this adapter, not every feature in the provider's CLI.
+@derive(Copy, std.Json)
+priv struct ProviderCapabilities {
+    steer: bool = false
+    images: bool = false
+    compact: bool = false
+    plan: bool = false
+    approval: bool = false
+    resume: bool = false
+    effort: bool = false
+    mcp: bool = false
+    cloud: bool = false
+    review: bool = false
+}
+
+priv fn provider_capabilities(provider: str) -> ProviderCapabilities {
+    let codex = provider == "codex"
+    let claude = provider == "claude"
+    let agy = provider == "antigravity"
+    let acp = agy || provider == "opencode"
+    let interactive = codex || claude || acp
+    let managed = codex || claude || agy
+    ProviderCapabilities {
+        steer: codex || claude, images: interactive, compact: managed,
+        plan: managed, approval: interactive, resume: interactive,
+        effort: managed, mcp: managed, cloud: agy, review: managed || provider == "gemini"
+    }
+}
+
+priv fn binding_in_use(saved: Saved, id: str) -> bool {
+    for project in saved.projects {
+        if project.provider == "api:$id" && (project.running || !project.queued.is_empty()) { return true }
+    }
+    false
+}
+
+// A .git file marks a worktree and a .git directory marks a main checkout.
+// Opening a subdirectory still shares the same writer slot.
+priv fn checkout_root(root: str) -> str needs { Desktop } {
+    let path = root.clone()
+    while !path.is_empty() {
+        if kind(std.path.join(path, ".git")) != 0 { return move path }
+        let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => { break } }
+        if parent == path { break }
+        path = parent.clone()
+    }
+    root.clone()
+}
+
+priv fn checkout_busy(saved: Saved, index: u64) -> bool {
+    let project = saved.projects[index]
+    for i in 0..saved.projects.len() {
+        let other = saved.projects[i]
+        if i == index || !other.running || other.provider.starts_with("api:") { continue }
+        if other.root == project.root || (!project.checkout.is_empty() && other.checkout == project.checkout) { return true }
+    }
+    false
+}
+
+priv fn api_key_for_turn(project: Project) -> str {
+    "api:${chat_id(project)}"
+}
+
+priv fn approval_payload(project: Project, action: PendingApproval) -> ApprovalView {
+    let view = action.view.clone()
+    view.id = "${project.turn_id}:${action.id}"
+    view.turn_id = project.turn_id.clone()
+    move view
+}
+
+priv fn matches_approval(project: Project, run: Connection, key: str, id: str) -> bool {
+    let .Some(next) = run.approvals.get_view(0) else { return false }
+    project.running && !run.cancelled && key == chat_id(project) && id == approval_payload(project, next).id
+}
+
+priv fn restore_chat(mut project: Project) {
+    project.capabilities = provider_capabilities(project.provider)
+    if !project.capabilities.resume { project.session = "" }
+    if !project.capabilities.plan { project.plan_mode = false }
+    if !project.capabilities.effort { project.effort = "" }
+    if project.running {
+        project.phase = "failed"
+        project.attention = "failed"
+        project.failed_draft = project.active_prompt.clone()
+        append_message(mut project, "status", "The previous turn was interrupted. Check the files before retrying.")
+    }
+    project.active_prompt = ""
+    project.running = false
+    project.queue_paused = !project.queued.is_empty()
+    if project.queue_paused { project.phase = "queued" }
+}
+
+priv fn save_chat_view(mut project: Project, request: std.json.Cursor) {
+    if (request.get_field("draft") ?? .None) is .Some(_) { project.draft = excerpt(property(request, "draft"), 60000) }
+    if (request.get_field("selected_file") ?? .None) is .Some(_) {
+        project.selected_file = excerpt(property(request, "selected_file"), 4096)
+    }
+    if (request.get_field("inspector_tab") ?? .None) is .Some(_) {
+        project.inspector_tab = sanitize_setting(property(request, "inspector_tab"), 48)
+    }
+    project.scroll_top = request.u64_or("scroll_top", project.scroll_top) ?? project.scroll_top
+}
+
+priv fn turn_begin(mut app: App, index: u64, text: str) {
+    app.saved.turn_seq += 1
+    let id = "turn-${app.saved.turn_seq}"
+    app.saved.projects[index].turn_id = id.clone()
+    if !app.connections[index].started { app.saved.projects[index].agent_id = move id }
+    app.saved.projects[index].phase = "pending"
+    app.saved.projects[index].active_prompt = text.clone()
+    app.saved.projects[index].attention = ""
+    app.connections[index].failure = false
+    app.connections[index].cancelled = false
+    app.connections[index].turn = ""
+    app.connections[index].last_steer = ""
+}
+
+priv fn turn_end(mut project: Project, mut run: Connection) {
+    project.running = false
+    project.waiting = false
+    run.approvals.clear()
+    run.prompt = ""
+    run.images.clear()
+    run.snapshot_phase = ""
+    if run.cancelled {
+        project.phase = "cancelled"
+        append_message(mut project, "status", "Turn cancelled.")
+    } else if run.failure {
+        project.stats.failed_turns += 1
+        project.phase = "failed"
+        project.failed_draft = project.active_prompt.clone()
+    } else {
+        project.phase = "finished"
+        project.stats.completed_turns += 1
+        if project.failed_draft == project.active_prompt { project.failed_draft = "" }
+    }
+    project.active_prompt = ""
+}
+
+priv fn reject_prompt(mut project: Project, text: str, reason: str) needs { Desktop } {
+    project.failed_draft = text.clone()
+    emit("promptRejected", chat_id(project), text)
+    emit("notice", chat_id(project), reason)
+}
+
+priv fn queue_turn(mut app: App, index: u64, text: str) needs { Desktop } {
+    if app.saved.projects[index].queued.len() >= 10 {
+        reject_prompt(mut app.saved.projects[index], text, "Ten messages are already waiting.")
+        return
+    }
+    if app.saved.projects[index].queued.is_empty() {
+        app.saved.turn_seq += 1
+        app.saved.projects[index].queue_order = app.saved.turn_seq
+    }
+    app.saved.projects[index].queued.push(text.clone())
+    if !app.saved.projects[index].running { app.saved.projects[index].phase = "queued" }
+}
+
+priv fn can_dispatch_turn(app: App, index: u64) -> bool {
+    let project = app.saved.projects[index]
+    if project.running || project.explaining || app.connections[index].stage == "stopping" || project.queue_paused { return false }
+    project.provider.starts_with("api:") || !checkout_busy(app.saved, index)
+}
+
+priv fn next_queued(app: App) -> Option<u64> {
+    let selected_order: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..app.saved.projects.len() {
+        let project = app.saved.projects[i]
+        if project.queued.is_empty() || !can_dispatch_turn(app, i) { continue }
+        if found.is_none() || project.queue_order < selected_order {
+            selected_order = project.queue_order
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+// The same route handles first dispatch, queue drain, and provider reconnect.
+// Remove a message before starting it so a failed spawn cannot cause a retry loop.
+priv fn drain_turns(mut app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    while next_queued(app) is .Some(index) {
+        let .Some(text) = app.saved.projects[index].queued.try_remove(0) else { break }
+        if !app.saved.projects[index].queued.is_empty() {
+            app.saved.turn_seq += 1
+            app.saved.projects[index].queue_order = app.saved.turn_seq
+        }
+        launch_turn(mut app, index, text)
+    }
+}
+
+priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if text.trim().is_empty() { return }
+    if app.saved.projects[index].draft.trim() == text.trim() { app.saved.projects[index].draft = "" }
+    app.saved.projects[index].queue_paused = false
+    if mode != "queue" && can_steer(app.saved.projects[index], app.connections[index]) {
+        let expanded = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, text)
+        steer(mut app.saved.projects[index], mut app.connections[index], expanded)
+        return
+    }
+    if !can_dispatch_turn(app, index) || !app.saved.projects[index].queued.is_empty() {
+        queue_turn(mut app, index, text)
+        drain_turns(mut app)
+        return
+    }
+    launch_turn(mut app, index, text)
+}
+
+priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let provider = app.saved.projects[index].provider.clone()
+    if !provider.starts_with("api:") && app.saved.prefs.auto_route && !app.connections[index].started &&
+        app.saved.projects[index].model.is_empty() && app.saved.projects[index].effort.is_empty() {
+        let hint = recommend_model(provider, text)
+        set_model(mut app.saved.projects[index], mut app.connections[index], hint.model, hint.effort)
+    }
+    title_from_prompt(mut app.saved.projects[index], text)
+    turn_begin(mut app, index, text)
+    let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
+    let lead = if fresh || provider.starts_with("api:") { lead_context(app.saved.projects[index]) } else { "" }
+    let imported = context_for_prompt(app, index)
+    if provider.starts_with("api:") {
+        append_message(mut app.saved.projects[index], "you", text)
+        if find_binding(app.saved, provider) is .Some(binding) {
+            start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, "$lead$imported$text")
+        } else {
+            append_message(mut app.saved.projects[index], "status", "The selected API binding is unavailable. Choose a provider and retry.")
+        }
+        if app.saved.projects[index].running { context_consumed(mut app, index) }
+    } else if is_provider(provider) {
+        let expanded = expand_command(app.saved.projects[index].root, provider, text)
+        if app.saved.projects[index].capabilities.images { attach_images(mut app, index) }
+        start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, "$lead$imported")
+    }
+    if !app.saved.projects[index].running {
+        app.connections[index].failure = true
+        turn_end(mut app.saved.projects[index], mut app.connections[index])
+    }
+    update_status(mut app, index, true)
+}

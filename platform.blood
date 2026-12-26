@@ -11,6 +11,7 @@ priv extern service Desktop {
     fn resize(key: [u8], rows: i32, cols: i32) = "bw_resize"
     fn stop(key: [u8]) = "bw_stop"
     fn resolve(path: [u8], mut output: [u8]) -> i64 = "bw_resolve"
+    fn restore(root: [u8], path: [u8], expected: [u8], original: [u8], mode: i32) -> i32 = "bw_restore"
     fn kind(path: [u8]) -> i32 = "bw_kind"
     fn temp(parent: [u8], mut output: [u8]) -> i64 = "bw_temp"
     fn publish(stage: [u8], target: [u8]) -> i32 = "bw_publish"

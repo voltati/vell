@@ -571,3 +571,80 @@ int64_t bw_read_tail(const char *path, size_t length, char *out, size_t capacity
     }
     return (int64_t)got;
 }
+
+// mode: 1 replace, 2 recreate, 3 remove. Negative modes only preflight.
+// Walk from the open root, refusing symlinks, special files and hard links.
+int32_t bw_restore(const char *root, size_t rn, const char *path, size_t pn,
+                   const char *expected, size_t en, const char *original, size_t on,
+                   int32_t mode) {
+    g_autofree char *base = copy_text(root, rn);
+    g_autofree char *relative = copy_text(path, pn);
+    if (!rn || !pn || strlen(base) != rn || strlen(relative) != pn ||
+        base[0] != '/' || en > 384000 || on > 384000 || mode < -3 || mode > 3 || !mode) return -1;
+    g_auto(GStrv) parts = g_strsplit(relative, "/", -1);
+    int dir = open("/", O_DIRECTORY | O_CLOEXEC);
+    int fd = -1, tmp = -1, result = -1;
+    char *name = NULL;
+    g_autofree char *stage = NULL;
+    g_auto(GStrv) roots = g_strsplit(base + 1, "/", -1);
+    for (int pass = 0; pass < 2; pass++) {
+        char **items = pass ? parts : roots;
+        for (size_t i = 0; items[i]; i++) {
+            name = items[i];
+            if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, ".git")) goto done;
+            if (pass && !items[i+1]) break;
+            int next = openat(dir, name, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (next < 0) goto done;
+            close(dir);
+            dir = next;
+        }
+    }
+    struct stat st, live;
+    if (abs(mode) == 2) {
+        if (!fstatat(dir, name, &live, AT_SYMLINK_NOFOLLOW)) { result = 0; goto done; }
+        if (errno != ENOENT) goto done;
+    } else {
+        fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) { if (errno == ENOENT) result = 0; goto done; }
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1) goto done;
+        char buf[8192];
+        size_t pos = 0;
+        for (;;) {
+            ssize_t n = read(fd, buf, sizeof buf);
+            if (n < 0) goto done;
+            if (!n) break;
+            if (pos + n > en || memcmp(buf, expected + pos, n)) { result = 0; goto done; }
+            pos += n;
+        }
+        if (pos != en) { result = 0; goto done; }
+    }
+    if (faccessat(dir, ".", W_OK | X_OK, 0)) goto done;
+    if (mode < 0) { result = 1; goto done; }
+    if (mode != 3) {
+        stage = g_uuid_string_random();
+        tmp = openat(dir, stage, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
+        if (tmp < 0) goto done;
+        size_t pos = 0;
+        while (pos < on) {
+            ssize_t n = write(tmp, original + pos, on - pos);
+            if (n <= 0) goto done;
+            pos += n;
+        }
+        if ((mode == 1 && fchmod(tmp, st.st_mode & 0777)) || fsync(tmp)) goto done;
+    }
+    if (mode == 2) {
+        result = !renameat2(dir, stage, dir, name, RENAME_NOREPLACE);
+    } else if (!fstatat(dir, name, &live, AT_SYMLINK_NOFOLLOW) &&
+               live.st_dev == st.st_dev && live.st_ino == st.st_ino &&
+               live.st_ctim.tv_sec == st.st_ctim.tv_sec && live.st_ctim.tv_nsec == st.st_ctim.tv_nsec) {
+        result = mode == 3 ? !unlinkat(dir, name, 0) : !renameat(dir, stage, dir, name);
+    }
+done:
+    if (tmp >= 0) {
+        close(tmp);
+        if (result != 1) unlinkat(dir, stage, 0);
+    }
+    if (fd >= 0) close(fd);
+    if (dir >= 0) close(dir);
+    return result;
+}

@@ -64,6 +64,7 @@ priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs 
     let id = "$owner#$number"
     let chosen = if source.categories.contains(category) { category.clone() } else { "" }
     app.saved.projects.push(Project {
+        checkout: checkout_root(root), capabilities: provider_capabilities(source.provider),
         root: move root, id: id.clone(), parent: owner.clone(), title: "Chat $number", category: move chosen,
         provider: source.provider.clone(), model: source.model.clone(), effort: source.effort.clone(),
         access_mode: source.access_mode.clone(), env_mode: source.env_mode.clone(),
@@ -120,13 +121,17 @@ priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.jso
 
 /// What the sidebar shows next to a chat: waiting for an answer, or finished while you were elsewhere.
 priv fn update_status(mut app: App, index: u64, was_busy: bool) {
-    app.saved.projects[index].waiting = app.connections[index].approvals.len() > 0
+    let run = app.connections[index]
+    let waiting = !run.approvals.is_empty()
+    app.saved.projects[index].waiting = waiting
     if app.saved.projects[index].running {
+        app.saved.projects[index].phase = if run.cancelled { "stopping" } else if waiting { "approval" }
+            else if run.stage == "active" || run.snapshot_phase == "after" { "running" } else { "pending" }
         app.saved.projects[index].attention = ""
-    } else if was_busy && chat_id(app.saved.projects[index]) != app.saved.selected {
-        let failed = if app.saved.projects[index].messages.len() > 0 {
-            app.saved.projects[index].messages[app.saved.projects[index].messages.len() - 1].role == "status"
-        } else { false }
-        app.saved.projects[index].attention = if failed { "failed" } else { "done" }
+    } else {
+        if !app.saved.projects[index].queued.is_empty() { app.saved.projects[index].phase = "queued" }
+        if was_busy && chat_id(app.saved.projects[index]) != app.saved.selected {
+            app.saved.projects[index].attention = if run.failure { "failed" } else if run.cancelled { "" } else { "done" }
+        }
     }
 }
