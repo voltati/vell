@@ -698,22 +698,48 @@ function renderConversation(item) {
   if (!openThinkingLogs.has(item.root)) openThinkingLogs.set(item.root, new Set());
   const thinkSet = openThinkingLogs.get(item.root);
 
+  const BLOOD_THINKING_VERBS = [
+    "Circulating",
+    "Oxygenating context",
+    "Pumping logic",
+    "Checking the pulse",
+    "Clotting edge cases",
+    "Mapping arteries",
+    "Sequencing tokens",
+    "Filtering plasma",
+    "Synthesizing hemoglobin",
+    "Reading the ECG",
+    "Transfusing state",
+    "Running lab work",
+    "Coagulating plan",
+    "Drawing a fresh sample",
+    "Pulsing through code",
+    "Distilling serum",
+    "Scanning marrow",
+    "Calibrating pressure",
+    "Pressurizing pipeline",
+    "Cross-matching types"
+  ];
   const visibleMessages = showThinking ? messages : messages.filter(m => m.role !== "thinking");
+  let thinkingCounter = 0;
   const nodes = visibleMessages.map((message, idx) => {
     if (message.role === "thinking") {
+      const thinkOrder = thinkingCounter++;
+      const seed = (message.text.length + thinkOrder * 7) % BLOOD_THINKING_VERBS.length;
+      const verb = BLOOD_THINKING_VERBS[seed];
       const details = document.createElement("details");
       details.className = "thinking-entry";
-      details.open = thinkSet.has(idx) || (item.running && idx === visibleMessages.length - 1);
+      details.open = thinkSet.has(idx);
       details.addEventListener("toggle", () => {
         if (details.open) thinkSet.add(idx);
         else thinkSet.delete(idx);
       });
       const summary = document.createElement("summary");
       const lines = message.text.split("\n");
-      const preview = lines[0].length > 80 ? lines[0].slice(0, 80) + "…" : lines[0];
-      summary.textContent = item.running && idx === visibleMessages.length - 1
-        ? `Thinking… ${preview}`
-        : `Thought process (${lines.length} ${lines.length === 1 ? "line" : "lines"}): ${preview}`;
+      const isLive = item.running && idx === visibleMessages.length - 1;
+      summary.textContent = isLive
+        ? `${verb}…`
+        : `${verb} · ${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
       const pre = document.createElement("pre");
       pre.className = "thinking-body";
       pre.textContent = message.text;
@@ -1920,7 +1946,6 @@ function appendThinkingChunk(rootPath, text) {
     const pre = list.lastElementChild.querySelector(".thinking-body");
     if (pre) {
       pre.textContent = item.messages[item.messages.length - 1].text;
-      list.lastElementChild.open = true;
       return;
     }
   }
