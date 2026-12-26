@@ -1152,6 +1152,12 @@ function renderState(next) {
   byId("tab-automations").textContent = autoCount ? `Automations (${autoCount})` : "Automations";
   const refCount = (next.refs || []).filter(r => refAppliesHere(r, item.root)).length;
   byId("tab-refs").textContent = refCount ? `Refs (${refCount})` : "Refs";
+  if (item.running) {
+    const qr = byId("quick-replies");
+    if (qr) qr.hidden = true;
+  } else {
+    send("quickSuggestions");
+  }
   byId("fork-session").disabled = item.running;
   renderForkSelect(item);
   if (currentTab === "swarm") renderSwarm(item);
@@ -1266,6 +1272,9 @@ window.receive = message => {
       break;
     case "swarmTemplates":
       renderSwarmTemplates(JSON.parse(message.data));
+      break;
+    case "quickSuggestions":
+      if (message.key === root()) renderQuickReplies(JSON.parse(message.data));
       break;
     case "voiceState":
       setVoiceUiState(message.data);
@@ -3404,6 +3413,68 @@ if (byId("stats-provider-select")) {
 }
 if (byId("stats-refresh")) {
   byId("stats-refresh").onclick = () => send("analyticsRefresh");
+}
+
+/* Autocomplete Quick Replies & Option Menu (Blood-powered) */
+function renderQuickReplies(items) {
+  const host = byId("quick-replies");
+  if (!host) return;
+  const active = project();
+  if (!active || active.running || !Array.isArray(items) || !items.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  const chips = items.slice(0, 4).map(sug => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "qr-chip";
+    btn.dataset.kind = sug.kind || "followup";
+    btn.textContent = sug.label;
+    btn.title = `${sug.prompt}\n(Click to fill · Shift+Click to send immediately)`;
+    btn.onclick = event => {
+      if (event.shiftKey) {
+        send("prompt", { data: sug.prompt });
+      } else {
+        byId("prompt-text").value = sug.prompt;
+        byId("prompt-text").focus();
+      }
+    };
+    return btn;
+  });
+
+  const menu = document.createElement("div");
+  menu.className = "qr-menu";
+  menu.setAttribute("role", "menu");
+  menu.hidden = true;
+  items.forEach(sug => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "qr-menu-item";
+    row.setAttribute("role", "menuitem");
+    row.textContent = `${sug.kind === "option" ? "▸ " : sug.kind === "answer" ? "✓ " : "· "}${sug.label}`;
+    row.title = sug.prompt;
+    row.onclick = () => {
+      menu.hidden = true;
+      byId("prompt-text").value = sug.prompt;
+      byId("prompt-text").focus();
+    };
+    menu.append(row);
+  });
+
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "qr-menu-btn";
+  moreBtn.textContent = `Options (${items.length}) ▾`;
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.onclick = () => {
+    menu.hidden = !menu.hidden;
+    moreBtn.setAttribute("aria-expanded", String(!menu.hidden));
+  };
+
+  host.replaceChildren(...chips, moreBtn, menu);
+  host.hidden = false;
 }
 
 /* Prebuilt Swarm Squads & Role Templates (Blood-powered + installed skills) */

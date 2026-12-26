@@ -1,0 +1,112 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct QuickSuggestion {
+    label: str
+    prompt: str
+    kind: str = "followup"
+}
+
+priv fn sug_contains_ci(haystack: str, needle: str) -> bool {
+    dict_contains_ci(haystack, needle)
+}
+
+priv fn is_numbered_prefix(line: str) -> bool {
+    let b = std.bytes.of_str(line)
+    if b.len() < 3 { return false }
+    let d = b[0]
+    let p = b[1]
+    let sp = b[2]
+    ((d >= 49 && d <= 57) || (d >= 65 && d <= 68) || (d >= 97 && d <= 100)) && (p == 46 || p == 41) && sp == 32
+}
+
+priv fn trim_option_label(raw: str) -> str {
+    let s = raw.trim()
+    let max_len: u64 = 44
+    if s.len() <= max_len { return s.clone() }
+    "${s[0..max_len]}…"
+}
+
+priv fn extract_option_suggestions(text: str, mut out: Vec<QuickSuggestion>) {
+    let count: u64 = 0
+    for line in text.lines() {
+        if count >= 4 { return }
+        let trimmed = line.trim()
+        if is_numbered_prefix(trimmed) {
+            let body = trimmed[3..trimmed.len()].trim()
+            if body.len() >= 3 && body.len() <= 140 {
+                let lbl = trim_option_label(body)
+                out.push(QuickSuggestion {
+                    label: lbl,
+                    prompt: "Go with: $body",
+                    kind: "option"
+                })
+                count += 1
+            }
+        }
+    }
+}
+
+priv fn generate_suggestions(last_agent_text: str) -> Vec<QuickSuggestion> {
+    let out: Vec<QuickSuggestion> = []
+    let text = last_agent_text.trim()
+    if text.is_empty() {
+        out.push(QuickSuggestion { label: "Explain codebase", prompt: "Give me a concise overview of this project's architecture and entry points.", kind: "followup" })
+        out.push(QuickSuggestion { label: "Run health check", prompt: "Run checks, lint, and tests to verify the current state of this project.", kind: "followup" })
+        out.push(QuickSuggestion { label: "Find bugs", prompt: "Review the recent files for bugs, edge cases, and quick wins.", kind: "followup" })
+        return out
+    }
+
+    // 1. Extract explicit numbered/lettered options (e.g. "1. Use SQLite", "a) Keep JSON")
+    extract_option_suggestions(text, mut out)
+
+    // 2. Detect yes/no or confirmation questions
+    let asks_confirm = sug_contains_ci(text, "would you like") ||
+        sug_contains_ci(text, "should i") ||
+        sug_contains_ci(text, "do you want") ||
+        sug_contains_ci(text, "want me to") ||
+        sug_contains_ci(text, "shall i") ||
+        sug_contains_ci(text, "proceed?")
+    if asks_confirm && out.len() < 6 {
+        out.push(QuickSuggestion { label: "Yes, go ahead", prompt: "Yes, go ahead and apply that.", kind: "answer" })
+        out.push(QuickSuggestion { label: "No, keep as is", prompt: "No, leave it as is for now.", kind: "answer" })
+        out.push(QuickSuggestion { label: "Show options", prompt: "Compare the trade-offs of the options briefly before changing anything.", kind: "answer" })
+    }
+
+    // 3. Context-aware follow-up chips
+    let has_error = sug_contains_ci(text, "error") || sug_contains_ci(text, "failed") || sug_contains_ci(text, "warning")
+    let has_code = sug_contains_ci(text, "changed") || sug_contains_ci(text, "updated") || sug_contains_ci(text, "created") || sug_contains_ci(text, "fixed")
+    let has_plan = sug_contains_ci(text, "plan") || sug_contains_ci(text, "steps") || sug_contains_ci(text, "architecture")
+
+    if has_error && out.len() < 6 {
+        out.push(QuickSuggestion { label: "Fix root cause", prompt: "Find and fix the root cause with a minimal diff, then re-run verification.", kind: "followup" })
+    }
+    if has_code && out.len() < 6 {
+        out.push(QuickSuggestion { label: "Verify & test", prompt: "Run checks, lint, unit tests, and smoke tests on these changes.", kind: "followup" })
+        if out.len() < 6 {
+            out.push(QuickSuggestion { label: "Commit changes", prompt: "Stage and commit these changes with a clear, concise commit message.", kind: "followup" })
+        }
+    }
+    if has_plan && out.len() < 6 {
+        out.push(QuickSuggestion { label: "Implement now", prompt: "Looks good — implement this plan now and verify everything.", kind: "followup" })
+    }
+    if out.len() < 6 {
+        out.push(QuickSuggestion { label: "Simplify / reduce", prompt: "Check if this can be simplified with less code and fewer moving parts.", kind: "followup" })
+    }
+    if out.len() < 6 {
+        out.push(QuickSuggestion { label: "Explain briefly", prompt: "Explain what you just did in 3 concise bullet points.", kind: "followup" })
+    }
+    out.slice(0, std.num.min(out.len(), 6))
+}
+
+priv fn last_agent_message_text(project: Project) -> str {
+    let n = project.messages.len()
+    if n == 0 { return "" }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let msg = project.messages[i]
+        if msg.role == "agent" { return msg.text.clone() }
+    }
+    ""
+}

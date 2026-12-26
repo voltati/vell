@@ -474,3 +474,17 @@ test "Claude cached usage utilization parser extracts 5h and 7d percentages" {
     assert usage.primary_resets_iso == "2026-12-26T16:20:00+00:00"
     assert usage.secondary_resets_iso == "2026-12-27T18:00:00+00:00"
 }
+
+test "Quick suggestions extract options, confirmations, and follow-ups" {
+    let opts = generate_suggestions("Choose one:\n1. Keep Blood core\n2. Move to worker\nWould you like me to proceed?")
+    assert opts.len() >= 4
+    assert opts[0].kind == "option"
+    assert opts[0].label == "Keep Blood core"
+    assert opts[1].kind == "option"
+    let has_yes = for s in opts {
+        if s.kind == "answer" && s.label == "Yes, go ahead" { break true }
+    } else { false }
+    assert has_yes
+    let empty = generate_suggestions("")
+    assert empty.len() >= 3
+}
