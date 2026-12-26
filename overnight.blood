@@ -366,7 +366,7 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 return move report
             }
             let messages: Vec<LocalMessage> = [
-                LocalMessage { role: "system", content: local_system_prompt(work_root, false) },
+                LocalMessage { role: "system", content: "${local_system_prompt(work_root, false)}${blood_primer(work_root, std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))}" },
                 LocalMessage { role: "user", content: auto.prompt.clone() }
             ]
             let attempt: u64 = 0

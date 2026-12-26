@@ -25,6 +25,28 @@ priv fn local_system_prompt(root: str, plan_mode: bool) -> str {
     move base
 }
 
+/// Local models know little Blood, so a Blood project comes with the quick reference.
+priv fn blood_primer(root: str, home: str) -> str needs { std.sys.Fs } {
+    if !has_blood_package(root) { return "" }
+    try {
+        "\n\n${std.sys.Fs.read_text(std.path.join(home, "tools/blood-primer.md"))?}"
+    } catch {
+        _ => ""
+    }
+}
+
+priv fn has_blood_package(root: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(std.path.join(root, "package.blood"))? { return true }
+        for entry in std.sys.Fs.list(root)? {
+            if std.sys.Fs.exists(std.path.join(std.path.join(root, entry.name), "package.blood"))? { return true }
+        }
+        false
+    } catch {
+        _ => false
+    }
+}
+
 priv fn local_tools_json(plan_mode: bool) -> str {
     let read_only = "{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"List project files (optionally filtered by path prefix).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}}},"
     read_only.push("{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a text file in the project with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},")
@@ -90,22 +112,39 @@ priv fn encode_local_request_body(
 }
 
 priv fn estimate_local_messages_tokens(messages: Vec<LocalMessage>) -> u64 {
-    let total: u64 = 350
+    // Code and JSON run about 3 bytes a token, and the tools go with every request.
+    let total: u64 = 100 + local_tools_json(false).len() / 3
     for msg in messages {
-        total += estimate_tokens(msg.content) + 8
+        total += msg.content.len() / 3 + 8
         for tc in msg.tool_calls {
-            total += estimate_tokens(tc.name) + estimate_tokens(tc.arguments) + 8
+            total += (tc.name.len() + tc.arguments.len()) / 3 + 8
         }
     }
     total
+}
+
+/// Cuts tool results down, oldest first, until the history is under `ceiling`.
+priv fn shrink_local_results(mut messages: Vec<LocalMessage>, ceiling: u64) -> bool {
+    let shrunk = false
+    for i in 0..messages.len() {
+        if estimate_local_messages_tokens(messages) < ceiling { break }
+        if messages[i].role == "tool" && messages[i].content.len() > 1300 {
+            messages[i].content = excerpt(messages[i].content, 1200)
+            shrunk = true
+        }
+    }
+    shrunk
 }
 
 /// Compacts middle messages when nearing the local model's context ceiling (70%).
 /// Preserves system prompt, initial task, and the trailing messages without breaking tool_call/tool pairs.
 priv fn compact_local_messages(mut messages: Vec<LocalMessage>, ctx_limit: u64) -> bool {
     let ceiling = if ctx_limit >= 2048 { (ctx_limit * 70) / 100 } else { 11000 }
-    if messages.len() <= 8 || estimate_local_messages_tokens(messages) < ceiling {
+    if estimate_local_messages_tokens(messages) < ceiling {
         return false
+    }
+    if messages.len() <= 8 {
+        return shrink_local_results(mut messages, ceiling)
     }
     let keep_start: u64 = if messages.len() > 6 { messages.len() - 6 } else { 2 }
     // Never start the kept tail on an orphaned "tool" role message.
@@ -113,15 +152,7 @@ priv fn compact_local_messages(mut messages: Vec<LocalMessage>, ctx_limit: u64) 
         keep_start -= 1
     }
     if keep_start <= 2 {
-        // Fallback: shrink large tool outputs in place.
-        let shrunk = false
-        for i in 2..messages.len() {
-            if messages[i].role == "tool" && messages[i].content.len() > 1200 {
-                messages[i].content = excerpt(messages[i].content, 1200)
-                shrunk = true
-            }
-        }
-        return shrunk
+        return shrink_local_results(mut messages, ceiling)
     }
     let digest = "[Compacted ${keep_start - 2} earlier steps to stay within the local context window:]\n"
     for i in 2..keep_start {
@@ -150,6 +181,7 @@ priv fn compact_local_messages(mut messages: Vec<LocalMessage>, ctx_limit: u64) 
         next.push(messages[i].clone())
     }
     messages = move next
+    shrink_local_results(mut messages, ceiling)
     true
 }
 
@@ -311,10 +343,10 @@ priv fn start_local_agent_turn(mut project: Project, mut run: Connection, bindin
     run.local_waiting_approval = false
     run.local_binding_id = binding.id.clone()
     if run.local_messages.is_empty() {
-        run.local_messages.push(LocalMessage { role: "system", content: local_system_prompt(project.root, project.plan_mode) })
-    } else {
-        run.local_messages[0].content = local_system_prompt(project.root, project.plan_mode)
+        run.local_messages.push(LocalMessage { role: "system", content: "" })
     }
+    let primer = blood_primer(project.root, std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))
+    run.local_messages[0].content = "${local_system_prompt(project.root, project.plan_mode)}$primer"
     run.local_messages.push(LocalMessage { role: "user", content: text.clone() })
     let limit = binding_context_limit(binding)
     if project.stats.context_limit == 0 || project.stats.context_limit == 200000 {
