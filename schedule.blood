@@ -1,6 +1,6 @@
 namespace workbench
 
-// Automation schedules, checked on a timer while the app is open:
+// Automation schedules, checked on a timer while the app is open and by `bloodline --run-overnight`:
 //   manual | hourly | daily | every 30m | every 2h | 09:00
 
 priv fn small_number(text: str) -> u64 {
@@ -25,6 +25,12 @@ priv fn is_clock(text: str) -> bool {
     hour < 24 && minute < 60
 }
 
+priv fn clock_minutes(text: str) -> u64 {
+    let hour = (text.byte(0) - 48).to_u64() * 10 + (text.byte(1) - 48).to_u64()
+    let minute = (text.byte(3) - 48).to_u64() * 10 + (text.byte(4) - 48).to_u64()
+    hour * 60 + minute
+}
+
 /// Seconds between runs for the repeating forms, 0 for anything else.
 priv fn schedule_interval(schedule: str) -> u64 {
     if schedule == "hourly" { return 3600 }
@@ -41,20 +47,52 @@ priv fn valid_schedule(schedule: str) -> bool {
 }
 
 /// `now` is "YYYY-MM-DD HH:MM" in local time, `epoch` the same moment in seconds.
+/// Clock schedules allow a 30-minute grace window so brief sleep/tick lag never skips an overnight run.
 priv fn schedule_due(schedule: str, last_day: str, last_epoch: u64, now: str, epoch: u64) -> bool {
     if now.len() != 16 { return false }
     if is_clock(schedule) {
         let day = now[0..10].clone()
         let clock = now[11..16].clone()
-        return day != last_day && clock == schedule
+        if day == last_day || !is_clock(clock) { return false }
+        let target = clock_minutes(schedule)
+        let current = clock_minutes(clock)
+        return current >= target && (current - target) <= 30
     }
     let interval = schedule_interval(schedule)
     interval > 0 && epoch >= last_epoch + interval
 }
 
+priv fn automation_uses_local_gpu(saved: Saved, auto: Automation) -> bool {
+    if find_binding(saved, auto.provider) is .Some(binding) {
+        return is_local_binding(binding)
+    }
+    false
+}
+
+priv fn any_local_gpu_running(saved: Saved) -> bool {
+    for proj in saved.projects {
+        if proj.running && project_uses_local_gpu(saved, proj) { return true }
+    }
+    for item in saved.automations {
+        if item.last_status == "running" && automation_uses_local_gpu(saved, item) { return true }
+    }
+    false
+}
+
+priv fn provider_uses_local_gpu_in(bindings: Vec<ApiBinding>, provider: str) -> bool {
+    if !provider.starts_with("api:") { return false }
+    let id = strip_prefix(provider, "api:")
+    for binding in bindings {
+        if binding.id == id { return is_local_binding(binding) }
+    }
+    false
+}
+
 priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop, std.sys.Fs } {
     let due: Vec<str> = []
     let changed = false
+    let gpu_claimed = any_local_gpu_running(app.saved)
+    let bindings = app.saved.bindings.clone()
     for item in mut app.saved.automations {
         if !item.enabled || item.last_status == "running" { continue }
         // A repeating schedule starts counting when it is first seen, not by running at once.
@@ -64,6 +102,9 @@ priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop,
             continue
         }
         if schedule_due(item.schedule, item.last_day, item.last_epoch, now, epoch) {
+            let needs_gpu = provider_uses_local_gpu_in(bindings, item.provider)
+            if needs_gpu && gpu_claimed { continue }
+            if needs_gpu { gpu_claimed = true }
             item.last_epoch = epoch
             item.last_day = if now.len() >= 10 { now[0..10].clone() } else { "" }
             due.push(item.id.clone())

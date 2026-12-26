@@ -97,7 +97,7 @@ priv fn emit_context(app: App, index: u64) needs { Desktop } {
 }
 
 priv fn context_accepts_images(provider: str) -> bool {
-    provider == "codex" || provider == "claude" || provider == "antigravity"
+    provider_capabilities(provider).images
 }
 
 priv fn context_images(app: App, index: u64) -> Vec<ImagePart> {

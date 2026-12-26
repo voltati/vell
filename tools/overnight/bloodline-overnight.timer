@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Bloodline due overnight automations every 10 minutes (GUI-independent)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

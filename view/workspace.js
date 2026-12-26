@@ -21,8 +21,9 @@ const apiPresets = {
   openai: { label: "OpenAI API", protocol: "openai", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", api_key_env: "OPENAI_API_KEY" },
   anthropic: { label: "Anthropic API", protocol: "anthropic", base_url: "https://api.anthropic.com", model: "claude-sonnet-4-5", api_key_env: "ANTHROPIC_API_KEY" },
   gemini: { label: "Gemini API", protocol: "gemini", base_url: "https://generativelanguage.googleapis.com", model: "gemini-2.5-flash", api_key_env: "GEMINI_API_KEY" },
-  openrouter: { label: "OpenRouter", protocol: "openai", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key_env: "OPENROUTER_API_KEY" },
-  ollama: { label: "Ollama (local)", protocol: "openai", base_url: "http://127.0.0.1:11434/v1", model: "llama3.2", api_key_env: "" }
+  openrouter: { label: "OpenRouter", protocol: "openai", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key_env: "OPENROUTER_API_KEY", agentic: false, context_limit: 0, timeout_sec: 180, max_tool_steps: 16 },
+  llamacpp: { label: "llama.cpp (local)", protocol: "openai", base_url: "http://127.0.0.1:8080/v1", model: "local-model", api_key_env: "", agentic: true, context_limit: 0, timeout_sec: 900, max_tool_steps: 24 },
+  ollama: { label: "Ollama (local)", protocol: "openai", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b", api_key_env: "", agentic: true, context_limit: 32768, timeout_sec: 900, max_tool_steps: 24 }
 };
 
 function providerLabel(id) {
@@ -102,6 +103,12 @@ let currentTab = "changes";
 let lastSourcePath = "";
 let lastSourceText = "";
 let lastDiffText = "";
+let lastApprovalSig = "";
+let lastBindingsKey = "";
+let lastForksKey = "";
+let lastChangeFilesKey = "";
+let lastQuickSuggestionsKey = "";
+let lastAnalyticsStateKey = "";
 let editMode = false;
 let highlightLine = 0;
 let mentionIndex = 0;
@@ -763,11 +770,17 @@ function updateTranscriptRow(row, message, item, live) {
 function renderConversation(item) {
   if (streamFrame) cancelAnimationFrame(streamFrame);
   streamFrame = 0;
+  if (streamChunkFrame) cancelAnimationFrame(streamChunkFrame);
+  streamChunkFrame = 0;
   const id = idOf(item);
   const list = byId("conversation");
   const switched = transcriptChat !== id;
   const follow = switched ? false : nearLatest(list);
   const view = chatView(id);
+  // Remember where the chat being left was read, while its rows are still on screen.
+  if (switched && transcriptRows.length) {
+    saveChatView(transcriptChat, { scroll_top: Math.round(list.scrollTop), follow: nearLatest(list) });
+  }
   const position = switched ? { scroll: view.scroll_top ?? item.scroll_top } : transcriptPosition(list);
   const messages = (item.messages || []).slice(-250);
   const showThinking = prefs().show_thinking;
@@ -824,7 +837,7 @@ function renderConversation(item) {
       if (list.children[index] !== row.node) list.insertBefore(row.node, list.children[index] || null);
     });
   }
-  if (follow || (switched && (view.follow ?? position.scroll == null))) list.scrollTop = list.scrollHeight;
+  if (follow || (switched && (view.follow ?? !position.scroll))) list.scrollTop = list.scrollHeight;
   else restoreTranscriptPosition(list, position);
   updateToolToggle();
   updateJumpButton();
@@ -1106,16 +1119,26 @@ function renderState(next) {
     ["antigravity", "Antigravity"],
     ["gemini", "Gemini CLI"],
     ["opencode", "OpenCode"],
-    ...(next.bindings || []).map(b => ["api:" + b.id, b.label + " (API)"])
+    ...(next.bindings || []).map(b => ["api:" + b.id, b.label + (b.agentic ? " (Local Agent)" : " (API)")])
   ];
   updateOptions(provSel, provOptions);
+  const autoProvSel = byId("auto-provider");
+  if (autoProvSel) updateOptions(autoProvSel, provOptions);
   renderBindingList(next.bindings || []);
 
   renderSidebar(next);
 
-  if (!item) return;
+  if (!item) {
+    lastApprovalSig = "";
+    const ap = byId("approval");
+    if (ap) { ap.hidden = true; ap.replaceChildren(); }
+    return;
+  }
 
   if (changed) {
+    lastApprovalSig = "";
+    const ap = byId("approval");
+    if (ap) { ap.hidden = true; ap.replaceChildren(); }
     const view = chatView(root());
     const nextDraft = view.draft !== undefined ? view.draft : (item.draft || "");
     byId("prompt-text").value = nextDraft;
@@ -1125,6 +1148,10 @@ function renderState(next) {
     lastSourcePath = "";
     lastSourceText = null;
     lastDiffText = null;
+    lastChangeFilesKey = "";
+    lastForksKey = "";
+    lastQuickSuggestionsKey = "";
+    lastAnalyticsStateKey = "";
     renderCode("");
     renderDiff("");
     byId("files").replaceChildren();
@@ -1175,8 +1202,15 @@ function renderState(next) {
   if (item.running) {
     const qr = byId("quick-replies");
     if (qr) qr.hidden = true;
+    lastQuickSuggestionsKey = "";
   } else {
-    send("quickSuggestions");
+    const msgs = item.messages || [];
+    const lastMsg = msgs.at(-1);
+    const qrKey = `${idOf(item)}\0${msgs.length}\0${lastMsg?.role || ""}\0${(lastMsg?.text || "").slice(-64)}`;
+    if (qrKey !== lastQuickSuggestionsKey) {
+      lastQuickSuggestionsKey = qrKey;
+      send("quickSuggestions");
+    }
   }
   byId("fork-session").disabled = item.running;
   renderForkSelect(item);
@@ -1184,7 +1218,15 @@ function renderState(next) {
   else if (currentTab === "automations") renderAutomations(next.automations || []);
   else if (currentTab === "refs") renderRefs(next.refs || [], mainProjects(next.projects), item.root);
   else if (currentTab === "motion") renderSavedAnimations(next.animations || []);
-  else if (currentTab === "stats") { renderStats(item, next.projects || []); send("analytics"); }
+  else if (currentTab === "stats") {
+    renderStats(item, next.projects || []);
+    const st = item.stats || {};
+    const anKey = `${idOf(item)}\0${st.turns || 0}\0${st.input_tokens || 0}\0${st.output_tokens || 0}\0${st.context_used || 0}`;
+    if (anKey !== lastAnalyticsStateKey) {
+      lastAnalyticsStateKey = anKey;
+      send("analytics");
+    }
+  }
   updateContextPill(item);
   renderActiveRefsBar(next.refs || [], item.root);
   byId("changes-placeholder").hidden = Boolean(item.diff || item.summary || item.files?.length);
@@ -1202,7 +1244,11 @@ function renderState(next) {
   byId("explain").textContent = item.explaining ? "Working…" : "Explain in plain language";
   byId("review-diff").disabled = item.running || item.explaining;
   renderCheckpoints(item.checkpoints || [], item.running);
-  byId("change-files").replaceChildren(...(item.files || []).map(path => button(path, () => readFile(path))));
+  const filesKey = `${idOf(item)}\0${(item.files || []).join("\0")}`;
+  if (filesKey !== lastChangeFilesKey) {
+    lastChangeFilesKey = filesKey;
+    byId("change-files").replaceChildren(...(item.files || []).map(path => button(path, () => readFile(path))));
+  }
   byId("preview-stop").disabled = !item.preview_running;
   byId("preview-start").disabled = item.preview_running;
   byId("url-label").hidden = byId("preview-kind").value !== "web";
@@ -1223,6 +1269,65 @@ function renderFilteredFiles(matches) {
   container.replaceChildren(...matches.map(path => makeFileButton(path, path)));
 }
 
+let streamChunkFrame = 0;
+let streamChunkRoot = "";
+let streamChunkRole = "";
+
+function flushStreamChunk() {
+  streamChunkFrame = 0;
+  const targetRoot = streamChunkRoot;
+  const targetRole = streamChunkRole;
+  streamChunkRoot = "";
+  streamChunkRole = "";
+  if (targetRoot !== root()) return;
+  const item = project();
+  if (!item || !item.messages?.length) return;
+  const last = item.messages[item.messages.length - 1];
+  const list = byId("conversation");
+  if (targetRole === "thinking") {
+    if (!prefs().show_thinking) return;
+    if (list.lastElementChild?.classList?.contains("thinking-entry") && last.role === "thinking") {
+      const pre = list.lastElementChild.querySelector(".thinking-body");
+      if (pre) {
+        updateText(pre, last.text);
+        const lastRow = transcriptRows.at(-1);
+        if (lastRow && lastRow.role === "thinking") lastRow.text = last.text;
+        return;
+      }
+    }
+    renderConversation(item);
+    return;
+  }
+  if (last.role === "agent" && list.lastElementChild?.dataset?.role === "agent") {
+    const body = list.lastElementChild.querySelector(".md-body");
+    if (body) {
+      const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
+      const scroll = list.scrollTop;
+      renderMarkdownBlocks(body, last.text);
+      const lastRow = transcriptRows.at(-1);
+      if (lastRow && lastRow.role === "agent") lastRow.text = last.text;
+      list.scrollTop = nearEnd ? list.scrollHeight : scroll;
+      return;
+    }
+  }
+  renderConversation(item);
+}
+
+function scheduleStreamFlush(rootPath, role) {
+  if (rootPath !== root()) return;
+  if (streamChunkFrame && streamChunkRole !== role) {
+    cancelAnimationFrame(streamChunkFrame);
+    streamChunkFrame = 0;
+    const item = project();
+    if (item) renderConversation(item);
+  }
+  streamChunkRoot = rootPath;
+  streamChunkRole = role;
+  if (!streamChunkFrame) {
+    streamChunkFrame = requestAnimationFrame(flushStreamChunk);
+  }
+}
+
 function appendStreamChunk(rootPath, text, usedModel) {
   if (!text) return;
   const item = model.projects.find(candidate => idOf(candidate) === rootPath);
@@ -1240,20 +1345,12 @@ function appendStreamChunk(rootPath, text, usedModel) {
     created = true;
   }
   if (rootPath !== root()) return;
-  const list = byId("conversation");
-  const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
-  const scroll = list.scrollTop;
-  if (!created && list.lastElementChild?.dataset?.role === "agent") {
-    const body = list.lastElementChild.querySelector(".md-body");
-    if (body) {
-      const frag = document.createDocumentFragment();
-      renderMarkdownBlocks(frag, last.text);
-      body.replaceChildren(frag);
-      list.scrollTop = nearEnd ? list.scrollHeight : scroll;
-      return;
-    }
+  if (created) {
+    if (streamChunkFrame) { cancelAnimationFrame(streamChunkFrame); streamChunkFrame = 0; }
+    renderConversation(item);
+    return;
   }
-  renderConversation(item);
+  scheduleStreamFlush(rootPath, "agent");
 }
 
 /* Host Message Receiver */
@@ -1453,6 +1550,9 @@ function renderPluginList(plugins) {
 }
 
 function renderBindingList(bindings) {
+  const key = JSON.stringify(bindings);
+  if (key === lastBindingsKey) return;
+  lastBindingsKey = key;
   const el = byId("binding-list");
   if (!bindings.length) {
     const empty = document.createElement("p");
@@ -1470,7 +1570,8 @@ function renderBindingList(bindings) {
     title.textContent = b.label;
     const desc = document.createElement("span");
     desc.className = "muted";
-    desc.textContent = `${b.protocol} · ${b.base_url}${b.model ? " · " + b.model : ""}`;
+    const flags = [b.protocol, b.base_url, b.model || "", b.agentic ? `agentic (${b.max_tool_steps || 24} steps)` : "", b.context_limit ? `${b.context_limit} ctx` : ""].filter(Boolean);
+    desc.textContent = flags.join(" · ");
     meta.append(title, desc);
     const edit = button("Edit", () => {
       byId("binding-id").value = b.id;
@@ -1480,6 +1581,10 @@ function renderBindingList(bindings) {
       byId("binding-model").value = b.model || "";
       byId("binding-env").value = b.api_key_env || "";
       byId("binding-key").value = "";
+      byId("binding-agentic").checked = Boolean(b.agentic);
+      byId("binding-ctx").value = String(b.context_limit || 0);
+      byId("binding-timeout").value = String(b.timeout_sec || 600);
+      byId("binding-steps").value = String(b.max_tool_steps || 24);
     });
     const del = button("Delete", () => send("deleteBinding", { key: b.id }));
     row.append(meta, edit, del);
@@ -1488,11 +1593,21 @@ function renderBindingList(bindings) {
 }
 
 function paintApproval(message) {
-  if (message.key !== root()) return;
+  if (message.key && message.key !== root()) return;
   const item = JSON.parse(message.data);
   const pane = byId("approval");
-  pane.hidden = !item.title;
-  if (!item.title) { pane.replaceChildren(); return; }
+  if (!item.title) {
+    lastApprovalSig = "";
+    pane.hidden = true;
+    pane.classList.remove("expanded");
+    pane.replaceChildren();
+    return;
+  }
+
+  const sig = JSON.stringify([message.key || "", item.id || "", item.title, item.options || []]);
+  if (sig === lastApprovalSig && !pane.hidden) return;
+  lastApprovalSig = sig;
+  pane.hidden = false;
 
   const rawTitle = String(item.title);
   const firstLine = rawTitle.split("\n")[0];
@@ -1541,10 +1656,17 @@ function paintApproval(message) {
 
   const actions = document.createElement("div");
   actions.className = "approval-actions";
+  const decisionButtons = [];
   (item.options || []).forEach((option, idx) => {
-    const btn = button(option.label, () => send("approvalDecision", { data: option.value }));
+    const btn = button(option.label, () => {
+      if (btn.disabled) return;
+      decisionButtons.forEach(b => { b.disabled = true; });
+      btn.textContent = option.label + "…";
+      send("approvalDecision", { data: option.value, id: item.id || "" });
+    });
     if (idx === 0) btn.classList.add("primary");
     btn.dataset.approvalValue = option.value;
+    decisionButtons.push(btn);
     actions.append(btn);
   });
   if (isLong) {
@@ -1752,6 +1874,10 @@ byId("binding-presets").addEventListener("click", event => {
   byId("binding-model").value = p.model;
   byId("binding-env").value = p.api_key_env;
   byId("binding-key").value = "";
+  byId("binding-agentic").checked = Boolean(p.agentic);
+  byId("binding-ctx").value = String(p.context_limit || 0);
+  byId("binding-timeout").value = String(p.timeout_sec || 600);
+  byId("binding-steps").value = String(p.max_tool_steps || 24);
   byId("binding-label").focus();
 });
 byId("binding-reset").onclick = () => {
@@ -1767,7 +1893,11 @@ byId("binding-form").onsubmit = event => {
     base_url: byId("binding-url").value.trim(),
     model: byId("binding-model").value.trim(),
     api_key_env: byId("binding-env").value.trim(),
-    api_key: byId("binding-key").value
+    api_key: byId("binding-key").value,
+    agentic: byId("binding-agentic").checked,
+    context_limit: Number(byId("binding-ctx").value) || 0,
+    timeout_sec: Number(byId("binding-timeout").value) || 600,
+    max_tool_steps: Number(byId("binding-steps").value) || 24
   });
   byId("binding-key").value = "";
 };
@@ -2031,28 +2161,30 @@ function appendThinkingChunk(rootPath, text) {
   if (!item) return;
   if (!item.messages) item.messages = [];
   let last = item.messages[item.messages.length - 1];
+  let created = false;
   if (last && last.role === "thinking" && last.agent === item.provider && last.text.length < 48000) {
     last.text += text;
   } else {
     item.messages.push({ role: "thinking", text, agent: item.provider, model: item.active_model || "" });
+    created = true;
   }
   if (rootPath !== root() || !prefs().show_thinking) return;
-  const list = byId("conversation");
-  if (list.lastElementChild?.classList?.contains("thinking-entry")) {
-    const pre = list.lastElementChild.querySelector(".thinking-body");
-    if (pre) {
-      pre.textContent = item.messages[item.messages.length - 1].text;
-      return;
-    }
+  if (created) {
+    if (streamChunkFrame) { cancelAnimationFrame(streamChunkFrame); streamChunkFrame = 0; }
+    renderConversation(item);
+    return;
   }
-  renderConversation(item);
+  scheduleStreamFlush(rootPath, "thinking");
 }
 
 function renderForkSelect(item) {
   const sel = byId("fork-select");
   const forks = item.forks || [];
   sel.hidden = !forks.length;
-  if (!forks.length) return;
+  if (!forks.length) { lastForksKey = ""; return; }
+  const key = JSON.stringify(forks.map(f => [f.id, f.title, (f.messages || []).length]));
+  if (key === lastForksKey) return;
+  lastForksKey = key;
   const frag = document.createDocumentFragment();
   const def = document.createElement("option");
   def.value = "";
@@ -2073,7 +2205,20 @@ function appendSubagentLog(rootPath, subId, text) {
   const sub = (item.subagents || []).find(s => s.id === subId);
   if (!sub) return;
   sub.output = ((sub.output || "") + text).slice(-16000);
-  if (rootPath === root() && currentTab === "swarm") renderSwarm(item);
+  if (rootPath === root() && currentTab === "swarm") {
+    const card = [...byId("subagent-list").children].find(el => el.dataset?.subId === subId);
+    if (card) {
+      let out = card.querySelector(".subagent-out");
+      if (!out) {
+        out = document.createElement("pre");
+        out.className = "subagent-out";
+        card.append(out);
+      }
+      out.textContent = sub.output;
+      return;
+    }
+    renderSwarm(item);
+  }
 }
 
 function renderSwarm(item) {
@@ -2170,6 +2315,7 @@ function renderSwarm(item) {
     const card = document.createElement("div");
     card.className = "subagent-card";
     card.dataset.status = sub.status;
+    card.dataset.subId = sub.id;
     const head = document.createElement("div");
     head.className = "subagent-card-head";
     const title = document.createElement("strong");
@@ -2350,7 +2496,7 @@ document.addEventListener("keydown", event => {
   }
   if (event.altKey && !mod && !byId("approval").hidden) {
     const k = event.key.toLowerCase();
-    const btns = [...byId("approval").querySelectorAll("button")];
+    const btns = [...byId("approval").querySelectorAll("button[data-approval-value]:not(:disabled)")];
     if (k === "y" && btns[0]) { event.preventDefault(); btns[0].click(); return; }
     if (k === "n" && btns.length > 1) { event.preventDefault(); btns[btns.length - 1].click(); return; }
   }
@@ -2397,7 +2543,20 @@ function appendAutomationLog(autoId, chunk) {
   const auto = (model.automations || []).find(a => a.id === autoId);
   if (!auto) return;
   auto.last_output = ((auto.last_output || "") + chunk).slice(-16000);
-  if (currentTab === "automations") renderAutomations(model.automations || []);
+  if (currentTab === "automations") {
+    const card = [...byId("auto-list").children].find(el => el.dataset?.autoId === autoId);
+    if (card) {
+      let out = card.querySelector(".auto-out");
+      if (!out) {
+        out = document.createElement("pre");
+        out.className = "auto-out";
+        card.append(out);
+      }
+      out.textContent = auto.last_output;
+      return;
+    }
+    renderAutomations(model.automations || []);
+  }
 }
 
 function renderAutomations(items) {
@@ -2413,6 +2572,7 @@ function renderAutomations(items) {
     const card = document.createElement("div");
     card.className = "auto-card";
     card.dataset.status = a.last_status || "idle";
+    card.dataset.autoId = a.id;
     const head = document.createElement("div");
     head.className = "auto-head";
     const title = document.createElement("strong");
@@ -2430,8 +2590,19 @@ function renderAutomations(items) {
     head.append(title, sched, st, runBtn, togBtn, delBtn);
     const prompt = document.createElement("div");
     prompt.className = "muted";
-    prompt.textContent = `${displayName(a.project_root || "")} · ${providerLabel(a.provider)} · ${a.prompt}`;
+    const metaBits = [displayName(a.project_root || ""), providerLabel(a.provider)];
+    if (a.use_worktree) metaBits.push("worktree");
+    if (a.verify_cmd) metaBits.push(`verify: ${a.verify_cmd}`);
+    if (a.last_branch) metaBits.push(`branch: ${a.last_branch}`);
+    metaBits.push(a.prompt);
+    prompt.textContent = metaBits.join(" · ");
     card.append(head, prompt);
+    if (a.last_report_path) {
+      const rep = document.createElement("div");
+      rep.className = "muted";
+      rep.textContent = `Report: ${a.last_report_path}`;
+      card.append(rep);
+    }
     if (a.last_output) {
       const out = document.createElement("pre");
       out.className = "auto-out";
@@ -2450,7 +2621,10 @@ byId("auto-form").onsubmit = event => {
     provider: byId("auto-provider").value,
     model: byId("auto-model").value.trim(),
     prompt: byId("auto-prompt").value.trim(),
-    project_root: byId("auto-project").value || project()?.root || ""
+    project_root: byId("auto-project").value || project()?.root || "",
+    use_worktree: byId("auto-worktree")?.checked || false,
+    verify_cmd: byId("auto-verify")?.value.trim() || "",
+    max_retries: Number(byId("auto-retries")?.value) || 0
   });
   byId("auto-name").value = "";
   byId("auto-prompt").value = "";
@@ -2463,24 +2637,44 @@ function refAppliesHere(asset, activeRoot) {
   return true;
 }
 
+const IMAGE_LIMIT = 1400000;
+
+/* Screenshots are often larger than one message can carry, so those are scaled down to JPEG. */
+async function readImage(file) {
+  if (file.size <= IMAGE_LIMIT) {
+    const data_url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    return { mime: file.type, size: file.size, data_url };
+  }
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  for (let side = 2048; side >= 512; side = Math.round(side * 0.75)) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const paint = canvas.getContext("2d");
+    paint.fillStyle = "#fff";
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    paint.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const data_url = canvas.toDataURL("image/jpeg", 0.85);
+    const size = Math.round((data_url.length - data_url.indexOf(",") - 1) * 0.75);
+    if (size <= IMAGE_LIMIT) return { mime: "image/jpeg", size, data_url };
+  }
+  throw new Error("image too large");
+}
+
 function handleRefFiles(fileList) {
   const scope = byId("ref-default-scope").value;
   for (const file of [...fileList]) {
     if (!file.type.startsWith("image/")) continue;
-    if (file.size > 1400000) { status(`Skipped ${file.name} (exceeds 1.4 MB).`); continue; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      send("addRef", {
-        name: file.name,
-        mime: file.type,
-        size: file.size,
-        scope,
-        project_root: project()?.root || "",
-        excluded_roots: [],
-        data_url: String(reader.result || "")
-      });
-    };
-    reader.readAsDataURL(file);
+    const project_root = project()?.root || "";
+    readImage(file).then(image => send("addRef", {
+      name: file.name, ...image, scope, project_root, excluded_roots: []
+    }), () => status(`Could not read ${file.name}.`));
   }
 }
 

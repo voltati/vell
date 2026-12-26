@@ -1,0 +1,16 @@
+[Unit]
+Description=Bloodline Local LLM Server (llama.cpp)
+After=network.target
+
+[Service]
+Type=simple
+Environment=LLAMA_PROFILE=fast-8gb
+Environment=LLAMA_MODEL=%h/models/coding-model.gguf
+Environment=LLAMA_HOST=127.0.0.1
+Environment=LLAMA_PORT=8080
+ExecStart=%h/.local/share/bloodline/overnight/llama-serve.sh
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,548 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct OvernightReport {
+    id: str
+    name: str
+    started_at: str
+    status: str
+    provider: str
+    model: str
+    project_root: str
+    work_root: str
+    branch: str = ""
+    verify_cmd: str = ""
+    verify_exit: i64 = -1
+    retries_used: u64 = 0
+    steps: u64 = 0
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+    diff_stat: str = ""
+    summary: str = ""
+    report_path: str = ""
+}
+
+priv struct HeadlessClock {
+    stamp: str
+    now: str
+    day: str
+    epoch: u64
+}
+
+priv fn capture_timed(cwd: str, program: str, move args: Vec<str>, timeout_ns: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = move args
+    command.cwd = cwd.clone()
+    command.timeout_ns = timeout_ns
+    try { .Some(std.sys.Process.run(command)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+}
+
+priv fn capture_shell_status(cwd: str, cmd: str, timeout_sec: u64) -> str needs { std.sys.Process } {
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-lc", "timeout ${timeout_sec}s /bin/sh -lc ${quote(cmd)} 2>&1; echo __BLOOD_EXIT__$$?"]
+    command.cwd = cwd.clone()
+    command.timeout_ns = (timeout_sec + 15) * 1000000000
+    try { std.sys.Process.run(command)?.stdout } catch {
+        std.sys.IoError { .. } => "Could not start shell command.\n__BLOOD_EXIT__127\n"
+        std.sys.Nonzero { .. } => "Command failed.\n__BLOOD_EXIT__1\n"
+    }
+}
+
+priv struct ShellResult {
+    exit_code: i64
+    output: str
+}
+
+priv fn parse_u64_str(raw: str) -> u64 {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > 18 { return 0 }
+    let value: u64 = 0
+    for i in 0..trimmed.len() {
+        let c = trimmed.byte(i)
+        if c < 48 || c > 57 { return 0 }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    value
+}
+
+priv fn run_shell_capture(cwd: str, cmd: str, timeout_sec: u64) -> ShellResult needs { std.sys.Process } {
+    let text = capture_shell_status(cwd, cmd, timeout_sec)
+    let marker = "__BLOOD_EXIT__"
+    let lines = text.lines()
+    let exit_code: i64 = 0
+    let body = ""
+    for line in lines {
+        if line.starts_with(marker) {
+            exit_code = parse_u64_str(strip_prefix(line, marker)).to_i64()
+        } else {
+            body.push(line)
+            body.push("\n")
+        }
+    }
+    ShellResult { exit_code: exit_code, output: move body }
+}
+
+priv fn read_headless_clock(cwd: str) -> HeadlessClock needs { std.sys.Process } {
+    if capture_timed(cwd, "date", ["+%Y%m%d-%H%M%S|%Y-%m-%d %H:%M|%Y-%m-%d|%s"], 3000000000) is .Some(out) {
+        let parts = out.stdout.trim().split("|")
+        if parts.len() >= 4 {
+            return HeadlessClock {
+                stamp: parts[0].clone(),
+                now: parts[1].clone(),
+                day: parts[2].clone(),
+                epoch: parse_u64_str(parts[3])
+            }
+        }
+    }
+    HeadlessClock { stamp: "run", now: "2026-01-01 00:00", day: "2026-01-01", epoch: 0 }
+}
+
+priv fn overnight_runs_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME").unwrap_or("")
+    let base = if !xdg.is_empty() {
+        std.path.join(xdg, "bloodline/runs")
+    } else {
+        let home = std.sys.Env.var("HOME").unwrap_or("/tmp")
+        std.path.join(home, ".local/share/bloodline/runs")
+    }
+    try { std.sys.Fs.make_dir_all(base)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not create runs directory: $base")
+    }
+    move base
+}
+
+priv fn log_line(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln(text)
+    }
+}
+
+priv fn curl_json_post(
+    cwd: str,
+    url: str,
+    binding: ApiBinding,
+    body: str,
+    timeout_sec: u64
+) -> Option<str> needs { Desktop, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let stage = temp_dir("/tmp")
+    if stage.is_empty() { return .None }
+    let body_path = std.path.join(stage, "req.json")
+    let header_path = std.path.join(stage, "hdr.txt")
+    let ok = try {
+        std.sys.write_text(body_path, body)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        clean_stage(stage)
+        return .None
+    }
+    let api_key = resolve_api_key(binding)
+    let secret = auth_headers(binding.protocol, api_key)
+    let args: Vec<str> = [
+        "-sS", "--max-time", "$timeout_sec", "-X", "POST", url.clone(),
+        "-H", "Content-Type: application/json"
+    ]
+    if !secret.is_empty() {
+        let wrote_hdr = try {
+            std.sys.write_text(header_path, secret)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if wrote_hdr {
+            args.push("-H")
+            args.push("@$header_path")
+        }
+    }
+    args.push("--data-binary")
+    args.push("@$body_path")
+    let result = capture_timed(cwd, "curl", move args, (timeout_sec + 15) * 1000000000)
+    clean_stage(stage)
+    if result is .Some(out) { return .Some(out.stdout) }
+    .None
+}
+
+priv fn preflight_local_binding(cwd: str, binding: ApiBinding) -> Option<u64> needs { std.sys.Process } {
+    let models_url = "${trim_trailing_slash(binding.base_url)}/models"
+    if capture_timed(cwd, "curl", ["-sSf", "--max-time", "8", move models_url], 10000000000).is_none() {
+        return .None
+    }
+    let ctx = binding_context_limit(binding)
+    if is_local_binding(binding) {
+        let props_url = "${server_root_url(binding.base_url)}/props"
+        if capture_timed(cwd, "curl", ["-sS", "--max-time", "5", move props_url], 7000000000) is .Some(out) {
+            let detected = parse_llama_props_ctx(out.stdout)
+            if detected >= 2048 { ctx = detected }
+        }
+    }
+    .Some(ctx)
+}
+
+priv struct LocalSyncOutcome {
+    ok: bool = false
+    steps: u64 = 0
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+    transcript: str = ""
+    last_answer: str = ""
+}
+
+priv fn run_local_agent_sync(
+    work_root: str,
+    binding: ApiBinding,
+    model_override: str,
+    access_mode: str,
+    ctx_limit: u64,
+    mut messages: Vec<LocalMessage>,
+    step_budget: u64
+) -> LocalSyncOutcome needs { Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let out = LocalSyncOutcome {}
+    let model = resolve_binding_model(model_override, binding)
+    let url = "${trim_trailing_slash(binding.base_url)}/chat/completions"
+    let timeout_sec = clamp_u64(binding.timeout_sec, 30, 3600)
+    let max_steps = clamp_u64(step_budget, 1, 120)
+    let consecutive_errors: u64 = 0
+
+    let step: u64 = 0
+    while step <= max_steps {
+        if compact_local_messages(mut messages, ctx_limit) {
+            log_line("[bloodline] compacted local context for window $ctx_limit")
+            out.transcript.push("[compacted context]\n")
+        }
+        let include_tools = binding.agentic && binding.protocol == "openai" && step < max_steps
+        let body = encode_local_request_body(model, messages, include_tools, false, false)
+        let .Some(raw) = curl_json_post(work_root, url, binding, body, timeout_sec) else {
+            out.transcript.push("Error: request to $url failed or timed out.\n")
+            log_line("[bloodline] request failed or timed out")
+            return move out
+        }
+        let scratch = Connection {}
+        let reply_text = parse_non_stream_openai_response(raw, mut scratch)
+        out.prompt_tokens += scratch.local_prompt_tokens
+        out.completion_tokens += scratch.local_completion_tokens
+        if scratch.failure {
+            out.transcript.push("$reply_text\n")
+            log_line("[bloodline] $reply_text")
+            return move out
+        }
+        let calls = normalize_local_tool_calls(mut scratch.local_sse_tool_calls, step + 1)
+        messages.push(LocalMessage {
+            role: "assistant",
+            content: reply_text.clone(),
+            tool_calls: calls.clone()
+        })
+        if !reply_text.is_empty() {
+            out.last_answer = reply_text.clone()
+            out.transcript.push("Assistant: ${excerpt(reply_text, 4000)}\n")
+            log_line(excerpt(reply_text, 1200))
+        }
+        if calls.is_empty() || !binding.agentic {
+            out.ok = true
+            out.steps = step
+            return move out
+        }
+        step += 1
+        out.steps = step
+        for tc in calls {
+            let arg_bytes = std.bytes.of_str(tc.arguments)
+            let args = std.json.Cursor.new(arg_bytes)
+            log_line("[tool #$step] ${tc.name} ${excerpt(tc.arguments, 180)}")
+            let result = if tc.name == "run_command" {
+                let cmd = property(args, "command").trim()
+                if cmd.is_empty() {
+                    "Error: command must not be empty."
+                } else if !should_auto_approve(access_mode, cmd) {
+                    "Denied: blocked by unattended safety policy ($access_mode)."
+                } else {
+                    let sh = run_shell_capture(work_root, cmd, 120)
+                    "exit=${sh.exit_code}\n${excerpt(sh.output, 8000)}"
+                }
+            } else {
+                match tc.name {
+                    "list_files" => local_tool_list_files(work_root, args)
+                    "read_file" => local_tool_read_file(work_root, args)
+                    "search_code" => local_tool_search_code(work_root, args)
+                    "edit_file" => local_tool_edit_file(work_root, args, false)
+                    "write_file" => local_tool_write_file(work_root, args, false)
+                    _ => "Error: unknown tool ${tc.name}."
+                }
+            }
+            if is_tool_error_result(result) || result.starts_with("exit=") && !result.starts_with("exit=0\n") {
+                consecutive_errors += 1
+            } else {
+                consecutive_errors = 0
+            }
+            out.transcript.push("[tool ${tc.name}] ${excerpt(result, 1200)}\n")
+            messages.push(LocalMessage {
+                role: "tool",
+                tool_call_id: tc.id.clone(),
+                content: excerpt(result, 12000)
+            })
+            if consecutive_errors >= 4 {
+                out.transcript.push("Stopped after 4 consecutive tool/command errors.\n")
+                log_line("[bloodline] stopped after 4 consecutive tool errors")
+                return move out
+            }
+        }
+    }
+    out.transcript.push("Reached max tool step budget ($max_steps).\n")
+    out.ok = !out.last_answer.is_empty()
+    move out
+}
+
+priv fn format_overnight_markdown(report: OvernightReport, transcript: str) -> str {
+    let md = "# Bloodline Overnight Report — ${report.name}\n\n"
+    md.push("- **Status:** ${report.status}\n")
+    md.push("- **Started:** ${report.started_at}\n")
+    md.push("- **Provider / Model:** ${report.provider} (${report.model})\n")
+    md.push("- **Workspace:** `${report.work_root}`\n")
+    if !report.branch.is_empty() { md.push("- **Branch:** `${report.branch}`\n") }
+    if !report.verify_cmd.is_empty() { md.push("- **Verify:** `${report.verify_cmd}` (exit ${report.verify_exit})\n") }
+    md.push("- **Steps / Retries:** ${report.steps} steps, ${report.retries_used} retries\n")
+    md.push("- **Tokens:** ${report.prompt_tokens} prompt / ${report.completion_tokens} completion\n\n")
+    if !report.diff_stat.is_empty() {
+        md.push("## Diff Summary\n\n```\n${report.diff_stat}\n```\n\n")
+    }
+    if !report.summary.is_empty() {
+        md.push("## Final Answer\n\n${report.summary}\n\n")
+    }
+    if !transcript.is_empty() {
+        md.push("## Transcript\n\n```\n${excerpt(transcript, 40000)}\n```\n")
+    }
+    move md
+}
+
+priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: HeadlessClock) -> OvernightReport needs {
+    Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let base_root = if !auto.project_root.is_empty() && kind(auto.project_root) == 1 {
+        auto.project_root.clone()
+    } else {
+        std.sys.Env.var("HOME").unwrap_or("/tmp")
+    }
+    let work_root = base_root.clone()
+    let branch = ""
+    if auto.use_worktree {
+        let candidate = "overnight-${safe_binding_id(auto.id)}-${clock.stamp}"
+        if create_git_worktree(base_root, candidate) is .Some(wt_path) {
+            work_root = wt_path
+            branch = move candidate
+            log_line("[bloodline-branch] $branch")
+            log_line("[bloodline] isolated worktree: $work_root")
+        } else {
+            log_line("[bloodline] could not create worktree; running in $base_root")
+        }
+    }
+
+    let report = OvernightReport {
+        id: auto.id.clone(),
+        name: auto.name.clone(),
+        started_at: clock.now.clone(),
+        status: "failed",
+        provider: auto.provider.clone(),
+        model: auto.model.clone(),
+        project_root: base_root.clone(),
+        work_root: work_root.clone(),
+        branch: branch.clone(),
+        verify_cmd: auto.verify_cmd.clone()
+    }
+    let transcript = ""
+    let run_ok = false
+
+    if auto.provider.starts_with("api:") {
+        if find_binding(saved, auto.provider) is .Some(binding) {
+            report.model = resolve_binding_model(auto.model, binding)
+            let .Some(ctx_limit) = preflight_local_binding(work_root, binding) else {
+                transcript.push("Preflight failed: ${binding.base_url}/models is unreachable.\n")
+                log_line("[bloodline] preflight failed: ${binding.base_url}/models unreachable")
+                let runs_dir = overnight_runs_dir()
+                let md_path = std.path.join(runs_dir, "${clock.stamp}-${safe_binding_id(auto.id)}.md")
+                report.report_path = md_path.clone()
+                try { std.sys.write_text(md_path, format_overnight_markdown(report, transcript))? } catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not write overnight report: $md_path")
+                }
+                log_line("[bloodline-report] $md_path")
+                return move report
+            }
+            let messages: Vec<LocalMessage> = [
+                LocalMessage { role: "system", content: local_system_prompt(work_root, false) },
+                LocalMessage { role: "user", content: auto.prompt.clone() }
+            ]
+            let attempt: u64 = 0
+            loop {
+                let res = run_local_agent_sync(work_root, binding, auto.model, auto.access_mode, ctx_limit, mut messages, binding.max_tool_steps)
+                report.steps += res.steps
+                report.prompt_tokens += res.prompt_tokens
+                report.completion_tokens += res.completion_tokens
+                transcript.push(res.transcript)
+                if !res.last_answer.is_empty() { report.summary = excerpt(res.last_answer, 4000) }
+                run_ok = res.ok
+                if !run_ok { break }
+                if auto.verify_cmd.is_empty() { break }
+                log_line("[bloodline] verifying: ${auto.verify_cmd}")
+                let v = run_shell_capture(work_root, auto.verify_cmd, 300)
+                report.verify_exit = v.exit_code
+                transcript.push("[verify exit=${v.exit_code}]\n${excerpt(v.output, 4000)}\n")
+                if v.exit_code == 0 {
+                    log_line("[bloodline] verification passed")
+                    break
+                }
+                log_line("[bloodline] verification failed (exit ${v.exit_code})")
+                if attempt >= auto.max_retries {
+                    run_ok = false
+                    break
+                }
+                attempt += 1
+                report.retries_used = attempt
+                messages.push(LocalMessage {
+                    role: "user",
+                    content: "Verification command `${auto.verify_cmd}` failed (exit ${v.exit_code}). Fix the issues and re-check:\n${excerpt(v.output, 4000)}"
+                })
+            }
+        } else {
+            transcript.push("API binding ${auto.provider} was not found.\n")
+        }
+    } else {
+        let cli_args: Vec<str> = match auto.provider {
+            "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "opencode" => ["opencode", "run", auto.prompt.clone()]
+            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
+        }
+        if !auto.model.is_empty() {
+            if auto.provider == "codex" { cli_args.push("-m"); cli_args.push(auto.model.clone()) }
+            else if auto.provider != "opencode" { cli_args.push("--model"); cli_args.push(auto.model.clone()) }
+        }
+        let timeout_sec = clamp_u64(auto.timeout_sec, 60, 14400)
+        let cmd_args: Vec<str> = ["${timeout_sec}s"]
+        for a in cli_args { cmd_args.push(a.clone()) }
+        if capture_timed(work_root, "timeout", move cmd_args, (timeout_sec + 15) * 1000000000) is .Some(out) {
+            transcript.push(out.stdout)
+            report.summary = excerpt(out.stdout, 4000)
+            log_line(excerpt(out.stdout, 1600))
+            run_ok = true
+        } else {
+            transcript.push("CLI provider run failed or timed out.\n")
+            run_ok = false
+        }
+        if run_ok && !auto.verify_cmd.is_empty() {
+            let v = run_shell_capture(work_root, auto.verify_cmd, 300)
+            report.verify_exit = v.exit_code
+            transcript.push("[verify exit=${v.exit_code}]\n${excerpt(v.output, 4000)}\n")
+            if v.exit_code != 0 { run_ok = false }
+        }
+    }
+
+    if run_ok && !branch.is_empty() {
+        if capture(work_root, "git", ["status", "--porcelain"]) is .Some(st) {
+            if !st.stdout.trim().is_empty() {
+                if git_commit_all(work_root, "overnight(${auto.name}): verified run") {
+                    log_line("[bloodline] committed changes to branch $branch")
+                }
+            }
+        }
+    }
+    if capture(work_root, "git", ["diff", "--stat", "HEAD~1..HEAD"]) is .Some(diff_committed) {
+        if !branch.is_empty() && !diff_committed.stdout.trim().is_empty() {
+            report.diff_stat = excerpt(diff_committed.stdout.trim(), 4000)
+        }
+    }
+    if report.diff_stat.is_empty() {
+        if capture(work_root, "git", ["diff", "--stat"]) is .Some(diff_dirty) {
+            report.diff_stat = excerpt(diff_dirty.stdout.trim(), 4000)
+        }
+    }
+
+    report.status = if run_ok { "done" } else { "failed" }
+    let runs_dir = overnight_runs_dir()
+    let stem = "${clock.stamp}-${safe_binding_id(auto.id)}"
+    let md_path = std.path.join(runs_dir, "$stem.md")
+    let json_path = std.path.join(runs_dir, "$stem.json")
+    report.report_path = md_path.clone()
+    try {
+        std.sys.write_text(md_path, format_overnight_markdown(report, transcript))?
+        std.sys.write_text(json_path, std.json.encode(report))?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not write overnight report: $md_path")
+    }
+    log_line("[bloodline-report] $md_path")
+    move report
+}
+
+priv fn persist_saved_headless(file: str, saved: Saved) needs { std.sys.Fs, std.sys.Stdio } {
+    let stage = "$file.tmp"
+    try {
+        std.sys.write_text(stage, std.json.encode(saved))?
+        std.sys.Fs.rename(stage, file)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not persist Bloodline state: $file")
+    }
+}
+
+/// Runs a single automation by ID in headless mode (also invoked by the GUI for local/worktree runs).
+priv fn run_automation_cli(id: str, custom_state_dir: str) -> u8 needs {
+    Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let dir = if !custom_state_dir.is_empty() { custom_state_dir } else { state_path() }
+    let file = std.path.join(dir, "workspace.json")
+    let content = std.sys.Fs.read_text(file) ?? ""
+    let saved = std.json.decode<Saved>(content) ?? Saved {}
+    let clock = read_headless_clock(dir)
+    for item in saved.automations {
+        if item.id == id {
+            let report = execute_automation_headless(saved, item, clock)
+            return if report.status == "done" { 0 } else { 1 }
+        }
+    }
+    log_line("Automation not found: $id")
+    2
+}
+
+/// Headless overnight daemon pass: runs all due enabled automations sequentially (single-slot GPU safe).
+priv fn run_overnight_cli(custom_state_dir: str) -> u8 needs {
+    Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let dir = if !custom_state_dir.is_empty() { custom_state_dir } else { state_path() }
+    if !prepare_state(dir) {
+        log_line("Could not open Bloodline state directory: $dir")
+        return 2
+    }
+    let file = std.path.join(dir, "workspace.json")
+    let content = std.sys.Fs.read_text(file) ?? ""
+    let saved = std.json.decode<Saved>(content) ?? Saved {}
+    let clock = read_headless_clock(dir)
+    let ran: u64 = 0
+    let failed: u64 = 0
+    let changed = false
+
+    for i in 0..saved.automations.len() {
+        let item = saved.automations[i].clone()
+        if !item.enabled || item.last_status == "running" { continue }
+        if item.last_epoch == 0 && schedule_interval(item.schedule) > 0 {
+            saved.automations[i].last_epoch = clock.epoch
+            changed = true
+            continue
+        }
+        if !schedule_due(item.schedule, item.last_day, item.last_epoch, clock.now, clock.epoch) { continue }
+        saved.automations[i].last_epoch = clock.epoch
+        saved.automations[i].last_day = clock.day.clone()
+        saved.automations[i].last_status = "running"
+        persist_saved_headless(file, saved)
+
+        log_line("=== Overnight automation: ${item.name} (${item.id}) ===")
+        let report = execute_automation_headless(saved, item, clock)
+        saved.automations[i].last_status = report.status.clone()
+        saved.automations[i].last_report_path = report.report_path.clone()
+        saved.automations[i].last_branch = report.branch.clone()
+        saved.automations[i].last_output = excerpt("${report.summary}\n\nReport: ${report.report_path}", 16000)
+        persist_saved_headless(file, saved)
+        changed = false
+        ran += 1
+        if report.status != "done" { failed += 1 }
+    }
+    if changed { persist_saved_headless(file, saved) }
+    log_line("Overnight pass complete: $ran ran, $failed failed.")
+    if failed > 0 { 1 } else { 0 }
+}

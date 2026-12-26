@@ -1,0 +1,10 @@
+[Unit]
+Description=Bloodline Headless Overnight Automation Pass
+After=bloodline-llama.service
+Wants=bloodline-llama.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/bloodline --run-overnight
+Nice=10
+IOSchedulingClass=best-effort

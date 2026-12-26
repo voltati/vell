@@ -84,7 +84,7 @@ priv fn title_from_prompt(mut project: Project, text: str) {
 }
 
 priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.json.Cursor) needs {
-    Desktop, std.sys.Fs, std.sys.Process
+    Desktop, std.sys.Fs, std.sys.Process, std.sys.Env
 } {
     match op {
         "newChat" => {

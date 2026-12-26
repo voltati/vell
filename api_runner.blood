@@ -21,13 +21,112 @@ priv fn trim_trailing_slash(url: str) -> str {
     if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
 }
 
+/// Strips a trailing `/v1` from an OpenAI-compatible base URL so we can query llama-server's `/props`.
+priv fn server_root_url(base_url: str) -> str {
+    let base = trim_trailing_slash(base_url)
+    if base.ends_with("/v1") { return base[0..base.len() - 3].clone() }
+    move base
+}
+
+priv fn effective_api_timeout(binding: ApiBinding) -> str {
+    let secs = if binding.timeout_sec >= 30 && binding.timeout_sec <= 3600 { binding.timeout_sec } else { 600 }
+    "$secs"
+}
+
+priv fn resolve_binding_model(project_model: str, binding: ApiBinding) -> str {
+    if !project_model.is_empty() { return project_model.clone() }
+    if !binding.model.is_empty() { return binding.model.clone() }
+    if is_local_binding(binding) { return "local-model" }
+    "gpt-4o-mini"
+}
+
+priv fn write_api_body_file(mut run: Connection, body: str) -> str needs { Desktop, std.sys.Fs } {
+    clean_stage(run.api_req_dir)
+    run.api_req_dir = temp_dir("/tmp")
+    if run.api_req_dir.is_empty() { return "" }
+    let body_path = std.path.join(run.api_req_dir, "req.json")
+    try {
+        std.sys.write_text(body_path, body)?
+        move body_path
+    } catch {
+        std.sys.IoError { .. } => {
+            clean_stage(run.api_req_dir)
+            run.api_req_dir = ""
+            ""
+        }
+    }
+}
+
+priv fn spawn_openai_stream_request(
+    mut project: Project,
+    mut run: Connection,
+    binding: ApiBinding,
+    body: str
+) -> bool needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let base = trim_trailing_slash(binding.base_url)
+    let url = "$base/chat/completions"
+    let api_key = resolve_api_key(binding)
+    let body_path = write_api_body_file(mut run, body)
+    if body_path.is_empty() {
+        append_message(mut project, "status", "Could not stage request body for ${binding.label}.")
+        return false
+    }
+    let timeout_str = effective_api_timeout(binding)
+    let args: Vec<str> = [
+        "curl", "-sS", "-N", "--no-buffer", "--max-time", move timeout_str,
+        "-X", "POST", move url,
+        "-H", "Content-Type: application/json",
+        "-H", "Accept: text/event-stream"
+    ]
+    let secret = auth_headers(binding.protocol, api_key)
+    if !secret.is_empty() {
+        args.push("-H")
+        args.push("@-")
+    }
+    args.push("--data-binary")
+    args.push("@$body_path")
+
+    run.stage = "active"
+    run.local_sse_text = ""
+    run.local_sse_thinking = ""
+    run.local_sse_tool_calls.clear()
+    run.local_sse_raw_fallback = ""
+    run.local_sse_had_data = false
+    run.local_binding_id = binding.id.clone()
+
+    let key = api_key_for_turn(project)
+    if !spawn(key, project.root, "lines", move args) {
+        clean_stage(run.api_req_dir)
+        run.api_req_dir = ""
+        append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
+        return false
+    }
+    if !secret.is_empty() { let _ok = send_bytes(key, secret) }
+    Desktop.end_input(std.bytes.of_str(key))
+    true
+}
+
 priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: ApiBinding, text: str) needs {
-    Desktop, std.sys.Env
+    Desktop, std.sys.Env, std.sys.Fs
 } {
-    let model = if !project.model.is_empty() { project.model.clone() }
-        else if !binding.model.is_empty() { binding.model.clone() }
-        else { "gpt-4o-mini" }
+    let model = resolve_binding_model(project.model, binding)
     project.active_model = model.clone()
+    if project.stats.context_limit == 0 || project.stats.context_limit == 200000 {
+        project.stats.context_limit = binding_context_limit(binding)
+    }
+
+    if binding.protocol == "openai" {
+        if binding.agentic {
+            start_local_agent_turn(mut project, mut run, binding, text)
+            return
+        }
+        let body = "{\"model\":${quote(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        project.running = true
+        if !spawn_openai_stream_request(mut project, mut run, binding, body) {
+            project.running = false
+        }
+        return
+    }
 
     let base = trim_trailing_slash(binding.base_url)
     let api_key = resolve_api_key(binding)
@@ -41,23 +140,234 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
         "gemini" => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${quote(text)}}]}]}"
         _ => "{\"model\":${quote(model)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
     }
-    let args: Vec<str> = ["curl", "-sS", "--max-time", "120", "-X", "POST", url, "-H", "Content-Type: application/json"]
+    let body_path = write_api_body_file(mut run, body)
+    if body_path.is_empty() {
+        append_message(mut project, "status", "Could not stage request body for ${binding.label}.")
+        project.running = false
+        return
+    }
+    let timeout_str = effective_api_timeout(binding)
+    let args: Vec<str> = ["curl", "-sS", "--max-time", move timeout_str, "-X", "POST", url, "-H", "Content-Type: application/json"]
     // The key goes through stdin: command lines are readable by other processes.
     let secret = auth_headers(binding.protocol, api_key)
     if !secret.is_empty() {
         args.push("-H")
         args.push("@-")
     }
-    args.push("-d")
-    args.push(body)
+    args.push("--data-binary")
+    args.push("@$body_path")
 
     run.stage = "active"
+    project.running = true
     if !spawn("api:${chat_id(project)}", project.root, "log", move args) {
+        clean_stage(run.api_req_dir)
+        run.api_req_dir = ""
         append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
         project.running = false
     } else {
-        if !secret.is_empty() { send_bytes("api:${chat_id(project)}", secret) }
+        if !secret.is_empty() { let _ok = send_bytes("api:${chat_id(project)}", secret) }
         Desktop.end_input(std.bytes.of_str("api:${chat_id(project)}"))
+    }
+}
+
+/// Parses one SSE line from an OpenAI-compatible streaming endpoint (llama-server, Ollama, OpenAI).
+/// Returns true if a visible text or thinking delta was emitted (streaming-only fast path).
+priv fn on_openai_sse_line(mut project: Project, mut run: Connection, raw_line: str) -> bool needs { Desktop } {
+    let line = raw_line.trim()
+    if line.is_empty() || line.starts_with(":") { return false }
+    if !line.starts_with("data:") {
+        if run.local_sse_raw_fallback.len() < 120000 {
+            run.local_sse_raw_fallback.push(raw_line)
+            run.local_sse_raw_fallback.push("\n")
+        }
+        return false
+    }
+    let payload = strip_prefix(line, "data:").trim()
+    if payload.is_empty() || payload == "[DONE]" {
+        run.local_sse_had_data = true
+        return false
+    }
+    run.local_sse_had_data = true
+    let bytes = std.bytes.of_str(payload)
+    let cursor = std.json.Cursor.new(bytes)
+    if (cursor.get_field("error") ?? .None) is .Some(err) {
+        let msg = property(err, "message")
+        let shown = if !msg.is_empty() { "API error: $msg" } else { "API error: ${excerpt(payload, 400)}" }
+        append_message(mut project, "status", shown)
+        run.failure = true
+        return false
+    }
+    if (cursor.get_field("usage") ?? .None) is .Some(usage) {
+        let prompt_toks = usage.u64_or("prompt_tokens", 0) ?? 0
+        let comp_toks = usage.u64_or("completion_tokens", 0) ?? 0
+        if prompt_toks > 0 {
+            run.local_prompt_tokens = prompt_toks
+            project.stats.input_tokens += prompt_toks
+            project.stats.context_used = prompt_toks + comp_toks
+        }
+        if comp_toks > 0 {
+            run.local_completion_tokens += comp_toks
+            project.stats.output_tokens += comp_toks
+        }
+    }
+    let streamed = false
+    let choices = field(cursor, "choices")
+    while (choices.next_elem() ?? .None) is .Some(choice) {
+        let delta = field(choice, "delta")
+        let reasoning = property(delta, "reasoning_content")
+        if reasoning.is_empty() { reasoning = property(delta, "reasoning") }
+        if !reasoning.is_empty() {
+            run.local_sse_thinking.push(reasoning)
+            thinking_chunk(mut project, reasoning)
+            emit_thinking_chunk(project, reasoning)
+            streamed = true
+        }
+        let content = property(delta, "content")
+        if !content.is_empty() {
+            run.local_sse_text.push(content)
+            agent_chunk(mut project, content)
+            emit_agent_chunk(project, content)
+            streamed = true
+        }
+        if (delta.get_field("tool_calls") ?? .None) is .Some(tcs) {
+            let calls = tcs
+            while (calls.next_elem() ?? .None) is .Some(tc) {
+                let idx = tc.u64_or("index", run.local_sse_tool_calls.len()) ?? run.local_sse_tool_calls.len()
+                let need = idx + 1
+                if run.local_sse_tool_calls.len() < need {
+                    let missing = need - run.local_sse_tool_calls.len()
+                    run.local_sse_tool_calls.reserve(missing)
+                    for _i in 0..missing {
+                        run.local_sse_tool_calls.push(LocalToolCall {})
+                    }
+                }
+                let id = property(tc, "id")
+                if !id.is_empty() { run.local_sse_tool_calls[idx].id = move id }
+                let fn_obj = field(tc, "function")
+                let fname = property(fn_obj, "name")
+                if !fname.is_empty() { run.local_sse_tool_calls[idx].name.push(fname) }
+                let fargs = property(fn_obj, "arguments")
+                if !fargs.is_empty() { run.local_sse_tool_calls[idx].arguments.push(fargs) }
+            }
+        }
+    }
+    streamed
+}
+
+priv fn parse_openai_models_json(raw: str) -> Vec<ModelOption> {
+    let options: Vec<ModelOption> = []
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return move options }
+    let bytes = std.bytes.of_str(trimmed)
+    let cursor = std.json.Cursor.new(bytes)
+    let list = if (cursor.get_field("data") ?? .None) is .Some(d) { d } else { field(cursor, "models") }
+    let first = true
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let id = property(item, "id")
+        if id.is_empty() { id = property(item, "name") }
+        if id.is_empty() || has_model_option(options, id) { continue }
+        let label = property(item, "displayName")
+        if label.is_empty() { label = id.clone() }
+        options.push(ModelOption { id: move id, label: move label, efforts: [], is_default: first })
+        first = false
+    }
+    move options
+}
+
+/// Extracts `n_ctx` from llama-server's `/props` JSON response (0 if absent).
+priv fn parse_llama_props_ctx(raw: str) -> u64 {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return 0 }
+    let bytes = std.bytes.of_str(trimmed)
+    let cursor = std.json.Cursor.new(bytes)
+    let top = cursor.u64_or("n_ctx", 0) ?? 0
+    if top > 0 { return top }
+    let gen = field(cursor, "default_generation_settings")
+    let nested = gen.u64_or("n_ctx", 0) ?? 0
+    if nested > 0 { return nested }
+    field(cursor, "modalities").u64_or("n_ctx", 0) ?? 0
+}
+
+priv fn probe_api_binding(mut app: App, provider: str) needs { Desktop, std.sys.Env } {
+    let .Some(binding) = find_binding(app.saved, provider) else { return }
+    if binding.protocol != "openai" { return }
+    let cwd = if !app.saved.selected.is_empty() { selected_dir(app) } else { app.state_root.clone() }
+    let models_key = "apiprobe:${binding.id}"
+    if !app.api_probes_active.contains(models_key) {
+        let url = "${trim_trailing_slash(binding.base_url)}/models"
+        let api_key = resolve_api_key(binding)
+        let args: Vec<str> = ["curl", "-sS", "--max-time", "8", move url]
+        let secret = auth_headers(binding.protocol, api_key)
+        if !secret.is_empty() {
+            args.push("-H")
+            args.push("@-")
+        }
+        if spawn(models_key, cwd, "log", move args) {
+            app.api_probes_active.insert(models_key.clone())
+            app.api_probe_logs.insert(models_key.clone(), "")
+            if !secret.is_empty() { let _ok = send_bytes(models_key, secret) }
+            Desktop.end_input(std.bytes.of_str(models_key))
+        }
+    }
+    if is_local_binding(binding) {
+        let props_key = "apiprops:${binding.id}"
+        if !app.api_probes_active.contains(props_key) {
+            let props_url = "${server_root_url(binding.base_url)}/props"
+            if spawn(props_key, cwd, "log", ["curl", "-sS", "--max-time", "5", move props_url]) {
+                app.api_probes_active.insert(props_key.clone())
+                app.api_probe_logs.insert(props_key.clone(), "")
+                Desktop.end_input(std.bytes.of_str(props_key))
+            }
+        }
+    }
+}
+
+priv struct ApiProbeEvent {
+    kind: str
+    binding_id: str
+    op: str
+    data: str
+}
+
+priv fn api_probe_event(mut app: App, ev: ApiProbeEvent) needs { Desktop, std.sys.Fs } {
+    let key = "${ev.kind}:${ev.binding_id}"
+    if ev.op == "childLog" {
+        let existing = app.api_probe_logs.lookup(key).unwrap_or("")
+        if existing.len() < 65536 {
+            existing.push(ev.data)
+            app.api_probe_logs.insert(key, move existing)
+        }
+        return
+    }
+    if ev.op != "childExit" { return }
+    let _removed = app.api_probes_active.remove(key)
+    let raw = app.api_probe_logs.remove(key).unwrap_or("")
+    if ev.data != "0" || raw.trim().is_empty() { return }
+    if ev.kind == "apiprobe" {
+        let options = parse_openai_models_json(raw)
+        if !options.is_empty() {
+            let provider = "api:${ev.binding_id}"
+            store_catalog(mut app.catalogs, ProviderModels { provider: provider.clone(), source: "live", options: move options })
+            emit_models(app.catalogs, provider)
+        }
+    } else if ev.kind == "apiprops" {
+        let n_ctx = parse_llama_props_ctx(raw)
+        if n_ctx >= 2048 {
+            let changed = false
+            if binding_index(app.saved, ev.binding_id) is .Some(bidx) {
+                if app.saved.bindings[bidx].context_limit == 0 {
+                    app.saved.bindings[bidx].context_limit = n_ctx
+                    changed = true
+                }
+            }
+            let target_prov = "api:${ev.binding_id}"
+            for proj in mut app.saved.projects {
+                if proj.provider == target_prov {
+                    proj.stats.context_limit = n_ctx
+                }
+            }
+            if changed { persist(app) }
+        }
     }
 }
 

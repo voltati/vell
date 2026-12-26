@@ -19,12 +19,13 @@ priv fn provider_capabilities(provider: str) -> ProviderCapabilities {
     let codex = provider == "codex"
     let claude = provider == "claude"
     let agy = provider == "antigravity"
+    let api = provider.starts_with("api:")
     let acp = agy || provider == "opencode"
     let interactive = codex || claude || acp
     let managed = codex || claude || agy
     ProviderCapabilities {
-        steer: codex || claude, images: interactive, compact: managed,
-        plan: managed, approval: interactive, resume: interactive,
+        steer: codex || claude, images: interactive, compact: managed || api,
+        plan: managed || api, approval: interactive || api, resume: interactive,
         effort: managed, mcp: managed, cloud: agy, review: managed || provider == "gemini"
     }
 }
@@ -49,11 +50,43 @@ priv fn checkout_root(root: str) -> str needs { Desktop } {
     root.clone()
 }
 
+priv fn project_is_agentic_api(saved: Saved, project: Project) -> bool {
+    if find_binding(saved, project.provider) is .Some(binding) {
+        return binding.agentic && binding.protocol == "openai"
+    }
+    false
+}
+
+priv fn project_uses_local_gpu(saved: Saved, project: Project) -> bool {
+    if find_binding(saved, project.provider) is .Some(binding) {
+        return is_local_binding(binding)
+    }
+    false
+}
+
+/// Ensures at most one local LLM task occupies the GPU at a time (prevents 8 GB VRAM thrashing).
+priv fn local_gpu_busy(saved: Saved, index: u64) -> bool {
+    let project = saved.projects[index]
+    if !project_uses_local_gpu(saved, project) { return false }
+    for i in 0..saved.projects.len() {
+        if i == index || !saved.projects[i].running { continue }
+        if project_uses_local_gpu(saved, saved.projects[i]) { return true }
+    }
+    for auto in saved.automations {
+        if auto.last_status != "running" { continue }
+        if find_binding(saved, auto.provider) is .Some(binding) {
+            if is_local_binding(binding) { return true }
+        }
+    }
+    false
+}
+
 priv fn checkout_busy(saved: Saved, index: u64) -> bool {
     let project = saved.projects[index]
     for i in 0..saved.projects.len() {
         let other = saved.projects[i]
-        if i == index || !other.running || other.provider.starts_with("api:") { continue }
+        if i == index || !other.running { continue }
+        if other.provider.starts_with("api:") && !project_is_agentic_api(saved, other) { continue }
         if other.root == project.root || (!project.checkout.is_empty() && other.checkout == project.checkout) { return true }
     }
     false
@@ -146,8 +179,8 @@ priv fn reject_prompt(mut project: Project, text: str, reason: str) needs { Desk
 }
 
 priv fn queue_turn(mut app: App, index: u64, text: str) needs { Desktop } {
-    if app.saved.projects[index].queued.len() >= 10 {
-        reject_prompt(mut app.saved.projects[index], text, "Ten messages are already waiting.")
+    if app.saved.projects[index].queued.len() >= 100 {
+        reject_prompt(mut app.saved.projects[index], text, "One hundred messages are already waiting.")
         return
     }
     if app.saved.projects[index].queued.is_empty() {
@@ -161,7 +194,9 @@ priv fn queue_turn(mut app: App, index: u64, text: str) needs { Desktop } {
 priv fn can_dispatch_turn(app: App, index: u64) -> bool {
     let project = app.saved.projects[index]
     if project.running || project.explaining || app.connections[index].stage == "stopping" || project.queue_paused { return false }
-    project.provider.starts_with("api:") || !checkout_busy(app.saved, index)
+    if local_gpu_busy(app.saved, index) { return false }
+    if project.provider.starts_with("api:") && !project_is_agentic_api(app.saved, project) { return true }
+    !checkout_busy(app.saved, index)
 }
 
 priv fn next_queued(app: App) -> Option<u64> {
@@ -197,7 +232,10 @@ priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { De
     app.saved.projects[index].queue_paused = false
     if mode != "queue" && can_steer(app.saved.projects[index], app.connections[index]) {
         let expanded = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, text)
-        steer(mut app.saved.projects[index], mut app.connections[index], expanded)
+        let images = context_images(app, index)
+        let sending: Vec<str> = [image.id.clone() for image in images]
+        steer(mut app.saved.projects[index], mut app.connections[index], expanded, images)
+        mark_sent(mut app.saved.refs, mut app.connections[index].sent_refs, sending)
         return
     }
     if !can_dispatch_turn(app, index) || !app.saved.projects[index].queued.is_empty() {
@@ -230,8 +268,13 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
         if app.saved.projects[index].running { context_consumed(mut app, index) }
     } else if is_provider(provider) {
         let expanded = expand_command(app.saved.projects[index].root, provider, text)
-        if app.saved.projects[index].capabilities.images { attach_images(mut app, index) }
+        attach_images(mut app, index)
+        let sending: Vec<str> = [image.id.clone() for image in app.connections[index].images]
         start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, "$lead$imported")
+        if app.saved.projects[index].running {
+            mark_sent(mut app.saved.refs, mut app.connections[index].sent_refs, sending)
+            context_consumed(mut app, index)
+        }
     }
     if !app.saved.projects[index].running {
         app.connections[index].failure = true

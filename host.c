@@ -164,6 +164,11 @@ int32_t bw_init(const char *directory, size_t length) {
 }
 
 int64_t bw_next(char *buffer, size_t capacity) {
+    // Always pump pending GTK/WebKit events briefly even when our queue is non-empty
+    // so UI input, repaints, and evaluate_javascript IPC never starve during bursts.
+    for (unsigned pumped = 0; !closed && pumped < 16 && g_main_context_pending(NULL); ++pumped) {
+        g_main_context_iteration(NULL, FALSE);
+    }
     while (!closed && g_queue_is_empty(&events)) g_main_context_iteration(NULL, TRUE);
     if (closed) return -1;
     g_autofree char *json = g_queue_pop_head(&events);
@@ -174,7 +179,7 @@ int64_t bw_next(char *buffer, size_t capacity) {
 }
 
 void bw_display(const char *json, size_t length) {
-    if (closed) return;
+    if (closed || !shell_view) return;
     g_autofree char *value = copy_text(json, length);
     g_autofree char *script = g_strdup_printf("window.receive?.(%s)", value);
     webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
@@ -263,12 +268,17 @@ static void deliver(Child *child, int fd, const char *data, size_t length) {
         event("terminalData", child->key, encoded, strlen(encoded));
     } else if (child->lines && fd == child->output) {
         g_string_append_len(child->line, data, length);
-        char *end;
-        while ((end = memchr(child->line->str, '\n', child->line->len))) {
-            size_t size = end - child->line->str;
-            event("childLine", child->key, child->line->str, size);
-            g_string_erase(child->line, 0, size + 1);
+        size_t pos = 0;
+        const char *str = child->line->str;
+        size_t len = child->line->len;
+        while (pos < len) {
+            const char *end = memchr(str + pos, '\n', len - pos);
+            if (!end) break;
+            size_t size = (size_t)(end - (str + pos));
+            event("childLine", child->key, str + pos, size);
+            pos += size + 1;
         }
+        if (pos > 0) g_string_erase(child->line, 0, pos);
         if (child->line->len > MAX_EVENT / 2) {
             g_string_truncate(child->line, 0);
             event("childError", child->key, "Provider message exceeded the limit.", 36);
@@ -282,15 +292,24 @@ static void deliver(Child *child, int fd, const char *data, size_t length) {
 
 static gboolean read_child(gint fd, GIOCondition condition, gpointer data) {
     Child *child = data;
-    char buffer[8192];
-    for (unsigned i = 0; i < 32; ++i) {
-        ssize_t size = read(fd, buffer, sizeof buffer);
+    // Cap per-callback reads to 64 KB so verbose children cannot starve the GTK main loop,
+    // and coalesce non-line output into a single IPC event per wakeup.
+    char buffer[65536];
+    size_t total = 0;
+    bool eof = false;
+    for (unsigned i = 0; i < 8 && total < sizeof buffer; ++i) {
+        ssize_t size = read(fd, buffer + total, sizeof buffer - total);
         if (size > 0) {
-            deliver(child, fd, buffer, size);
+            total += (size_t)size;
             continue;
         }
         if (size < 0 && errno == EINTR) continue;
-        if (size < 0 && errno == EAGAIN && !(condition & (G_IO_HUP | G_IO_ERR))) return TRUE;
+        if (size < 0 && errno == EAGAIN && !(condition & (G_IO_HUP | G_IO_ERR))) break;
+        eof = true;
+        break;
+    }
+    if (total > 0) deliver(child, fd, buffer, total);
+    if (eof) {
         if (child->lines && fd == child->output && child->line->len) {
             event("childLine", child->key, child->line->str, child->line->len);
             g_string_truncate(child->line, 0);
@@ -335,12 +354,12 @@ static void child_ended(GPid pid, gint status, gpointer data) {
     if (child->output_id) {
         g_source_remove(child->output_id);
         child->output_id = 0;
-        read_child(child->output, G_IO_HUP, child);
+        for (unsigned i = 0; i < 16 && read_child(child->output, G_IO_HUP, child); ++i) {}
     }
     if (child->error_id) {
         g_source_remove(child->error_id);
         child->error_id = 0;
-        read_child(child->error, G_IO_HUP, child);
+        for (unsigned i = 0; i < 16 && read_child(child->error, G_IO_HUP, child); ++i) {}
     }
     g_autofree char *code = g_strdup_printf("%d", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
     event("childExit", child->key, code, strlen(code));

@@ -23,21 +23,38 @@ function refreshCommands() {
   send("commands");
 }
 
+/* Images for the next message: pasted or dropped on the message box. */
+function addPromptImages(files) {
+  const item = project();
+  if (!item || !files.length) return;
+  if (item.capabilities?.images === false) {
+    status(`${providerLabel(item.provider)} cannot receive images.`);
+    return;
+  }
+  for (const file of files) {
+    readImage(file).then(image => send("addRef", {
+      name: file.name || "pasted image", ...image, scope: "project",
+      project_root: item.root, excluded_roots: [], once: true
+    }), () => status(`Could not read ${file.name || "the image"}.`));
+  }
+}
+
 byId("prompt-text").addEventListener("paste", event => {
   const files = [...(event.clipboardData?.items || [])]
     .filter(entry => entry.kind === "file" && entry.type.startsWith("image/"))
     .map(entry => entry.getAsFile()).filter(Boolean);
-  if (!files.length || !project()) return;
+  if (!files.length) return;
   event.preventDefault();
-  for (const file of files) {
-    if (file.size > 1400000) { status("Pasted image is larger than 1.4 MB."); continue; }
-    const reader = new FileReader();
-    reader.onload = () => send("addRef", {
-      name: file.name || "pasted image", mime: file.type, size: file.size, scope: "project",
-      project_root: project().root, excluded_roots: [], data_url: String(reader.result || ""), once: true
-    });
-    reader.readAsDataURL(file);
-  }
+  addPromptImages(files);
+});
+byId("prompt").addEventListener("dragover", event => {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+});
+byId("prompt").addEventListener("drop", event => {
+  const files = [...(event.dataTransfer?.files || [])].filter(file => file.type.startsWith("image/"));
+  if (!files.length) return;
+  event.preventDefault();
+  addPromptImages(files);
 });
 
 /* Sidebar: projects, their categories and chats. */
@@ -327,6 +344,9 @@ byId("plan-build").onclick = () => {
 };
 byId("compact").onclick = () => send("compact");
 
+let lastTaskListKey = "";
+let lastQueuedListKey = "";
+
 function renderTurnControls(item) {
   const planBtn = byId("plan-toggle");
   const canPlan = !item.capabilities || item.capabilities.plan !== false;
@@ -342,23 +362,31 @@ function renderTurnControls(item) {
   const done = tasks.filter(task => task.status === "completed").length;
   const current = tasks.find(task => task.status === "in_progress");
   byId("task-panel").hidden = !tasks.length;
-  byId("task-summary").textContent = `Tasks ${done}/${tasks.length}${current ? ` · ${current.text}` : ""}`;
-  byId("task-list").replaceChildren(...tasks.map(task => {
-    const entry = document.createElement("li");
-    entry.dataset.status = task.status;
-    entry.textContent = task.text;
-    return entry;
-  }));
+  updateText(byId("task-summary"), `Tasks ${done}/${tasks.length}${current ? ` · ${current.text}` : ""}`);
+  const taskKey = JSON.stringify(tasks.map(t => [t.status, t.text]));
+  if (taskKey !== lastTaskListKey) {
+    lastTaskListKey = taskKey;
+    byId("task-list").replaceChildren(...tasks.map(task => {
+      const entry = document.createElement("li");
+      entry.dataset.status = task.status;
+      entry.textContent = task.text;
+      return entry;
+    }));
+  }
 
   const queued = item.queued || [];
   byId("queued-list").hidden = !queued.length;
-  byId("queued-list").replaceChildren(...queued.map((text, at) => {
-    const row = document.createElement("div");
-    const label = document.createElement("span");
-    label.textContent = `Waiting: ${text}`;
-    row.append(label, sideButton("×", "Remove this waiting message", () => send("unqueue", { at }), "row-action"));
-    return row;
-  }));
+  const queuedKey = JSON.stringify(queued);
+  if (queuedKey !== lastQueuedListKey) {
+    lastQueuedListKey = queuedKey;
+    byId("queued-list").replaceChildren(...queued.map((text, at) => {
+      const row = document.createElement("div");
+      const label = document.createElement("span");
+      label.textContent = `Waiting: ${text}`;
+      row.append(label, sideButton("×", "Remove this waiting message", () => send("unqueue", { at }), "row-action"));
+      return row;
+    }));
+  }
 
   const limit = item.stats?.context_limit || 0;
   const percent = limit ? Math.min(100, Math.round(100 * (item.stats.context_used || 0) / limit)) : 0;

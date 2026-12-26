@@ -297,21 +297,41 @@ priv fn write_source(root: str, path: str, content: str) -> bool needs { Desktop
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn git_status_badge(root: str) -> GitBadge needs { std.sys.Process } {
+priv fn parse_git_status_porcelain(raw: str) -> GitBadge {
     let badge = GitBadge {}
-    if capture(root, "git", ["rev-parse", "--abbrev-ref", "HEAD"]) is .Some(out) {
-        badge.branch = out.stdout.trim()
-    }
-    if !badge.branch.is_empty() {
-        if capture(root, "git", ["status", "--porcelain"]) is .Some(st) {
-            let count: u64 = 0
-            for line in st.stdout.lines() {
-                if !line.trim().is_empty() { count += 1 }
+    let first = true
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        if first && trimmed.starts_with("## ") {
+            first = false
+            let head = trimmed[3..trimmed.len()].trim()
+            if head.starts_with("No commits yet on ") {
+                head = head[18..head.len()].trim()
+            } else if head.starts_with("Initial commit on ") {
+                head = head[18..head.len()].trim()
             }
-            badge.dirty = count
+            if head.starts_with("HEAD (") {
+                badge.branch = "HEAD"
+            } else {
+                let branch = try { std.text.split_once(head, "...")?.before } catch {
+                    std.NotFound { .. } => head.clone()
+                }
+                badge.branch = branch.trim()
+            }
+            continue
         }
+        first = false
+        badge.dirty += 1
     }
     move badge
+}
+
+priv fn git_status_badge(root: str) -> GitBadge needs { std.sys.Process } {
+    if capture(root, "git", ["status", "--porcelain=v1", "-b"]) is .Some(out) {
+        return parse_git_status_porcelain(out.stdout)
+    }
+    GitBadge {}
 }
 
 priv fn branch_base(root: str) -> str needs { std.sys.Process } {

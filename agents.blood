@@ -330,9 +330,13 @@ priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
     move options
 }
 
-priv fn refresh_models(mut app: App, provider: str) needs { Desktop } {
+priv fn refresh_models(mut app: App, provider: str) needs { Desktop, std.sys.Env } {
     if !is_provider(provider) { return }
     emit_models(app.catalogs, provider)
+    if provider.starts_with("api:") {
+        probe_api_binding(mut app, provider)
+        return
+    }
     let cwd = if !app.saved.selected.is_empty() { selected_dir(app) } else { app.state_root.clone() }
     if provider == "codex" {
         for i in 0..app.saved.projects.len() {
@@ -707,7 +711,10 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                 emit_thinking_chunk(project, delta)
                 run.streaming_only = true
             }
-            "turn/started" => run.turn = property(field(parameters, "turn"), "id")
+            "turn/started" => {
+                run.turn = property(field(parameters, "turn"), "id")
+                run.streaming_only = true
+            }
             "turn/plan/updated" => set_tasks(mut project, field(parameters, "plan"))
             "thread/tokenUsage/updated" => {
                 let usage = field(parameters, "tokenUsage")
@@ -722,6 +729,7 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                 if ctx_win > 0 { project.stats.context_limit = ctx_win }
                 let last_total = field(usage, "last").u64_or("totalTokens", 0) ?? 0
                 if last_total > 0 { project.stats.context_used = last_total }
+                run.streaming_only = true
             }
             "turn/completed" => {
                 let turn = field(parameters, "turn")
@@ -898,6 +906,7 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
             }
         }
         "stream_event" => {
+            run.streaming_only = true
             let event = field(message, "event")
             if property(event, "type") == "content_block_delta" {
                 let delta = field(event, "delta")
@@ -907,7 +916,6 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                     if !text.is_empty() {
                         thinking_chunk(mut project, text)
                         emit_thinking_chunk(project, text)
-                        run.streaming_only = true
                     }
                 } else {
                     let text = property(delta, "text")
@@ -915,7 +923,6 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                         run.streamed = true
                         agent_chunk(mut project, text)
                         emit_agent_chunk(project, text)
-                        run.streaming_only = true
                     }
                 }
             }
@@ -1097,6 +1104,7 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                         let size = update.u64_or("size", 0) ?? 0
                         if used > 0 { project.stats.context_used = used }
                         if size > 0 { project.stats.context_limit = size }
+                        run.streaming_only = true
                     }
                     "tool_call" => {
                         if property(update, "name") == "update_steps" { set_tasks(mut project, field(field(update, "args"), "steps")) }
@@ -1127,7 +1135,7 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                             }
                         }
                     }
-                    _ => {}
+                    _ => { run.streaming_only = true }
                 }
             }
             "session/request_permission" => {
@@ -1263,14 +1271,18 @@ priv fn allow_session_or_deny(title: str) -> ApprovalView {
 
 priv fn maybe_auto_approve(project: Project, mut run: Connection) needs { Desktop } {
     if project.plan_mode { return }
-    let .Some(next) = run.approvals.get_view(0) else { return }
-    if !should_auto_approve(project.access_mode, next.view.title) { return }
-    for choice in next.view.options {
-        if choice.value == "allow" || choice.value.contains("allow") || choice.value.contains("accept") {
-            let pick = choice.value.clone()
-            answer_approval(project, mut run, pick)
-            return
-        }
+    loop {
+        let .Some(next) = run.approvals.get_view(0) else { return }
+        if !should_auto_approve(project.access_mode, next.view.title) { return }
+        let pick = for choice in next.view.options {
+            if choice.value == "allow" || choice.value.contains("allow") || choice.value.contains("accept") {
+                break choice.value.clone()
+            }
+        } else { "" }
+        if pick.is_empty() { return }
+        let before = run.approvals.len()
+        answer_approval(project, mut run, pick)
+        if run.approvals.len() >= before { return }
     }
 }
 
@@ -1285,6 +1297,7 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
     let key = agent_key(project)
     let id = approval.id
     match approval.method {
+        "local" => {}
         "claude" => {
             let decision = if option == "allow-session" && !approval.always.is_empty() {
                 "{\"behavior\":\"allow\",\"updatedInput\":${approval.input},\"updatedPermissions\":${approval.always}}"
@@ -1310,7 +1323,7 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
     }
 }
 
-priv fn stop_agent(project: Project, mut run: Connection) needs { Desktop } {
+priv fn stop_agent(project: Project, mut run: Connection) needs { Desktop, std.sys.Fs } {
     if !project.running { return }
     if run.snapshot_phase == "after" { return }
     run.cancelled = true
@@ -1322,6 +1335,10 @@ priv fn stop_agent(project: Project, mut run: Connection) needs { Desktop } {
     let key = agent_key(project)
     if project.provider.starts_with("api:") {
         Desktop.stop(std.bytes.of_str(api_key_for_turn(project)))
+        Desktop.stop(std.bytes.of_str("localtool:${chat_id(project)}"))
+        run.local_waiting_approval = false
+        clean_stage(run.api_req_dir)
+        run.api_req_dir = ""
     } else {
         if (project.provider == "antigravity" || project.provider == "opencode") && !project.session.is_empty() && run.stage == "active" {
             send_line(key, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${quote(project.session)}}}")

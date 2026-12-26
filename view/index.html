@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:">
   <title>Bloodline</title>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
@@ -333,10 +333,15 @@
                   </select>
                   <input id="auto-model" aria-label="Automation model override" placeholder="Model (optional)" maxlength="128">
                 </div>
+                <div class="inline">
+                  <input id="auto-verify" aria-label="Verify command" placeholder="Verify cmd (optional, e.g. blood check && blood test)" maxlength="256">
+                  <input id="auto-retries" type="number" min="0" max="5" value="1" aria-label="Max verify retries" title="Fix retries if verify command fails (0-5)">
+                  <label class="inline"><input type="checkbox" id="auto-worktree" checked> Worktree</label>
+                </div>
                 <textarea id="auto-prompt" rows="2" aria-label="Automation prompt" placeholder="Prompt to run when triggered…" required></textarea>
                 <div class="inline">
                   <button type="submit" class="primary">Save automation</button>
-                  <span class="muted">Schedules run while Bloodline is open</span>
+                  <span class="muted">Runs in-app or headless via <code>bloodline --run-overnight</code></span>
                 </div>
               </form>
               <div id="auto-list" class="card-list"></div>
@@ -633,6 +638,7 @@
       <button type="button" data-preset="anthropic">+ Anthropic</button>
       <button type="button" data-preset="gemini">+ Gemini</button>
       <button type="button" data-preset="openrouter">+ OpenRouter</button>
+      <button type="button" data-preset="llamacpp">+ llama.cpp (local)</button>
       <button type="button" data-preset="ollama">+ Ollama (local)</button>
     </div>
     <div id="binding-list" class="binding-list"></div>
@@ -648,6 +654,14 @@
       </label>
       <label>Base URL <input id="binding-url" required type="url" placeholder="https://api.openai.com/v1"></label>
       <label>Default model <input id="binding-model" maxlength="128" placeholder="gpt-4o-mini"></label>
+      <div class="inline">
+        <label><input type="checkbox" id="binding-agentic"> Blood native tool loop (local/OpenAI)</label>
+      </div>
+      <div class="inline">
+        <label>Context (0 = auto) <input id="binding-ctx" type="number" min="0" max="1000000" value="0" placeholder="0"></label>
+        <label>Timeout (s) <input id="binding-timeout" type="number" min="30" max="3600" value="600"></label>
+        <label>Max steps <input id="binding-steps" type="number" min="1" max="120" value="24"></label>
+      </div>
       <label>API key env var (recommended) <input id="binding-env" maxlength="64" placeholder="OPENAI_API_KEY"></label>
       <label>API key (optional, stored locally) <input id="binding-key" type="password" autocomplete="off" placeholder="Leave blank if using env var"></label>
       <div class="inline">

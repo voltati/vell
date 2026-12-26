@@ -1,0 +1,607 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct LocalToolCall {
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+}
+
+@derive(std.Json)
+priv struct LocalMessage {
+    role: str = "user"
+    content: str = ""
+    tool_call_id: str = ""
+    tool_calls: Vec<LocalToolCall> = []
+}
+
+priv fn local_system_prompt(root: str, plan_mode: bool) -> str {
+    let base = "You are a focused local coding agent running inside Bloodline for the repository at $root. "
+    base.push("Use the provided tools to inspect files before editing, make minimal verified changes, and keep answers concise. ")
+    base.push("Prefer read_file with line ranges over dumping whole files. Never invent file contents or command output.")
+    if plan_mode {
+        return "$base Plan mode is active: inspect files only and return a short numbered plan without modifying files or running mutating commands."
+    }
+    move base
+}
+
+priv fn local_tools_json(plan_mode: bool) -> str {
+    let read_only = "{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"List project files (optionally filtered by path prefix).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}}},"
+    read_only.push("{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a text file in the project with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},")
+    read_only.push("{\"type\":\"function\",\"function\":{\"name\":\"search_code\",\"description\":\"Case-insensitive substring search across project source files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}}")
+    if plan_mode { return "[$read_only]" }
+    let write_tools = "{\"type\":\"function\",\"function\":{\"name\":\"edit_file\",\"description\":\"Replace one exact unique substring in an existing project file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}},"
+    write_tools.push("{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"description\":\"Create or overwrite a text file inside the project.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},")
+    write_tools.push("{\"type\":\"function\",\"function\":{\"name\":\"run_command\",\"description\":\"Run a shell command in the project root (tests, linters, builds, git status/diff).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}}")
+    "[$read_only,$write_tools]"
+}
+
+priv fn encode_local_messages_json(messages: Vec<LocalMessage>) -> str {
+    let out = "["
+    let first = true
+    for msg in messages {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"role\":${quote(msg.role)}")
+        if msg.role == "tool" {
+            out.push(",\"tool_call_id\":${quote(msg.tool_call_id)},\"content\":${quote(msg.content)}}")
+        } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
+            if !msg.content.is_empty() {
+                out.push(",\"content\":${quote(msg.content)}")
+            } else {
+                out.push(",\"content\":null")
+            }
+            out.push(",\"tool_calls\":[")
+            let tc_first = true
+            for tc in msg.tool_calls {
+                if !tc_first { out.push(",") }
+                tc_first = false
+                let args_str = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.clone() }
+                out.push("{\"id\":${quote(tc.id)},\"type\":\"function\",\"function\":{\"name\":${quote(tc.name)},\"arguments\":${quote(args_str)}}}")
+            }
+            out.push("]}")
+        } else {
+            out.push(",\"content\":${quote(msg.content)}}")
+        }
+    }
+    out.push("]")
+    move out
+}
+
+priv fn encode_local_request_body(
+    model: str,
+    messages: Vec<LocalMessage>,
+    include_tools: bool,
+    plan_mode: bool,
+    stream: bool
+) -> str {
+    let body = "{\"model\":${quote(model)}"
+    if stream {
+        body.push(",\"stream\":true,\"stream_options\":{\"include_usage\":true}")
+    } else {
+        body.push(",\"stream\":false")
+    }
+    body.push(",\"messages\":${encode_local_messages_json(messages)}")
+    if include_tools {
+        body.push(",\"tools\":${local_tools_json(plan_mode)},\"tool_choice\":\"auto\"")
+    }
+    body.push("}")
+    move body
+}
+
+priv fn estimate_local_messages_tokens(messages: Vec<LocalMessage>) -> u64 {
+    let total: u64 = 350
+    for msg in messages {
+        total += estimate_tokens(msg.content) + 8
+        for tc in msg.tool_calls {
+            total += estimate_tokens(tc.name) + estimate_tokens(tc.arguments) + 8
+        }
+    }
+    total
+}
+
+/// Compacts middle messages when nearing the local model's context ceiling (70%).
+/// Preserves system prompt, initial task, and the trailing messages without breaking tool_call/tool pairs.
+priv fn compact_local_messages(mut messages: Vec<LocalMessage>, ctx_limit: u64) -> bool {
+    let ceiling = if ctx_limit >= 2048 { (ctx_limit * 70) / 100 } else { 11000 }
+    if messages.len() <= 8 || estimate_local_messages_tokens(messages) < ceiling {
+        return false
+    }
+    let keep_start: u64 = if messages.len() > 6 { messages.len() - 6 } else { 2 }
+    // Never start the kept tail on an orphaned "tool" role message.
+    while keep_start > 2 && messages[keep_start].role == "tool" {
+        keep_start -= 1
+    }
+    if keep_start <= 2 {
+        // Fallback: shrink large tool outputs in place.
+        let shrunk = false
+        for i in 2..messages.len() {
+            if messages[i].role == "tool" && messages[i].content.len() > 1200 {
+                messages[i].content = excerpt(messages[i].content, 1200)
+                shrunk = true
+            }
+        }
+        return shrunk
+    }
+    let digest = "[Compacted ${keep_start - 2} earlier steps to stay within the local context window:]\n"
+    for i in 2..keep_start {
+        let msg = messages[i]
+        if msg.role == "assistant" {
+            if !msg.tool_calls.is_empty() {
+                digest.push("- Called tools:")
+                for tc in msg.tool_calls {
+                    digest.push(" ${tc.name}(${excerpt(tc.arguments, 120)})")
+                }
+                digest.push("\n")
+            } else if !msg.content.is_empty() {
+                digest.push("- Assistant: ${excerpt(msg.content, 240)}\n")
+            }
+        } else if msg.role == "tool" {
+            digest.push("- Tool result: ${excerpt(msg.content, 200)}\n")
+        } else if msg.role == "user" {
+            digest.push("- User: ${excerpt(msg.content, 240)}\n")
+        }
+    }
+    let next: Vec<LocalMessage> = []
+    next.push(messages[0].clone())
+    next.push(messages[1].clone())
+    next.push(LocalMessage { role: "user", content: excerpt(digest, 4000) })
+    for i in keep_start..messages.len() {
+        next.push(messages[i].clone())
+    }
+    messages = move next
+    true
+}
+
+priv fn safe_local_rel_path(raw: str) -> str {
+    let trimmed = raw.trim()
+    let cleaned = if trimmed.starts_with("./") { trimmed[2..trimmed.len()].clone() } else { trimmed.clone() }
+    if cleaned.is_empty() || cleaned.starts_with("/") || cleaned.starts_with("~") { return "" }
+    if cleaned.contains("\u{0}") || cleaned.contains("\\") { return "" }
+    if cleaned == ".git" || cleaned.starts_with(".git/") { return "" }
+    for part in cleaned.split("/") {
+        if part == ".." || part == ".git" { return "" }
+    }
+    move cleaned
+}
+
+priv fn count_substring(haystack: str, needle: str) -> u64 {
+    if needle.is_empty() || needle.len() > haystack.len() { return 0 }
+    let count: u64 = 0
+    let pos: u64 = 0
+    let limit = haystack.len() - needle.len()
+    while pos <= limit {
+        if haystack[pos..pos + needle.len()] == needle {
+            count += 1
+            pos += needle.len()
+        } else {
+            pos += 1
+        }
+    }
+    count
+}
+
+priv fn replace_once(haystack: str, needle: str, replacement: str) -> str {
+    let at = try { haystack.find(needle)? } catch { std.NotFound { .. } => return haystack.clone() }
+    let out = haystack[0..at].clone()
+    out.push(replacement)
+    out.push(haystack[at + needle.len()..haystack.len()])
+    move out
+}
+
+priv fn local_tool_list_files(root: str, args: std.json.Cursor) -> str needs { std.sys.Process, std.sys.Fs, Desktop } {
+    let prefix = property(args, "prefix").trim()
+    let limit = clamp_u64(args.u64_or("limit", 160) ?? 160, 1, 300)
+    let paths = paths_for(root)
+    let out = ""
+    let shown: u64 = 0
+    for path in paths {
+        if !prefix.is_empty() && !path.starts_with(prefix) { continue }
+        if shown >= limit {
+            out.push("... (${paths.len() - shown} more files)\n")
+            break
+        }
+        out.push("$path\n")
+        shown += 1
+    }
+    if out.is_empty() { return "No matching files." }
+    move out
+}
+
+priv fn local_tool_read_file(root: str, args: std.json.Cursor) -> str needs { Desktop, std.sys.Fs } {
+    let rel = safe_local_rel_path(property(args, "path"))
+    if rel.is_empty() { return "Error: path must be a safe relative path inside the project." }
+    let .Some(content) = read_source(root, rel) else {
+        return "Error: could not read $rel (missing, binary, outside project, or >384 KB)."
+    }
+    let lines = content.lines()
+    let total = lines.len()
+    if total == 0 { return "(empty file)" }
+    let start_1 = clamp_u64(args.u64_or("start_line", 1) ?? 1, 1, total)
+    let default_end = std.num.min(start_1 + 249, total)
+    let end_1 = clamp_u64(args.u64_or("end_line", default_end) ?? default_end, start_1, std.num.min(start_1 + 399, total))
+    let out = "File: $rel (lines $start_1-$end_1 of $total)\n"
+    for i in (start_1 - 1)..end_1 {
+        if out.len() >= 16000 {
+            out.push("...[truncated; request a narrower line range]\n")
+            break
+        }
+        out.push("L${i + 1}: ${lines[i]}\n")
+    }
+    move out
+}
+
+priv fn local_tool_search_code(root: str, args: std.json.Cursor) -> str needs { std.sys.Process, std.sys.Fs, Desktop } {
+    let query = property(args, "query").trim()
+    if query.len() < 2 { return "Error: query must be at least 2 characters." }
+    let limit = clamp_u64(args.u64_or("limit", 40) ?? 40, 1, 80)
+    let paths = paths_for(root)
+    let hits = search_project(root, paths, query, limit)
+    if hits.is_empty() { return "No matches for \"$query\"." }
+    let out = ""
+    for hit in hits {
+        out.push("${hit.path}:${hit.line}: ${hit.text}\n")
+    }
+    excerpt(out, 12000)
+}
+
+priv fn local_tool_edit_file(root: str, args: std.json.Cursor, plan_mode: bool) -> str needs { Desktop, std.sys.Fs } {
+    if plan_mode { return "Error: Plan mode is active; file edits are disabled." }
+    let rel = safe_local_rel_path(property(args, "path"))
+    if rel.is_empty() { return "Error: path must be a safe relative path inside the project." }
+    let old_text = property(args, "old_text")
+    let new_text = property(args, "new_text")
+    if old_text.is_empty() { return "Error: old_text must not be empty." }
+    let .Some(content) = read_source(root, rel) else {
+        return "Error: could not read $rel."
+    }
+    let matches = count_substring(content, old_text)
+    if matches == 0 { return "Error: old_text was not found in $rel. Re-read the file and match exact text." }
+    if matches > 1 { return "Error: old_text matched $matches times in $rel. Include more surrounding lines so it is unique." }
+    let updated = replace_once(content, old_text, new_text)
+    if !write_source(root, rel, updated) { return "Error: failed to write $rel." }
+    "Edited $rel successfully."
+}
+
+priv fn local_tool_write_file(root: str, args: std.json.Cursor, plan_mode: bool) -> str needs { Desktop, std.sys.Fs } {
+    if plan_mode { return "Error: Plan mode is active; file writes are disabled." }
+    let rel = safe_local_rel_path(property(args, "path"))
+    if rel.is_empty() { return "Error: path must be a safe relative path inside the project." }
+    let content = property(args, "content")
+    if content.len() > MAX_FILE || content.contains("\u{0}") {
+        return "Error: content is binary or exceeds the 384 KB limit."
+    }
+    let target = std.path.join(root, rel)
+    let parent = std.path.parent(target) ?? root
+    try {
+        std.sys.Fs.make_dir_all(parent)?
+    } catch {
+        std.sys.IoError { .. } => return "Error: could not create parent directory for $rel."
+    }
+    let resolved_root = resolve(root)
+    let resolved_parent = resolve(parent)
+    if resolved_root.is_empty() || resolved_parent.is_empty() ||
+        (resolved_parent != resolved_root && !resolved_parent.starts_with("$resolved_root/")) {
+        return "Error: target escapes project root."
+    }
+    try {
+        std.sys.write_text(target, content)?
+        "Wrote $rel (${content.len()} bytes)."
+    } catch {
+        std.sys.IoError { .. } => "Error: could not write $rel."
+    }
+}
+
+priv fn is_tool_error_result(result: str) -> bool {
+    result.starts_with("Error:") || result.starts_with("Denied:")
+}
+
+priv fn start_local_agent_turn(mut project: Project, mut run: Connection, binding: ApiBinding, text: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs
+} {
+    run.local_step = 0
+    run.local_max_steps = clamp_u64(binding.max_tool_steps, 1, 120)
+    run.local_consecutive_errors = 0
+    run.local_pending_calls.clear()
+    run.local_active_call_idx = 0
+    run.local_tool_buf = ""
+    run.local_waiting_approval = false
+    run.local_binding_id = binding.id.clone()
+    if run.local_messages.is_empty() {
+        run.local_messages.push(LocalMessage { role: "system", content: local_system_prompt(project.root, project.plan_mode) })
+    } else {
+        run.local_messages[0].content = local_system_prompt(project.root, project.plan_mode)
+    }
+    run.local_messages.push(LocalMessage { role: "user", content: text.clone() })
+    let limit = binding_context_limit(binding)
+    if project.stats.context_limit == 0 || project.stats.context_limit == 200000 {
+        project.stats.context_limit = limit
+    }
+    if compact_local_messages(mut run.local_messages, project.stats.context_limit) {
+        append_message(mut project, "status", "Context auto-compacted for local model window.")
+    }
+    project.running = true
+    run.snapshot_phase = "before"
+    if !begin_snapshot(project, mut run, "before") {
+        dispatch_local_model_step(mut project, mut run, binding)
+    }
+}
+
+priv fn dispatch_local_model_step(mut project: Project, mut run: Connection, binding: ApiBinding) needs {
+    Desktop, std.sys.Env, std.sys.Fs
+} {
+    if run.cancelled {
+        finish_turn(mut project, mut run)
+        return
+    }
+    let ctx_limit = if project.stats.context_limit > 0 { project.stats.context_limit } else { binding_context_limit(binding) }
+    if compact_local_messages(mut run.local_messages, ctx_limit) {
+        append_message(mut project, "status", "Context auto-compacted for local model window.")
+    }
+    let model = resolve_binding_model(project.model, binding)
+    project.active_model = model.clone()
+    let include_tools = run.local_step < run.local_max_steps
+    let body = encode_local_request_body(model, run.local_messages, include_tools, project.plan_mode, true)
+    if !spawn_openai_stream_request(mut project, mut run, binding, body) {
+        run.failure = true
+        finish_turn(mut project, mut run)
+    }
+}
+
+priv fn normalize_local_tool_calls(mut calls: Vec<LocalToolCall>, step: u64) -> Vec<LocalToolCall> {
+    let valid: Vec<LocalToolCall> = []
+    let idx: u64 = 0
+    for tc in calls {
+        let name = tc.name.trim()
+        if name.is_empty() { continue }
+        idx += 1
+        let id = if tc.id.is_empty() { "call_${step}_$idx" } else { tc.id.clone() }
+        let args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.clone() }
+        valid.push(LocalToolCall { id: move id, name: move name, arguments: move args })
+    }
+    move valid
+}
+
+priv fn parse_non_stream_openai_response(raw: str, mut run: Connection) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    let bytes = std.bytes.of_str(trimmed)
+    let cursor = std.json.Cursor.new(bytes)
+    if (cursor.get_field("error") ?? .None) is .Some(err) {
+        let msg = property(err, "message")
+        run.failure = true
+        return if !msg.is_empty() { "API error: $msg" } else { "API error: ${excerpt(trimmed, 400)}" }
+    }
+    if (cursor.get_field("usage") ?? .None) is .Some(usage) {
+        run.local_prompt_tokens = usage.u64_or("prompt_tokens", 0) ?? 0
+        run.local_completion_tokens = usage.u64_or("completion_tokens", 0) ?? 0
+    }
+    let choices = field(cursor, "choices")
+    while (choices.next_elem() ?? .None) is .Some(choice) {
+        let msg = field(choice, "message")
+        if (msg.get_field("tool_calls") ?? .None) is .Some(tcs) {
+            let list = tcs
+            while (list.next_elem() ?? .None) is .Some(tc) {
+                let fn_obj = field(tc, "function")
+                run.local_sse_tool_calls.push(LocalToolCall {
+                    id: property(tc, "id"),
+                    name: property(fn_obj, "name"),
+                    arguments: property(fn_obj, "arguments")
+                })
+            }
+        }
+        let text = property(msg, "content")
+        if !text.is_empty() { return move text }
+    }
+    ""
+}
+
+priv fn on_local_model_exit(mut project: Project, mut run: Connection, binding: ApiBinding, status: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    clean_stage(run.api_req_dir)
+    run.api_req_dir = ""
+    if run.cancelled {
+        finish_turn(mut project, mut run)
+        return
+    }
+    if !run.local_sse_had_data && !run.local_sse_raw_fallback.trim().is_empty() {
+        let fallback_text = parse_non_stream_openai_response(run.local_sse_raw_fallback, mut run)
+        if !fallback_text.is_empty() {
+            if run.failure {
+                append_message(mut project, "status", fallback_text)
+            } else {
+                run.local_sse_text = fallback_text.clone()
+                append_message(mut project, "agent", fallback_text)
+            }
+        }
+    }
+    if status != "0" && run.local_sse_text.is_empty() && run.local_sse_tool_calls.is_empty() {
+        run.failure = true
+        append_message(mut project, "status", "Local model request exited ($status). Check that llama-server is running at ${binding.base_url}.")
+        finish_turn(mut project, mut run)
+        return
+    }
+    if run.failure {
+        finish_turn(mut project, mut run)
+        return
+    }
+    if !binding.agentic {
+        if run.local_sse_text.is_empty() {
+            run.failure = true
+            append_message(mut project, "status", "API binding returned an empty reply.")
+        }
+        turn_end(mut project, mut run)
+        return
+    }
+
+    let calls = normalize_local_tool_calls(mut run.local_sse_tool_calls, run.local_step + 1)
+    run.local_sse_tool_calls.clear()
+    run.local_messages.push(LocalMessage {
+        role: "assistant",
+        content: run.local_sse_text.clone(),
+        tool_calls: calls.clone()
+    })
+
+    if calls.is_empty() {
+        if run.local_sse_text.is_empty() {
+            append_message(mut project, "status", "Local model ended without output.")
+        }
+        finish_turn(mut project, mut run)
+        return
+    }
+
+    if run.local_step >= run.local_max_steps {
+        append_message(mut project, "status", "Reached local step limit (${run.local_max_steps}). Stopping tool loop.")
+        finish_turn(mut project, mut run)
+        return
+    }
+
+    run.local_step += 1
+    run.local_pending_calls = move calls
+    run.local_active_call_idx = 0
+    process_next_local_tool(mut project, mut run, binding)
+}
+
+priv fn process_next_local_tool(mut project: Project, mut run: Connection, binding: ApiBinding) needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    while run.local_active_call_idx < run.local_pending_calls.len() {
+        if run.cancelled {
+            finish_turn(mut project, mut run)
+            return
+        }
+        let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+        let arg_bytes = std.bytes.of_str(tc.arguments)
+        let args = std.json.Cursor.new(arg_bytes)
+        if tc.name == "run_command" {
+            let cmd = property(args, "command").trim()
+            if project.plan_mode {
+                record_local_tool_result(mut project, mut run, tc, "Error: Plan mode is active; run_command is disabled.")
+                run.local_active_call_idx += 1
+                continue
+            }
+            if cmd.is_empty() {
+                record_local_tool_result(mut project, mut run, tc, "Error: command must not be empty.")
+                run.local_active_call_idx += 1
+                continue
+            }
+            let title = "run_command: $cmd"
+            let already_allowed = run.allowed.contains(title) || should_auto_approve(project.access_mode, cmd)
+            if !already_allowed {
+                run.approvals.push(PendingApproval {
+                    id: "local-${run.local_step}-${run.local_active_call_idx}",
+                    method: "local",
+                    input: cmd.clone(),
+                    view: allow_session_or_deny(title)
+                })
+                run.local_waiting_approval = true
+                return
+            }
+            spawn_local_shell_tool(mut project, mut run, tc, cmd)
+            return
+        }
+
+        append_message(mut project, "tool", "${tc.name}: ${excerpt(tc.arguments, 240)}")
+        let result = match tc.name {
+            "list_files" => local_tool_list_files(project.root, args)
+            "read_file" => local_tool_read_file(project.root, args)
+            "search_code" => local_tool_search_code(project.root, args)
+            "edit_file" => local_tool_edit_file(project.root, args, project.plan_mode)
+            "write_file" => local_tool_write_file(project.root, args, project.plan_mode)
+            _ => "Error: unknown tool ${tc.name}."
+        }
+        record_local_tool_result(mut project, mut run, tc, result)
+        run.local_active_call_idx += 1
+        if run.local_consecutive_errors >= 4 {
+            append_message(mut project, "status", "Stopped local loop after 4 consecutive tool errors.")
+            run.failure = true
+            finish_turn(mut project, mut run)
+            return
+        }
+    }
+    run.local_pending_calls.clear()
+    run.local_active_call_idx = 0
+    dispatch_local_model_step(mut project, mut run, binding)
+}
+
+priv fn spawn_local_shell_tool(mut project: Project, mut run: Connection, tc: LocalToolCall, cmd: str) needs { Desktop } {
+    append_message(mut project, "tool", "run_command: $cmd")
+    run.local_tool_buf = ""
+    let key = "localtool:${chat_id(project)}"
+    if !spawn(key, project.root, "log", ["timeout", "120s", "/bin/sh", "-lc", cmd.clone()]) {
+        record_local_tool_result(mut project, mut run, tc, "Error: could not spawn shell command.")
+        run.local_active_call_idx += 1
+        return
+    }
+    Desktop.end_input(std.bytes.of_str(key))
+}
+
+priv fn record_local_tool_result(mut project: Project, mut run: Connection, tc: LocalToolCall, result: str) {
+    if is_tool_error_result(result) {
+        run.local_consecutive_errors += 1
+    } else {
+        run.local_consecutive_errors = 0
+    }
+    append_message(mut project, "tool", excerpt(result, 4000))
+    run.local_messages.push(LocalMessage {
+        role: "tool",
+        tool_call_id: tc.id.clone(),
+        content: excerpt(result, 12000)
+    })
+}
+
+priv fn on_local_tool_exit(mut project: Project, mut run: Connection, binding: ApiBinding, status: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    if run.local_active_call_idx >= run.local_pending_calls.len() {
+        dispatch_local_model_step(mut project, mut run, binding)
+        return
+    }
+    let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+    let arg_bytes = std.bytes.of_str(tc.arguments)
+    let cmd = property(std.json.Cursor.new(arg_bytes), "command").trim()
+    let output = run.local_tool_buf.clone()
+    run.local_tool_buf = ""
+    run.checks.push("$cmd (exit $status)\n")
+    let summary = "exit=$status\n${excerpt(output, 8000)}"
+    if status != "0" {
+        run.local_consecutive_errors += 1
+    } else {
+        run.local_consecutive_errors = 0
+    }
+    append_message(mut project, "tool", excerpt(summary, 4000))
+    run.local_messages.push(LocalMessage {
+        role: "tool",
+        tool_call_id: tc.id.clone(),
+        content: move summary
+    })
+    run.local_active_call_idx += 1
+    if run.local_consecutive_errors >= 4 {
+        append_message(mut project, "status", "Stopped local loop after 4 consecutive command/tool errors.")
+        run.failure = true
+        finish_turn(mut project, mut run)
+        return
+    }
+    process_next_local_tool(mut project, mut run, binding)
+}
+
+priv fn resume_local_approval(mut project: Project, mut run: Connection, binding: ApiBinding, option: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    run.local_waiting_approval = false
+    if run.local_active_call_idx >= run.local_pending_calls.len() { return }
+    let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+    let arg_bytes = std.bytes.of_str(tc.arguments)
+    let cmd = property(std.json.Cursor.new(arg_bytes), "command").trim()
+    if option == "allow" || option == "allow-session" {
+        if option == "allow-session" {
+            let _ok = run.allowed.insert("run_command: $cmd")
+        }
+        spawn_local_shell_tool(mut project, mut run, tc, cmd)
+    } else {
+        record_local_tool_result(mut project, mut run, tc, "Denied: command was rejected by user policy.")
+        run.local_active_call_idx += 1
+        process_next_local_tool(mut project, mut run, binding)
+    }
+}

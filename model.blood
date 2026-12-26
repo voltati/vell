@@ -173,6 +173,10 @@ priv struct ApiBinding {
     model: str = ""
     api_key_env: str = ""
     api_key: str = ""
+    agentic: bool = false
+    context_limit: u64 = 0
+    timeout_sec: u64 = 600
+    max_tool_steps: u64 = 24
 }
 
 @derive(std.Json)
@@ -199,6 +203,13 @@ priv struct Automation {
     last_output: str = ""
     last_day: str = ""
     last_epoch: u64 = 0
+    use_worktree: bool = false
+    verify_cmd: str = ""
+    max_retries: u64 = 0
+    timeout_sec: u64 = 1800
+    access_mode: str = "ask-vulnerable"
+    last_report_path: str = ""
+    last_branch: str = ""
 }
 
 @derive(std.Json)
@@ -293,6 +304,23 @@ priv struct Connection {
     sent_refs: Set<str> = Set.new()
     allowed: Set<str> = Set.new()
     context_now: u64 = 0
+    api_req_dir: str = ""
+    local_messages: Vec<LocalMessage> = []
+    local_step: u64 = 0
+    local_max_steps: u64 = 24
+    local_pending_calls: Vec<LocalToolCall> = []
+    local_active_call_idx: u64 = 0
+    local_tool_buf: str = ""
+    local_sse_text: str = ""
+    local_sse_thinking: str = ""
+    local_sse_tool_calls: Vec<LocalToolCall> = []
+    local_sse_raw_fallback: str = ""
+    local_sse_had_data: bool = false
+    local_consecutive_errors: u64 = 0
+    local_prompt_tokens: u64 = 0
+    local_completion_tokens: u64 = 0
+    local_binding_id: str = ""
+    local_waiting_approval: bool = false
 }
 
 priv struct SkillDraft {
@@ -343,6 +371,9 @@ priv struct App {
     codex_probe_active: bool = false
     claude_probe_active: bool = false
     agy_probe_active: bool = false
+    api_probe_logs: Map<str, str> = Map.new()
+    api_probes_active: Set<str> = Set.new()
+    git_badge_bufs: Map<str, str> = Map.new()
     context_drafts: Map<str, ContextDraft> = Map.new()
     fork_seq: u64 = 0
     sub_seq: u64 = 0
@@ -460,7 +491,7 @@ priv fn compute_analytics(saved: Saved) -> AnalyticsSummary {
     for proj in saved.projects {
         if chat_id(proj) == saved.selected {
             active_stats = proj.stats.clone()
-            let limit = if proj.stats.context_limit > 0 { proj.stats.context_limit } else { default_context_limit(proj.provider) }
+            let limit = if proj.stats.context_limit > 0 { proj.stats.context_limit } else { context_limit_for(saved, proj) }
             let pct = (proj.stats.context_used * 100) / limit
             summary.context_pct = std.num.min(pct, 100)
             let finished = proj.stats.completed_turns + proj.stats.failed_turns
@@ -507,7 +538,32 @@ priv fn estimate_tokens(text: str) -> u64 {
 
 priv fn default_context_limit(provider: str) -> u64 {
     if provider == "antigravity" || provider == "gemini" { return 1000000 }
+    if provider.starts_with("api:") { return 32768 }
     200000
+}
+
+priv fn is_local_url(url: str) -> bool {
+    for local in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if url == local || url.starts_with("$local:") || url.starts_with("$local/") { return !url.contains("@") }
+    }
+    false
+}
+
+priv fn is_local_binding(binding: ApiBinding) -> bool {
+    is_local_url(binding.base_url)
+}
+
+priv fn binding_context_limit(binding: ApiBinding) -> u64 {
+    if binding.context_limit > 0 { return binding.context_limit }
+    if is_local_binding(binding) { return 32768 }
+    128000
+}
+
+priv fn context_limit_for(saved: Saved, project: Project) -> u64 {
+    if find_binding(saved, project.provider) is .Some(binding) {
+        return binding_context_limit(binding)
+    }
+    default_context_limit(project.provider)
 }
 
 priv fn record_turn_sample(mut stats: ProjectStats, tokens: u64) {
@@ -635,6 +691,8 @@ priv fn render(app: App) needs { Desktop } {
         } else {
             emit("approval", app.saved.selected, std.json.encode(ApprovalView {}))
         }
+    } else {
+        emit("approval", "", std.json.encode(ApprovalView {}))
     }
 }
 
@@ -878,6 +936,7 @@ priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
         if sub.kind == "manual" { Desktop.stop(std.bytes.of_str("sub:${sub.id}:$id")) }
     }
     let _draft = app.context_drafts.remove(id)
+    Desktop.stop(std.bytes.of_str("localtool:$id"))
     Desktop.stop(std.bytes.of_str("preview:$id"))
     Desktop.stop(std.bytes.of_str("explain:$id"))
     for tab in app.connections[index].active_terminals {
@@ -885,6 +944,7 @@ priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
     }
     clean_stage(app.connections[index].snapshot_dir)
     clean_stage(app.connections[index].explain_dir)
+    clean_stage(app.connections[index].api_req_dir)
     let _removed_project = app.saved.projects.try_remove(index)
     let _removed_conn = app.connections.try_remove(index)
 }
@@ -985,6 +1045,13 @@ priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, st
     let model = sanitize_setting(property(request, "model"), 128)
     let api_key_env = sanitize_setting(property(request, "api_key_env"), 64)
     let api_key = property(request, "api_key").trim()
+    let default_agentic = safe_proto == "openai" && is_local_url(base_url)
+    let agentic = request.bool_or("agentic", default_agentic) ?? default_agentic
+    let raw_ctx = request.u64_or("context_limit", 0) ?? 0
+    let context_limit = if raw_ctx == 0 { 0 } else { clamp_u64(raw_ctx, 2048, 1000000) }
+    let timeout_sec = clamp_u64(request.u64_or("timeout_sec", 600) ?? 600, 30, 3600)
+    let max_tool_steps = clamp_u64(request.u64_or("max_tool_steps", 24) ?? 24, 1, 120)
+    let enable_agentic = agentic && safe_proto == "openai"
     let binding = ApiBinding {
         id: id.clone(),
         label: move label,
@@ -992,7 +1059,11 @@ priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, st
         base_url: move base_url,
         model: move model,
         api_key_env: move api_key_env,
-        api_key: move api_key
+        api_key: move api_key,
+        agentic: enable_agentic,
+        context_limit: context_limit,
+        timeout_sec: timeout_sec,
+        max_tool_steps: max_tool_steps
     }
     if binding_in_use(app.saved, id) { notice("Wait for queued and active requests before changing the binding."); return }
     if binding_index(app.saved, id) is .Some(index) {
@@ -1058,6 +1129,12 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
     let model = sanitize_setting(property(request, "model"), 128)
     let project_root = property(request, "project_root")
     if project_root.is_empty() { project_root = selected_dir(app) }
+    let use_worktree = request.bool_or("use_worktree", false) ?? false
+    let verify_cmd = sanitize_setting(property(request, "verify_cmd"), 256)
+    let max_retries = clamp_u64(request.u64_or("max_retries", 0) ?? 0, 0, 5)
+    let timeout_sec = clamp_u64(request.u64_or("timeout_sec", 1800) ?? 1800, 60, 14400)
+    let raw_access = property(request, "access_mode")
+    let access_mode = if raw_access == "full" || raw_access == "ask-all" { raw_access } else { "ask-vulnerable" }
     let entry = Automation {
         id: id.clone(),
         name: move name,
@@ -1068,7 +1145,12 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
         enabled: request.bool_or("enabled", true) ?? true,
         project_root: move project_root,
         last_status: "idle",
-        last_output: ""
+        last_output: "",
+        use_worktree: use_worktree,
+        verify_cmd: move verify_cmd,
+        max_retries: max_retries,
+        timeout_sec: timeout_sec,
+        access_mode: move access_mode
     }
     for i in 0..app.saved.automations.len() {
         if app.saved.automations[i].id == id {
@@ -1076,6 +1158,8 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
             entry.last_output = app.saved.automations[i].last_output.clone()
             entry.last_day = app.saved.automations[i].last_day.clone()
             entry.last_epoch = app.saved.automations[i].last_epoch
+            entry.last_report_path = app.saved.automations[i].last_report_path.clone()
+            entry.last_branch = app.saved.automations[i].last_branch.clone()
             app.saved.automations[i] = move entry
             persist(app)
             render(app)
@@ -1129,18 +1213,20 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     } else {
         app.state_root.clone()
     }
-    if auto.provider.starts_with("api:") {
-        notice("Choose a CLI provider to run automations directly.")
-        return
+    let use_runner = auto.provider.starts_with("api:") || auto.use_worktree || !auto.verify_cmd.is_empty()
+    let args: Vec<str> = if use_runner {
+        persist(app)
+        ["/proc/self/exe", "--run-automation", auto.id.clone(), app.state_root.clone()]
+    } else {
+        match auto.provider {
+            "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
+            "opencode" => ["opencode", "run", auto.prompt.clone()]
+            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
+        }
     }
-    let args: Vec<str> = match auto.provider {
-        "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
-        "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
-        "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
-        "opencode" => ["opencode", "run", auto.prompt.clone()]
-        _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
-    }
-    if !auto.model.is_empty() {
+    if !use_runner && !auto.model.is_empty() {
         if auto.provider == "codex" { args.push("-m"); args.push(auto.model.clone()) }
         else if auto.provider != "opencode" { args.push("--model"); args.push(auto.model.clone()) }
     }
@@ -1286,7 +1372,7 @@ priv fn delete_animation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     notice("Removed saved animation.")
 }
 
-priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs { Desktop } {
+priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs { Desktop, std.sys.Fs } {
     if is_provider(name) && project.provider != name && !project.running && project.queued.is_empty() {
         reset_agent(mut project, mut run)
         project.provider = name.clone()
@@ -1307,7 +1393,7 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
     }
 }
 
-priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop } {
+priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop, std.sys.Fs } {
     if run.started {
         Desktop.stop(std.bytes.of_str(agent_key(project)))
         run.stage = "stopping"
@@ -1320,6 +1406,22 @@ priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop }
     run.sent_refs.clear()
     run.allowed.clear()
     run.context_now = 0
+    clean_stage(run.api_req_dir)
+    run.api_req_dir = ""
+    run.local_messages.clear()
+    run.local_step = 0
+    run.local_pending_calls.clear()
+    run.local_active_call_idx = 0
+    run.local_tool_buf = ""
+    run.local_sse_text = ""
+    run.local_sse_thinking = ""
+    run.local_sse_tool_calls.clear()
+    run.local_sse_raw_fallback = ""
+    run.local_sse_had_data = false
+    run.local_consecutive_errors = 0
+    run.local_prompt_tokens = 0
+    run.local_completion_tokens = 0
+    run.local_waiting_approval = false
     project.tasks.clear()
     project.phase = "ready"
     project.waiting = false

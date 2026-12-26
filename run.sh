@@ -14,6 +14,11 @@ export BLOODLINE_HOME="$root"
 if [ ! -x "$root/build/blood-workspace" ]; then
     "$root/build.sh"
 fi
+case "${1:-}" in
+    --run-overnight|--run-automation|--snapshot)
+        exec "$root/build/blood-workspace" "$@"
+        ;;
+esac
 state_dir=${BLOOD_WORKSPACE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/blood-workspace}
 log="$state_dir/launcher.log"
 (
