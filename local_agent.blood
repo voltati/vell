@@ -167,11 +167,14 @@ priv fn safe_local_rel_path(raw: str) -> str {
 
 priv fn count_substring(haystack: str, needle: str) -> u64 {
     if needle.is_empty() || needle.len() > haystack.len() { return 0 }
+    // Compare bytes: slicing a str inside a multi-byte character traps.
     let count: u64 = 0
     let pos: u64 = 0
     let limit = haystack.len() - needle.len()
     while pos <= limit {
-        if haystack[pos..pos + needle.len()] == needle {
+        let matched: u64 = 0
+        while matched < needle.len() && haystack.byte(pos + matched) == needle.byte(matched) { matched += 1 }
+        if matched == needle.len() {
             count += 1
             pos += needle.len()
         } else {

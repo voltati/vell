@@ -684,6 +684,8 @@ test "local agent path safety, unique replace, plan tools, and context compactio
     assert safe_local_rel_path(".git/config").is_empty()
 
     assert count_substring("foo bar foo", "foo") == 2
+    assert count_substring("a — ▸ über foo — foo", "foo") == 2
+    assert count_substring("▸▸▸", "▸▸") == 1
     assert replace_once("hello world", "world", "blood") == "hello blood"
 
     let msgs: Vec<LocalMessage> = [
