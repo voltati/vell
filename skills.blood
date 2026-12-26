@@ -170,9 +170,9 @@ priv fn show_skill(mut app: App, source: str, content: str, staging: str) needs 
         }
     }
     let target = std.path.join(provider_skill_root(project.root, project.provider), name)
-    app.skill = SkillDraft { project: project.root.clone(), provider: project.provider.clone(), source: source.clone(),
+    app.skill = SkillDraft { project: chat_id(project), provider: project.provider.clone(), source: source.clone(),
         content: content.clone(), name: move name, stage_root: staging.clone() }
-    emit("skillPreview", project.root, std.json.encode(SkillView { target: move target, content: content.clone(), assets: move assets }))
+    emit("skillPreview", chat_id(project), std.json.encode(SkillView { target: move target, content: content.clone(), assets: move assets }))
     notice("Review the skill before installing it.")
 }
 
@@ -292,7 +292,7 @@ priv fn list_skills(app: App) needs { std.sys.Fs, Desktop } {
         }
     }
     names.sort()
-    emit("skillList", project.root, std.json.encode(names))
+    emit("skillList", chat_id(project), std.json.encode(names))
 }
 
 priv fn start_github_import(mut app: App, url: str) needs { Desktop, std.sys.Fs } {

@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/blood-0.0.23-dc1f3a?style=flat-square&labelColor=131211" alt="Blood 0.0.23">
   <img src="https://img.shields.io/badge/gtk3-webkitgtk_4.1-f2f0eb?style=flat-square&labelColor=131211" alt="GTK3 + WebKitGTK 4.1">
-  <img src="https://img.shields.io/badge/tests-28%2F28_passing-84e6ae?style=flat-square&labelColor=131211" alt="28/28 tests passing">
+  <img src="https://img.shields.io/badge/tests-41%2F41_passing-84e6ae?style=flat-square&labelColor=131211" alt="41/41 tests passing">
   <img src="https://img.shields.io/badge/lint-0_findings-dc1f3a?style=flat-square&labelColor=131211" alt="0 lint findings">
   <img src="https://img.shields.io/badge/platform-linux-a2a2a2?style=flat-square&labelColor=131211" alt="Linux">
   <img src="https://img.shields.io/badge/license-MIT-9e9a94?style=flat-square&labelColor=131211" alt="MIT License">
@@ -34,6 +34,9 @@
 ## `▸` features
 
 - **Multi-provider orchestration** — Live model discovery & mid-session switching for **Codex** (`app-server`), **Claude Code** (`stream-json`), **Antigravity** (`acp`), **Gemini CLI**, **OpenCode**, and custom **OpenAI/Anthropic/Gemini API Bindings**.
+- **Parallel chats** — Several chats per project, grouped in categories, optionally each in its own git worktree, with a status mark for working, waiting, finished and failed.
+- **Plan, steer, tasks** — Plan mode, messages to a working agent, its task list, context compaction, images as references and your own `/` commands.
+- **Sessions, automations, remote** — Reopen and search earlier agent sessions, run scheduled prompts, push, create a pull request with CI status, and switch MCP servers on or off.
 - **Environment Access Modes** — Per-project `Ask all` (*default*), `Ask sensitive` (Blood risk classifier pauses for `rm`, `sudo`, `git push --force`, `.env`, SSH keys, secrets, network commands), and `Full access` (crimson warning border).
 - **Live Provider Usage & Refill Calculator** — Pure Blood tail-reader (`bw_read_tail`, 128 KB sliding window) reads real 5-hour & weekly usage percentages + reset timers from local `~/.codex/sessions` and `~/.claude.json` logs (never touches credentials). Includes a provider switcher (defaults to active Agent), segmented **16px** color-coded gauge bars, and an automatic depletion & refill calculator.
 - **Prompt Dictionary (`Ctrl+Shift+D` / `Words`)** — Pure Blood catalog across 9 categories (**UI**, **Motion**, **Code**, **Debug**, **Perf**, **UX**, **Tone**, **Writing**, **Media**) that turns vague words (*smooth*, *less cluttered*, *fast*) into sharper prompt vocabulary with descriptions and drop-in examples.

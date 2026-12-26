@@ -62,6 +62,7 @@ const defaultPrefs = {
   nerd_font: true,
   auto_route: false,
   vim_mode: true,
+  notify: true,
   onboarded: false
 };
 
@@ -110,7 +111,9 @@ let prefsTimer = null;
 let lastDialogTrigger = null;
 
 function root() { return model.selected; }
-function project() { return model.projects.find(item => item.root === root()); }
+const idOf = item => item.id || item.root;
+const mainProjects = list => (list || []).filter(item => !item.parent);
+function project() { return model.projects.find(item => idOf(item) === root()); }
 function prefs() { return { ...defaultPrefs, ...(model.prefs || {}) }; }
 function status(text) { byId("notice").textContent = text; }
 function announce(text) {
@@ -197,6 +200,7 @@ function applyPrefs(force = false) {
   byId("pref-nerd-font").checked = p.nerd_font;
   byId("pref-auto-route").checked = p.auto_route;
   byId("pref-vim-mode").checked = p.vim_mode;
+  byId("pref-notify").checked = p.notify;
   byId("vim-mode").hidden = !p.vim_mode;
   byId("toggle-thinking").setAttribute("aria-pressed", String(p.show_thinking));
 
@@ -246,7 +250,7 @@ function tab(name) {
   if (!item) return;
   if (name === "swarm") { renderSwarm(item); send("swarmTemplates"); }
   else if (name === "automations") renderAutomations(model.automations || []);
-  else if (name === "refs") renderRefs(model.refs || [], model.projects || [], item.root);
+  else if (name === "refs") renderRefs(model.refs || [], mainProjects(model.projects), item.root);
   else if (name === "motion") { renderSavedAnimations(model.animations || []); requestAnimationPreview(); }
   else if (name === "stats") { renderStats(item, model.projects || []); send("analytics"); }
 }
@@ -635,8 +639,8 @@ function renderConversation(item) {
   const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
   const scroll = list.scrollTop;
   const messages = (item.messages || []).slice(-250);
-  if (!openToolLogs.has(item.root)) openToolLogs.set(item.root, new Set());
-  const openSet = openToolLogs.get(item.root);
+  if (!openToolLogs.has(idOf(item))) openToolLogs.set(idOf(item), new Set());
+  const openSet = openToolLogs.get(idOf(item));
 
   const hasTools = messages.some(m => m.role === "tool");
   const toggleToolsBtn = byId("toggle-tools");
@@ -694,8 +698,8 @@ function renderConversation(item) {
   }
 
   const showThinking = prefs().show_thinking;
-  if (!openThinkingLogs.has(item.root)) openThinkingLogs.set(item.root, new Set());
-  const thinkSet = openThinkingLogs.get(item.root);
+  if (!openThinkingLogs.has(idOf(item))) openThinkingLogs.set(idOf(item), new Set());
+  const thinkSet = openThinkingLogs.get(idOf(item));
 
   const BLOOD_THINKING_VERBS = [
     "Circulating",
@@ -1067,37 +1071,7 @@ function renderState(next) {
   provSel.replaceChildren(provFrag);
   renderBindingList(next.bindings || []);
 
-  const rows = next.projects.map(candidate => {
-    const row = document.createElement("div");
-    const isActive = candidate.root === root();
-    row.className = "project-row" + (isActive ? " active" : "");
-
-    const entry = button((candidate.running ? "▸ " : "") + displayName(candidate.root), () => send("select", { key: candidate.root }));
-    entry.className = "project";
-    entry.title = candidate.root;
-    entry.setAttribute("aria-current", String(isActive));
-
-    const closeBtn = button("×", event => {
-      event.stopPropagation();
-      if (candidate.running && !window.confirm(`Stop the running agent and close ${displayName(candidate.root)}?`)) return;
-      for (const t of [...ensureProjectTabs(candidate.root)]) disposeTerminal(candidate.root, t.id);
-      projectTabs.delete(candidate.root);
-      activeTermTab.delete(candidate.root);
-      drafts.delete(candidate.root);
-      previewLogs.delete(candidate.root);
-      projectFiles.delete(candidate.root);
-      openToolLogs.delete(candidate.root);
-      send("closeProject", { key: candidate.root });
-      announce(`Closed ${displayName(candidate.root)}`);
-    });
-    closeBtn.className = "project-close";
-    closeBtn.setAttribute("aria-label", `Close project ${displayName(candidate.root)}`);
-    closeBtn.title = `Close ${displayName(candidate.root)}`;
-
-    row.append(entry, closeBtn);
-    return row;
-  });
-  byId("projects").replaceChildren(...rows);
+  renderSidebar(next);
 
   if (!item) return;
 
@@ -1139,9 +1113,12 @@ function renderState(next) {
   renderModelPickers(item);
   byId("stop").disabled = !item.running;
   byId("new-session").disabled = item.running;
-  byId("send").disabled = item.running;
+  byId("send").disabled = item.explaining;
+  byId("send").firstChild.textContent = item.running ? (["claude", "codex"].includes(item.provider) ? "Steer " : "Queue ") : "Send ";
+  renderTurnControls(item);
   const runStatus = byId("run-status");
-  runStatus.textContent = item.running ? "Running" : "Ready";
+  // Idle is the normal state and needs no label.
+  runStatus.textContent = item.running ? "Running" : "";
   runStatus.dataset.running = String(Boolean(item.running));
   const fileCount = (item.files || []).length;
   byId("tab-changes").textContent = fileCount ? `Changes (${fileCount})` : "Changes";
@@ -1163,7 +1140,7 @@ function renderState(next) {
   renderForkSelect(item);
   if (currentTab === "swarm") renderSwarm(item);
   else if (currentTab === "automations") renderAutomations(next.automations || []);
-  else if (currentTab === "refs") renderRefs(next.refs || [], next.projects || [], item.root);
+  else if (currentTab === "refs") renderRefs(next.refs || [], mainProjects(next.projects), item.root);
   else if (currentTab === "motion") renderSavedAnimations(next.animations || []);
   else if (currentTab === "stats") { renderStats(item, next.projects || []); send("analytics"); }
   updateContextPill(item);
@@ -1171,8 +1148,8 @@ function renderState(next) {
   byId("changes-placeholder").hidden = Boolean(item.diff || item.summary || item.files?.length);
   byId("blood-bar").hidden = !item.is_blood;
   byId("blood-bar").querySelectorAll("button[data-blood]").forEach(b => { b.disabled = Boolean(item.blood_running); });
-  byId("blood-log").hidden = !bloodLogs.get(item.root);
-  if (bloodLogs.has(item.root)) byId("blood-log").textContent = bloodLogs.get(item.root);
+  byId("blood-log").hidden = !bloodLogs.get(idOf(item));
+  if (bloodLogs.has(idOf(item))) byId("blood-log").textContent = bloodLogs.get(idOf(item));
   byId("change-summary").textContent = item.summary || "";
   byId("diff").hidden = !item.diff;
   renderDiff(item.diff || "");
@@ -1206,7 +1183,7 @@ function renderFilteredFiles(matches) {
 
 function appendStreamChunk(rootPath, text, usedModel) {
   if (!text) return;
-  const item = model.projects.find(candidate => candidate.root === rootPath);
+  const item = model.projects.find(candidate => idOf(candidate) === rootPath);
   if (!item) return;
   if (!item.messages) item.messages = [];
   let last = item.messages[item.messages.length - 1];
@@ -1256,6 +1233,18 @@ window.receive = message => {
       break;
     case "autoLog":
       appendAutomationLog(message.tab || "", message.data);
+      break;
+    case "commands":
+      if (message.key === root()) { customCommands = JSON.parse(message.data); if (byId("prompt-text").value.startsWith("/")) updateSlashMenu(); }
+      break;
+    case "remoteLog":
+      if (message.key === root()) remoteOutput += message.data;
+      break;
+    case "remoteDone":
+      if (message.key === root()) remoteDone(message.data);
+      break;
+    case "sessions":
+      showSessions(JSON.parse(message.data));
       break;
     case "gitBadge": {
       const info = JSON.parse(message.data);
@@ -1806,8 +1795,8 @@ byId("stop").onclick = () => send("stop");
 byId("toggle-tools").onclick = () => {
   const item = project();
   if (!item) return;
-  if (!openToolLogs.has(item.root)) openToolLogs.set(item.root, new Set());
-  const set = openToolLogs.get(item.root);
+  if (!openToolLogs.has(idOf(item))) openToolLogs.set(idOf(item), new Set());
+  const set = openToolLogs.get(idOf(item));
   if (set.size > 0) {
     set.clear();
   } else {
@@ -1994,7 +1983,7 @@ byId("pref-nerd-font").onchange = event => savePrefs({ nerd_font: event.target.c
 
 function appendThinkingChunk(rootPath, text) {
   if (!text) return;
-  const item = model.projects.find(c => c.root === rootPath);
+  const item = model.projects.find(c => idOf(c) === rootPath);
   if (!item) return;
   if (!item.messages) item.messages = [];
   let last = item.messages[item.messages.length - 1];
@@ -2035,7 +2024,7 @@ function renderForkSelect(item) {
 }
 
 function appendSubagentLog(rootPath, subId, text) {
-  const item = model.projects.find(c => c.root === rootPath);
+  const item = model.projects.find(c => idOf(c) === rootPath);
   if (!item) return;
   const sub = (item.subagents || []).find(s => s.id === subId);
   if (!sub) return;
@@ -2178,7 +2167,8 @@ function updateSlashMenu() {
     return;
   }
   const q = value.toLowerCase();
-  const matches = slashCommands.filter(c => c.cmd.startsWith(q));
+  const own = customCommands.filter(c => !slashCommands.some(b => b.cmd === c.cmd));
+  const matches = [...slashCommands, ...own].filter(c => c.cmd.toLowerCase().startsWith(q));
   const menu = byId("slash-menu");
   if (!matches.length) { hideSlashMenu(); return; }
   slashIndex = Math.min(slashIndex, matches.length - 1);
@@ -2310,7 +2300,7 @@ document.addEventListener("keydown", event => {
     const idx = parseInt(event.key, 10) - 1;
     if (model.projects[idx]) {
       event.preventDefault();
-      send("select", { key: model.projects[idx].root });
+      send("select", { key: idOf(model.projects[idx]) });
     }
     return;
   }
@@ -2396,7 +2386,7 @@ function renderAutomations(items) {
     head.append(title, sched, st, runBtn, togBtn, delBtn);
     const prompt = document.createElement("div");
     prompt.className = "muted";
-    prompt.textContent = `${providerLabel(a.provider)} · ${a.prompt}`;
+    prompt.textContent = `${displayName(a.project_root || "")} · ${providerLabel(a.provider)} · ${a.prompt}`;
     card.append(head, prompt);
     if (a.last_output) {
       const out = document.createElement("pre");
@@ -2416,7 +2406,7 @@ byId("auto-form").onsubmit = event => {
     provider: byId("auto-provider").value,
     model: byId("auto-model").value.trim(),
     prompt: byId("auto-prompt").value.trim(),
-    project_root: root()
+    project_root: byId("auto-project").value || project()?.root || ""
   });
   byId("auto-name").value = "";
   byId("auto-prompt").value = "";
@@ -2441,7 +2431,7 @@ function handleRefFiles(fileList) {
         mime: file.type,
         size: file.size,
         scope,
-        project_root: root(),
+        project_root: project()?.root || "",
         excluded_roots: [],
         data_url: String(reader.result || "")
       });
@@ -2979,6 +2969,7 @@ function paletteActions() {
     { label: "Open Blood Animation Builder", group: "Tab", run: () => tab("motion") },
     { label: "Open Usage & Context Stats", group: "Tab", run: () => tab("stats") },
     { label: "Open Live Preview tab", group: "Tab", run: () => tab("live") },
+    { label: "Search conversations and earlier sessions", group: "Dialog", run: () => openHistory() },
     { label: "Manage Skills", group: "Dialog", run: () => byId("skills").click() },
     { label: "Manage Plugins", group: "Dialog", run: () => byId("plugins").click() },
     { label: "Manage API Bindings", group: "Dialog", run: () => byId("bindings").click() },
@@ -2999,9 +2990,9 @@ function paletteActions() {
       run: () => { byId("prompt-text").value = t.text; byId("prompt-text").focus(); }
     })),
     ...(model.projects || []).map(p => ({
-      label: "Switch project: " + displayName(p.root),
+      label: "Switch to: " + displayName(p.root) + (p.title ? ` · ${p.title}` : ""),
       group: "Project",
-      run: () => send("select", { key: p.root })
+      run: () => send("select", { key: idOf(p) })
     }))
   ];
   return list;
@@ -3704,7 +3695,11 @@ function renderActiveRefsBar(refs, activeRoot) {
     const img = document.createElement("img");
     img.src = r.data_url;
     img.alt = "";
-    chip.append(img, document.createTextNode(r.name));
+    const drop = button("×", () => send("deleteRef", { key: r.id }));
+    drop.className = "ref-chip-drop";
+    drop.title = `Remove ${r.name}`;
+    drop.setAttribute("aria-label", `Remove ${r.name}`);
+    chip.append(img, document.createTextNode(r.name), drop);
     return chip;
   }));
 }

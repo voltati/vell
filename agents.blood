@@ -40,7 +40,7 @@ priv fn rpc(key: str, id: u64, method: str, params: str) needs { Desktop } {
     send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quote(method)},\"params\":$params}")
 }
 
-priv fn agent_key(project: Project) -> str { "agent:${project.root}" }
+priv fn agent_key(project: Project) -> str { "agent:${chat_id(project)}" }
 
 priv fn sanitize_setting(raw: str, limit: u64) -> str {
     let trimmed = raw.trim()
@@ -333,7 +333,7 @@ priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
 priv fn refresh_models(mut app: App, provider: str) needs { Desktop } {
     if !is_provider(provider) { return }
     emit_models(app.catalogs, provider)
-    let cwd = if !app.saved.selected.is_empty() { app.saved.selected.clone() } else { app.state_root.clone() }
+    let cwd = if !app.saved.selected.is_empty() { selected_dir(app) } else { app.state_root.clone() }
     if provider == "codex" {
         for i in 0..app.saved.projects.len() {
             if app.saved.projects[i].provider == "codex" && app.connections[i].started && app.connections[i].stage != "stopping" {
@@ -506,7 +506,7 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str, lead:
     run.streamed = false
     run.checks = ""
     run.commands.clear()
-    run.prompt = "$lead$text"
+    run.prompt = "$lead${plan_lead(project)}$text"
     run.turn = ""
     append_message(mut project, "you", text)
     project.running = true
@@ -517,15 +517,15 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str, lead:
         return
     }
 
-    let claude_perm = if project.access_mode == "full" { "bypassPermissions" } else { "manual" }
+    let claude_perm = if project.plan_mode { "plan" } else if project.access_mode == "full" { "bypassPermissions" } else { "manual" }
     let args: Vec<str> = match project.provider {
-        "claude" => ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        "claude" => ["env", "CLAUDE_CODE_ENABLE_TODO_TOOLS=1", "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--permission-mode", claude_perm, "--permission-prompts", "host",
             "--permission-prompt-tool", "stdio"]
-        "antigravity" => if project.access_mode == "full" { ["agy", "acp", "--dangerously-skip-permissions"] } else { ["agy", "acp", "--sandbox"] }
+        "antigravity" => if project.access_mode == "full" && !project.plan_mode { ["agy", "acp", "--dangerously-skip-permissions"] } else { ["agy", "acp", "--sandbox"] }
         "opencode" => ["opencode", "acp"]
         "gemini" => ["gemini", "-p", run.prompt.clone(), "--output-format", "text"]
-        _ => ["codex", "app-server"]
+        _ => ["codex", "app-server", "-c", "tools.update_plan.enabled=true"]
     }
     if project.provider == "claude" {
         if !project.session.is_empty() {
@@ -548,6 +548,7 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str, lead:
         args.push("-m")
         args.push(project.model.clone())
     }
+    for extra in mcp_args(project) { args.push(extra.clone()) }
     if !spawn(key, project.root, if project.provider == "gemini" { "log" } else { "lines" }, move args) {
         append_message(mut project, "status", "Could not start ${project.provider}. Check that its CLI is installed and signed in.")
         project.running = false
@@ -581,20 +582,26 @@ priv fn restart_agent(project: Project, mut run: Connection) needs { Desktop } {
 
 priv fn send_prompt(project: Project, mut run: Connection) needs { Desktop } {
     let key = agent_key(project)
-    let text = quote(run.prompt)
     let session = quote(project.session)
     run.stage = "active"
     match project.provider {
-        "claude" => send_line(key, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$text}]}}")
-        "antigravity" | "opencode" => rpc(key, 3, "session/prompt", "{\"sessionId\":$session,\"prompt\":[{\"type\":\"text\",\"text\":$text}]}")
+        "claude" => send_line(key, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${claude_content(run.prompt, run.images)}}}")
+        "antigravity" | "opencode" => {
+            if project.provider == "antigravity" {
+                let mode = if project.plan_mode { "plan" } else { "default" }
+                rpc(key, 9, "session/set_mode", "{\"sessionId\":$session,\"modeId\":\"$mode\"}")
+            }
+            rpc(key, 3, "session/prompt", "{\"sessionId\":$session,\"prompt\":${acp_content(run.prompt, run.images)}}")
+        }
         _ => {
             let extra = ""
             if !project.model.is_empty() { extra.push(",\"model\":${quote(project.model)}") }
             if !project.effort.is_empty() { extra.push(",\"effort\":${quote(project.effort)}") }
-            rpc(key, 3, "turn/start", "{\"threadId\":$session,\"input\":[{\"type\":\"text\",\"text\":$text,\"text_elements\":[]}]$extra}")
+            rpc(key, 3, "turn/start", "{\"threadId\":$session,\"input\":${codex_input(run.prompt, run.images)}$extra}")
         }
     }
     run.prompt = ""
+    run.images.clear()
 }
 
 priv fn finish_turn(mut project: Project, mut run: Connection) needs {
@@ -620,7 +627,7 @@ priv fn finish_turn(mut project: Project, mut run: Connection) needs {
     run.before_paths.clear()
     project.stats.completed_turns += 1
     project.stats.total_files_changed += project.files.len()
-    project.stats.context_limit = default_context_limit(project.provider)
+    if project.stats.context_limit == 0 { project.stats.context_limit = default_context_limit(project.provider) }
     let turn_total = project.stats.input_tokens + project.stats.output_tokens
     record_turn_sample(mut project.stats, turn_total)
     if project.files.is_empty() {
@@ -678,6 +685,7 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                 run.streaming_only = true
             }
             "turn/started" => run.turn = property(field(parameters, "turn"), "id")
+            "turn/plan/updated" => set_tasks(mut project, field(parameters, "plan"))
             "thread/tokenUsage/updated" => {
                 let usage = field(parameters, "tokenUsage")
                 let total_obj = field(usage, "total")
@@ -702,7 +710,11 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                 finish_turn(mut project, mut run)
             }
             "item/started" => codex_tool(mut project, mut run, field(parameters, "item"), false)
-            "item/completed" => codex_tool(mut project, mut run, field(parameters, "item"), true)
+            "item/completed" => {
+                let item = field(parameters, "item")
+                if property(item, "type") == "contextCompaction" { append_message(mut project, "status", "Context compacted.") }
+                codex_tool(mut project, mut run, item, true)
+            }
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let title = property(parameters, "command")
                 let reason = property(parameters, "reason")
@@ -713,7 +725,10 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                     outside_project(project.root, property(parameters, "grantRoot")) {
                     label = "$OVERRIDE$label"
                 }
-                configure_approval(mut run, message, method, label, "")
+                run.approvals.push(PendingApproval {
+                    id: raw_json(field(message, "id")), method: method.clone(), input: "",
+                    view: allow_session_or_deny(label)
+                })
             }
             "item/permissions/requestApproval" => {
                 let wanted = raw_json(field(parameters, "permissions"))
@@ -734,6 +749,11 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
     }
     let id = message.u64_or("id", 0) ?? 0
     if id == 0 { return }
+    if id == 8 {
+        // The turn ended before the message arrived.
+        if (message.get_field("error") ?? .None) is .Some(_) { notice("The agent finished first. Send your message again.") }
+        return
+    }
     if id == 10 {
         if (message.get_field("error") ?? .None) is .None {
             let options = parse_codex_models(result)
@@ -759,11 +779,11 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
             run.stage = "session"
             let cwd = quote(project.root)
             let model_part = if !project.model.is_empty() { ",\"model\":${quote(project.model)}" } else { "" }
-            let codex_policy = match project.access_mode {
+            let codex_policy = if project.plan_mode { "\"approvalPolicy\":\"never\",\"sandbox\":\"read-only\"" } else { match project.access_mode {
                 "full" => "\"approvalPolicy\":\"never\",\"sandbox\":\"danger-full-access\""
                 "ask-all" => "\"approvalPolicy\":\"on-request\",\"sandbox\":\"read-only\""
                 _ => "\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\""
-            }
+            } }
             let config = "\"cwd\":$cwd,$codex_policy$model_part"
             if project.session.is_empty() { rpc(key, 2, "thread/start", "{$config}") }
             else { rpc(key, 2, "thread/resume", "{\"threadId\":${quote(project.session)},$config}") }
@@ -827,6 +847,11 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
     if !session.is_empty() { project.session = move session }
     match property(message, "type") {
         "system" => {
+            if property(message, "subtype") == "compact_boundary" {
+                append_message(mut project, "status", "Context compacted.")
+                run.context_now = field(message, "compact_metadata").u64_or("post_tokens", 0) ?? 0
+                project.stats.context_used = run.context_now
+            }
             if property(message, "subtype") == "init" {
                 let reported = property(message, "model")
                 if !reported.is_empty() { project.active_model = reported.clone() }
@@ -864,6 +889,13 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
             }
         }
         "assistant" => {
+            // The last request of the main conversation is what fills the context window.
+            if property(message, "parent_tool_use_id").is_empty() {
+                let usage = field(field(message, "message"), "usage")
+                let used = (usage.u64_or("input_tokens", 0) ?? 0) + (usage.u64_or("cache_read_input_tokens", 0) ?? 0) +
+                    (usage.u64_or("cache_creation_input_tokens", 0) ?? 0) + (usage.u64_or("output_tokens", 0) ?? 0)
+                if used > 0 { run.context_now = used }
+            }
             let cursor = field(field(message, "message"), "content")
             while (cursor.next_elem() ?? .None) is .Some(item) {
                 let kind = property(item, "type")
@@ -876,6 +908,7 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                     let name = property(item, "name")
                     let input = field(item, "input")
                     let command = property(input, "command")
+                    claude_task_use(mut project, name, input)
                     let label = if command.is_empty() { name.clone() } else { "$name: $command" }
                     append_message(mut project, "tool", label)
                     let id = property(item, "id")
@@ -894,6 +927,7 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
             run.streamed = false
         }
         "user" => {
+            claude_task_result(mut project, field(message, "tool_use_result"))
             let cursor = field(field(message, "message"), "content")
             while (cursor.next_elem() ?? .None) is .Some(item) {
                 if property(item, "type") == "tool_result" {
@@ -921,10 +955,26 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                     outside_project(project.root, property(input, "file_path")) ||
                     outside_project(project.root, property(input, "path"))
                 if leaves { title = "$OVERRIDE$title" }
+                let always = session_rules(field(request, "permission_suggestions"))
+                let view = allow_session_or_deny(title)
+                if name == "ExitPlanMode" {
+                    let plan = property(input, "plan")
+                    if !plan.is_empty() { append_message(mut project, "agent", plan) }
+                    title = plan_title()
+                    view = ApprovalView { title: plan_title(), options: [
+                        Choice { label: "Start building", value: "allow" },
+                        Choice { label: "Keep planning", value: "deny" }
+                    ] }
+                }
                 run.approvals.push(PendingApproval {
                     id: quote(property(message, "request_id")), method: "claude",
-                    input: raw_json(input), view: allow_or_deny(title)
+                    input: raw_json(input), view: move view, always: move always
                 })
+                // Claude Code asks again for some commands despite a session rule, so the app remembers too.
+                if run.allowed.contains(title) {
+                    let last = run.approvals.len() - 1
+                    if last == 0 { answer_approval(project, mut run, "allow") }
+                }
             } else {
                 let id = quote(property(message, "request_id"))
                 send_line(agent_key(project), "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":$id,\"error\":\"Unsupported host request\"}}")
@@ -938,8 +988,11 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                 if inp > 0 { project.stats.input_tokens = inp }
                 if out > 0 { project.stats.output_tokens = out }
                 if cached > 0 { project.stats.cached_tokens = cached }
-                let total_ctx = inp + out + cached
-                if total_ctx > 0 { project.stats.context_used = total_ctx }
+            }
+            if run.context_now > 0 { project.stats.context_used = run.context_now }
+            if !project.active_model.is_empty() {
+                let window = field(field(message, "modelUsage"), project.active_model).u64_or("contextWindow", 0) ?? 0
+                if window > 0 { project.stats.context_limit = window }
             }
             let failed = message.bool_or("is_error", false) ?? false
             if failed {
@@ -1003,7 +1056,15 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                         emit_thinking_chunk(project, text)
                         run.streaming_only = true
                     }
+                    "plan" => set_tasks(mut project, field(update, "entries"))
+                    "usage_update" => {
+                        let used = update.u64_or("used", 0) ?? 0
+                        let size = update.u64_or("size", 0) ?? 0
+                        if used > 0 { project.stats.context_used = used }
+                        if size > 0 { project.stats.context_limit = size }
+                    }
                     "tool_call" => {
+                        if property(update, "name") == "update_steps" { set_tasks(mut project, field(field(update, "args"), "steps")) }
                         let title = property(update, "title")
                         append_message(mut project, "tool", title)
                         let id = property(update, "toolCallId")
@@ -1016,6 +1077,7 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                         if !id.is_empty() && !command.is_empty() { run.commands.insert(move id, move command) }
                     }
                     "tool_call_update" => {
+                        if property(update, "name") == "update_steps" { set_tasks(mut project, field(field(update, "args"), "steps")) }
                         let status = property(update, "status")
                         if status == "completed" || status == "failed" {
                             let title = property(update, "title")
@@ -1117,7 +1179,15 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                 send_prompt(project, mut run)
             }
         }
-        3 => finish_turn(mut project, mut run)
+        3 => {
+            // Antigravity compacts without saying so.
+            let compacted = if project.messages.len() > 0 {
+                let last = project.messages.len() - 1
+                project.messages[last].role == "you" && project.messages[last].text == "/compact"
+            } else { false }
+            if compacted && project.running { append_message(mut project, "status", "Context compacted.") }
+            finish_turn(mut project, mut run)
+        }
         _ => {}
     }
 }
@@ -1142,14 +1212,16 @@ priv fn allow_or_deny(title: str) -> ApprovalView {
     ] }
 }
 
-priv fn configure_approval(mut run: Connection, message: std.json.Cursor, method: str, title: str, input: str) {
-    run.approvals.push(PendingApproval {
-        id: raw_json(field(message, "id")), method: method.clone(),
-        input: input.clone(), view: allow_or_deny(title)
-    })
+priv fn allow_session_or_deny(title: str) -> ApprovalView {
+    ApprovalView { title: title.clone(), options: [
+        Choice { label: "Allow once", value: "allow" },
+        Choice { label: "Allow for session", value: "allow-session" },
+        Choice { label: "Deny", value: "deny" }
+    ] }
 }
 
 priv fn maybe_auto_approve(project: Project, mut run: Connection) needs { Desktop } {
+    if project.plan_mode { return }
     let .Some(next) = run.approvals.get_view(0) else { return }
     if !should_auto_approve(project.access_mode, next.view.title) { return }
     for choice in next.view.options {
@@ -1166,11 +1238,16 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
     let allowed = [choice.value.clone() for choice in next.view.options]
     if !allowed.contains(option) { return }
     let .Some(approval) = run.approvals.try_remove(0) else { return }
+    if option == "allow-session" && approval.method == "claude" {
+        let _added = run.allowed.insert(approval.view.title.clone())
+    }
     let key = agent_key(project)
     let id = approval.id
     match approval.method {
         "claude" => {
-            let decision = if option == "allow" {
+            let decision = if option == "allow-session" && !approval.always.is_empty() {
+                "{\"behavior\":\"allow\",\"updatedInput\":${approval.input},\"updatedPermissions\":${approval.always}}"
+            } else if option == "allow" || option == "allow-session" {
                 "{\"behavior\":\"allow\",\"updatedInput\":${approval.input}}"
             } else { "{\"behavior\":\"deny\",\"message\":\"Denied by the user\"}" }
             send_line(key, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":$id,\"response\":$decision}}")
@@ -1186,7 +1263,7 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
             send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"permissions\":$granted,\"scope\":\"$scope\"}}")
         }
         _ => {
-            let decision = if option == "allow" { "accept" } else { "decline" }
+            let decision = if option == "allow" { "accept" } else if option == "allow-session" { "acceptForSession" } else { "decline" }
             send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"decision\":\"$decision\"}}")
         }
     }
@@ -1197,7 +1274,7 @@ priv fn stop_agent(project: Project, mut run: Connection) needs { Desktop } {
     let key = agent_key(project)
     if project.provider.starts_with("api:") {
         run.stage = "stopping"
-        Desktop.stop(std.bytes.of_str("api:${project.root}"))
+        Desktop.stop(std.bytes.of_str("api:${chat_id(project)}"))
         return
     }
     if (project.provider == "antigravity" || project.provider == "opencode") && !project.session.is_empty() && run.stage == "active" {
@@ -1231,7 +1308,7 @@ priv fn spawn_subagent_direct(mut app: App, index: u64, spec: SubagentLaunch) ne
     app.sub_seq += 1
     let id = "sub-${app.sub_seq}"
     let project = app.saved.projects[index]
-    let key = "sub:$id:${project.root}"
+    let key = "sub:$id:${chat_id(project)}"
 
     let args: Vec<str> = match provider {
         "claude" => ["claude", "-p", prompt.clone(), "--output-format", "text"]

@@ -544,3 +544,76 @@ test "plain HTTP is only accepted for this machine" {
     assert !safe_base_url("http://127.0.0.1.example.com")
     assert !safe_base_url("http://localhost:1@example.com")
 }
+
+test "attached images go out once and only to the project they belong to" {
+    let sent: Set<str> = Set.new()
+    let refs: Vec<ReferenceAsset> = [
+        ReferenceAsset { id: "a", name: "a", mime: "image/png", data_url: "data:image/png;base64,AAAA" },
+        ReferenceAsset { id: "b", name: "b", mime: "image/svg+xml", data_url: "data:image/svg+xml;base64,BBBB" },
+        ReferenceAsset { id: "c", name: "c", mime: "image/png", scope: "project", project_root: "/other", data_url: "data:image/png;base64,CCCC" }
+    ]
+    let images = pending_images(refs, "/proj", sent)
+    assert images.len() == 1
+    assert claude_content("hi", images).contains("\"data\":\"AAAA\"")
+    assert codex_input("hi", images).contains("\"type\":\"image\",\"url\":\"data:image/png;base64,AAAA\"")
+    let _added = sent.insert("a")
+    assert pending_images(refs, "/proj", sent).len() == 0
+}
+
+test "allow for session keeps Claude's rules to this session" {
+    let raw = "[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"ls\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"},{\"type\":\"setMode\",\"mode\":\"bypassPermissions\"}]"
+    let bytes = std.bytes.of_str(raw)
+    let rules = session_rules(std.json.Cursor.new(bytes))
+    assert rules.contains("\"destination\":\"session\"")
+    assert !rules.contains("localSettings")
+    assert !rules.contains("bypassPermissions")
+}
+
+test "chats belong to their project and leave with it" {
+    let chat = Project { root: "/p", id: "/p#2", parent: "/p" }
+    assert chat_id(chat) == "/p#2"
+    assert owner_id(chat) == "/p"
+    assert chat_id(Project { root: "/p" }) == "/p"
+    let home = Project { root: "/p", id: "/p" }
+    assert add_category(mut home, "Bugs")
+    assert !add_category(mut home, "Bugs")
+    assert !add_category(mut home, "  ")
+}
+
+test "automation schedules fire when due" {
+    assert valid_schedule("manual") && valid_schedule("every 30m") && valid_schedule("09:00")
+    assert !valid_schedule("every 1m") && !valid_schedule("25:00") && !valid_schedule("soon")
+    assert schedule_due("09:00", "", 0, "2026-12-26 09:00", 100)
+    assert !schedule_due("09:00", "2026-12-26", 0, "2026-12-26 09:00", 100)
+    assert !schedule_due("09:00", "", 0, "2026-12-26 09:01", 100)
+    assert schedule_due("every 2h", "", 1000, "2026-12-26 09:00", 8200)
+    assert !schedule_due("hourly", "", 1000, "2026-12-26 09:00", 4000)
+    assert !schedule_due("manual", "", 0, "2026-12-26 09:00", 99999)
+}
+
+test "task lists from the agents replace and update each other" {
+    let project = Project { root: "/p" }
+    let raw = "[{\"step\":\"look\",\"status\":\"completed\"},{\"title\":\"fix\",\"status\":\"inProgress\"}]"
+    let bytes = std.bytes.of_str(raw)
+    set_tasks(mut project, std.json.Cursor.new(bytes))
+    assert project.tasks.len() == 2
+    assert project.tasks[1].status == "in_progress"
+    update_task(mut project, "1", "deleted", "")
+    assert project.tasks.len() == 1
+}
+
+test "plan mode tells agents without their own switch not to change files" {
+    assert plan_lead(Project { root: "/p", plan_mode: true }).contains("Do not create")
+    assert plan_lead(Project { root: "/p", plan_mode: true, provider: "claude" }).is_empty()
+    assert plan_lead(Project { root: "/p" }).is_empty()
+}
+
+test "switched off MCP servers are kept from new agent processes" {
+    assert claude_server_rule("plugin:call-me:callme") == "mcp__plugin_call-me_callme"
+    assert claude_server_rule("claude.ai Notion") == "mcp__claude_ai_Notion"
+    let claude = mcp_args(Project { root: "/p", provider: "claude", mcp_off: ["a b"] })
+    assert claude.len() == 2 && claude[1] == "mcp__a_b"
+    let codex = mcp_args(Project { root: "/p", mcp_off: ["node_repl", "bad name"] })
+    assert codex.len() == 2 && codex[1] == "mcp_servers.node_repl.enabled=false"
+    assert mcp_args(Project { root: "/p" }).len() == 0
+}

@@ -1,0 +1,77 @@
+namespace workbench
+
+// Earlier sessions of Claude Code, Codex and Antigravity: list, search and continue them.
+// The reading is done by tools/context_import.py, in the background.
+
+priv fn run_history(mut app: App, what: str, args: Vec<str>) needs { Desktop, std.sys.Env } {
+    let home = std.sys.Env.var("BLOODLINE_HOME").unwrap_or("")
+    if home.is_empty() { return }
+    let command: Vec<str> = ["python3", "-I", std.path.join(home, "tools/context_import.py")]
+    for arg in args { command.push(arg.clone()) }
+    // A new key each time: the earlier read may still be running.
+    app.history_seq += 1
+    if !spawn("sessions:$what:${app.history_seq}", app.state_root, "lines", move command) { notice("Could not read earlier sessions.") }
+}
+
+priv fn history_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs { Desktop, std.sys.Env } {
+    match op {
+        "sessionList" => run_history(mut app, "list", ["--list", "--cwd", app.saved.projects[index].root.clone()])
+        "sessionSearch" => {
+            let query = excerpt(data.trim(), 200)
+            if !query.is_empty() { run_history(mut app, "list", ["--search=$query"]) }
+        }
+        "sessionOpen" => {
+            let agent = property(request, "agent")
+            let id = sanitize_setting(property(request, "id"), 128)
+            if !is_provider(agent) || id.is_empty() { return }
+            run_history(mut app, "open", ["--dump=$id", "--agent=$agent"])
+        }
+        _ => {}
+    }
+}
+
+priv fn chat_with_session(app: App, session: str) -> Option<u64> {
+    for i in 0..app.saved.projects.len() {
+        if app.saved.projects[i].session == session { return .Some(i) }
+    }
+    .None
+}
+
+/// Opens the conversation as a chat of its folder; the next prompt resumes it in the agent's CLI.
+priv fn open_session(mut app: App, line: str) needs { Desktop, std.sys.Fs } {
+    let bytes = std.bytes.of_str(line)
+    let found = std.json.Cursor.new(bytes)
+    let id = property(found, "id")
+    let agent = property(found, "agent")
+    let cwd = property(found, "cwd")
+    if id.is_empty() || !is_provider(agent) {
+        notice("That session could not be read.")
+        return
+    }
+    if chat_with_session(app, id) is .Some(open) {
+        select_chat(mut app, chat_id(app.saved.projects[open]))
+        return
+    }
+    if kind(cwd) != 1 {
+        notice("The folder of that session no longer exists: $cwd")
+        return
+    }
+    let root = resolve(cwd)
+    if project_index(app, root).is_none() { open_project(mut app, root) }
+    let .Some(home) = project_index(app, root) else { return }
+    let owner = owner_id(app.saved.projects[home])
+    let number = free_chat_number(app, owner)
+    let chat = Project {
+        root: root.clone(), id: "$owner#$number", parent: owner.clone(), title: excerpt(property(found, "title"), 40),
+        provider: agent.clone(), session: id.clone(), is_blood: app.saved.projects[home].is_blood,
+        access_mode: app.saved.projects[home].access_mode.clone(), mcp_off: app.saved.projects[home].mcp_off.clone()
+    }
+    let messages = field(found, "messages")
+    while (messages.next_elem() ?? .None) is .Some(message) {
+        chat.messages.push(Message { role: property(message, "role"), text: property(message, "text"), agent: agent.clone() })
+    }
+    let key = chat_id(chat)
+    app.saved.projects.push(move chat)
+    app.connections.push(Connection {})
+    select_chat(mut app, key)
+}

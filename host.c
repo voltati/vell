@@ -61,6 +61,16 @@ static void event(const char *op, const char *key, const char *data, size_t leng
     g_queue_push_tail(&events, json_to_string(root, FALSE));
 }
 
+/* Once every 20 seconds the app looks for automations that are due. */
+static gboolean tick(gpointer unused) {
+    (void)unused;
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *stamp = g_date_time_format(now, "%Y-%m-%d %H:%M");
+    g_queue_push_tail(&events, g_strdup_printf("{\"op\":\"tick\",\"data\":\"%s\",\"epoch\":%" G_GINT64_FORMAT "}",
+                                               stamp, g_date_time_to_unix(now)));
+    return G_SOURCE_CONTINUE;
+}
+
 static void browser_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer unused) {
     (void)manager;
     (void)unused;
@@ -147,6 +157,7 @@ int32_t bw_init(const char *directory, size_t length) {
     gtk_widget_set_no_show_all(preview_box, TRUE);
     gtk_paned_pack2(GTK_PANED(layout), preview_box, TRUE, FALSE);
     gtk_widget_show_all(window);
+    g_timeout_add_seconds(20, tick, NULL);
     webkit_web_view_load_uri(shell_view, shell_uri);
     return 1;
 }

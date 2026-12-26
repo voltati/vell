@@ -1,0 +1,132 @@
+namespace workbench
+
+// Several chats per project folder, grouped into categories.
+// A project is the entry whose id is its folder; its chats are further entries that point back to it.
+
+priv fn chat_id(project: Project) -> str {
+    if project.id.is_empty() { return project.root.clone() }
+    project.id.clone()
+}
+
+priv fn selected_dir(app: App) -> str {
+    let .Some(index) = selected(app) else { return "" }
+    app.saved.projects[index].root.clone()
+}
+
+/// The project a chat belongs to: itself for the project's first chat.
+priv fn owner_id(project: Project) -> str {
+    if project.parent.is_empty() { return chat_id(project) }
+    project.parent.clone()
+}
+
+priv fn free_chat_number(app: App, owner: str) -> u64 {
+    let number: u64 = 2
+    loop {
+        if project_index(app, "$owner#$number").is_none() { break }
+        number += 1
+    }
+    number
+}
+
+priv fn add_category(mut project: Project, raw: str) -> bool {
+    let name = sanitize_setting(raw, 40)
+    if name.is_empty() || project.categories.contains(name) || project.categories.len() >= 24 { return false }
+    project.categories.push(move name)
+    true
+}
+
+/// Removes a category; its chats move back to the project itself.
+priv fn remove_category(mut app: App, owner: str, name: str) {
+    let .Some(index) = project_index(app, owner) else { return }
+    let kept: Vec<str> = []
+    for category in app.saved.projects[index].categories {
+        if category != name { kept.push(category.clone()) }
+    }
+    app.saved.projects[index].categories = move kept
+    for project in mut app.saved.projects {
+        if owner_id(project) == owner && project.category == name { project.category = "" }
+    }
+}
+
+priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs { Desktop, std.sys.Fs, std.sys.Process } {
+    let .Some(index) = project_index(app, owner) else { return }
+    let number = free_chat_number(app, owner)
+    let source = app.saved.projects[index]
+    let root = source.root.clone()
+    if !branch.is_empty() {
+        if create_git_worktree(source.root, branch) is .Some(path) {
+            root = resolve(path)
+        } else {
+            notice("Could not create the worktree. Check the branch name and that this is a Git repository with a commit.")
+            return
+        }
+    }
+    let id = "$owner#$number"
+    let chosen = if source.categories.contains(category) { category.clone() } else { "" }
+    app.saved.projects.push(Project {
+        root: move root, id: id.clone(), parent: owner.clone(), title: "Chat $number", category: move chosen,
+        provider: source.provider.clone(), model: source.model.clone(), effort: source.effort.clone(),
+        access_mode: source.access_mode.clone(), env_mode: source.env_mode.clone(),
+        cloud_host: source.cloud_host.clone(), is_blood: source.is_blood, mcp_off: source.mcp_off.clone()
+    })
+    app.connections.push(Connection {})
+    select_chat(mut app, id)
+}
+
+/// Names a numbered chat after its first message.
+priv fn title_from_prompt(mut project: Project, text: str) {
+    if !project.title.is_empty() && !project.title.starts_with("Chat ") { return }
+    let first = text.trim().lines().get_cloned(0).unwrap_or("")
+    if first.is_empty() || first.starts_with("/") { return }
+    let end = first.floor_char_boundary(std.num.min(first.len(), 40))
+    project.title = first[0..end].clone()
+}
+
+priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    match op {
+        "newChat" => {
+            create_chat(mut app, key, property(request, "category"), property(request, "branch"))
+            if selected(app) is .Some(index) { refresh_models(mut app, app.saved.projects[index].provider.clone()) }
+        }
+        "addCategory" => {
+            if project_index(app, key) is .Some(index) {
+                if !add_category(mut app.saved.projects[index], data) { notice("That category name is empty or already used.") }
+            }
+        }
+        "removeCategory" => remove_category(mut app, key, data)
+        "renameChat" => {
+            if project_index(app, key) is .Some(index) {
+                let title = sanitize_setting(data, 60)
+                if !title.is_empty() { app.saved.projects[index].title = move title }
+            }
+        }
+        "moveChat" => {
+            if project_index(app, key) is .Some(index) {
+                let owner = owner_id(app.saved.projects[index])
+                if project_index(app, owner) is .Some(home) {
+                    if data.is_empty() || app.saved.projects[home].categories.contains(data) {
+                        app.saved.projects[index].category = data.clone()
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    persist(app)
+    render(app)
+}
+
+/// What the sidebar shows next to a chat: waiting for an answer, or finished while you were elsewhere.
+priv fn update_status(mut app: App, index: u64, was_busy: bool) {
+    app.saved.projects[index].waiting = app.connections[index].approvals.len() > 0
+    if app.saved.projects[index].running {
+        app.saved.projects[index].attention = ""
+    } else if was_busy && chat_id(app.saved.projects[index]) != app.saved.selected {
+        let failed = if app.saved.projects[index].messages.len() > 0 {
+            app.saved.projects[index].messages[app.saved.projects[index].messages.len() - 1].role == "status"
+        } else { false }
+        app.saved.projects[index].attention = if failed { "failed" } else { "done" }
+    }
+}

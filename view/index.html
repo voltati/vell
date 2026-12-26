@@ -10,6 +10,7 @@
   <script defer src="vendor/xterm.js"></script>
   <script defer src="vendor/addon-fit.js"></script>
   <script defer src="workspace.js"></script>
+  <script defer src="extras.js"></script>
 </head>
 <body>
   <nav class="skip-links" aria-label="Skip links">
@@ -22,19 +23,27 @@
     <div class="brand"><svg class="pixel-drop" aria-hidden="true" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="2" fill="#ff4057"/><rect x="6" y="3" width="4" height="2" fill="#dc1f3a"/><rect x="7" y="3" width="1" height="2" fill="#ff4057"/><rect x="5" y="5" width="6" height="2" fill="#dc1f3a"/><rect x="5" y="5" width="1" height="2" fill="#ff4057"/><rect x="4" y="7" width="8" height="2" fill="#dc1f3a"/><rect x="5" y="7" width="1" height="2" fill="#f2f0eb"/><rect x="10" y="7" width="2" height="2" fill="#8f1226"/><rect x="3" y="9" width="10" height="3" fill="#dc1f3a"/><rect x="4" y="9" width="1" height="2" fill="#f2f0eb"/><rect x="11" y="9" width="2" height="3" fill="#8f1226"/><rect x="10" y="11" width="1" height="1" fill="#8f1226"/><rect x="4" y="12" width="8" height="2" fill="#dc1f3a"/><rect x="9" y="12" width="3" height="2" fill="#8f1226"/><rect x="6" y="14" width="4" height="1" fill="#8f1226"/></svg><span>BLOODLINE</span></div>
     <div id="top-project" class="location" aria-label="Active project path"></div>
     <span id="git-badge" class="badge git-badge tabular" hidden title="Active Git branch and uncommitted files"></span>
-    <button type="button" id="cmd-palette-open" class="ghost" title="Command Palette (Ctrl+P)" aria-label="Open command palette">⌘P</button>
-    <button type="button" id="new-project-open" title="Create a new project">+ New</button>
-    <button type="button" id="open-project" title="Open existing project folder (Ctrl+O)">Open</button>
-    <button type="button" id="skills">Skills</button>
-    <button type="button" id="plugins">Plugins</button>
-    <button type="button" id="bindings">API</button>
-    <button type="button" id="a11y-open" title="View &amp; accessibility settings (Ctrl+,)">View</button>
-    <button type="button" id="shortcuts-open" title="Keyboard shortcuts (Ctrl+/)" aria-label="Keyboard shortcuts">?</button>
+    <details class="menu" id="app-menu">
+      <summary title="Menu" aria-label="Menu">⋯</summary>
+      <div class="menu-panel">
+        <button type="button" id="cmd-palette-open" title="Command Palette (Ctrl+P)">Command palette  Ctrl+P</button>
+        <button type="button" id="new-project-open" title="Create a new project">New project</button>
+        <button type="button" id="open-project" title="Open existing project folder (Ctrl+O)">Open folder</button>
+        <button type="button" id="skills">Skills</button>
+        <button type="button" id="plugins">Plugins</button>
+        <button type="button" id="bindings">API keys</button>
+        <button type="button" id="a11y-open" title="View &amp; accessibility settings (Ctrl+,)">View and settings</button>
+        <button type="button" id="shortcuts-open" title="Keyboard shortcuts (Ctrl+/)">Keyboard shortcuts</button>
+      </div>
+    </details>
   </header>
   <main>
     <aside id="projects-sidebar" class="projects" aria-label="Projects">
-      <h2>Projects</h2>
+      <button type="button" id="new-chat" class="new-chat" title="New chat in the current project">+ New chat</button>
+      <div id="activity" class="activity" role="status" aria-live="polite" hidden></div>
+      <div class="projects-head"><h2>Projects</h2><button type="button" id="history-open" class="row-action" title="Search conversations and earlier sessions" aria-label="Search conversations and earlier sessions">⌕</button><button type="button" id="sidebar-add" class="row-action" title="Open a project folder" aria-label="Open a project folder">+</button></div>
       <div id="projects"></div>
+      <button type="button" id="sidebar-automations" class="sidebar-foot" hidden></button>
     </aside>
     <div id="split-sidebar" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize projects sidebar" aria-valuemin="140" aria-valuemax="420" aria-valuenow="200"></div>
     <section class="empty" id="empty" aria-label="Welcome">
@@ -87,8 +96,57 @@
       </div>
     </section>
     <section id="workspace" class="workspace" hidden aria-label="Project workspace">
-      <div class="workbar" role="toolbar" aria-label="Agent and model controls">
-        <div class="control-group">
+
+      <div id="workspace-body" class="workspace-body" data-terminal-dock="right">
+        <div id="workgrid" class="workgrid">
+          <section class="conversation" aria-label="Conversation">
+            <div class="section-head">
+              <h2 id="conversation-title">Conversation</h2>
+              <span id="active-model-badge" class="badge" hidden></span>
+              <select id="fork-select" class="fork-select" aria-label="Switch conversation branch" hidden></select>
+              <button type="button" id="workbar-terminal" aria-expanded="false" aria-controls="terminal-panel" title="Toggle terminal (Ctrl+`)">Terminal</button>
+              <button type="button" id="panel-toggle" aria-pressed="true" title="Show or hide changes and code">Panel</button>
+              <details class="menu" id="chat-menu">
+                <summary title="More for this chat" aria-label="More for this chat">⋯</summary>
+                <div class="menu-panel">
+                  <button type="button" id="new-session">New session</button>
+                  <button type="button" id="compact" title="Summarise the conversation to free up context">Compact context</button>
+                  <button type="button" id="fork-session" title="Fork conversation into a new branch (/fork)">Fork conversation</button>
+                  <button type="button" id="toggle-thinking" aria-pressed="true" title="Show or hide agent thinking (/thinking)">Show thinking</button>
+                  <button type="button" id="toggle-tools" hidden>Expand tools</button>
+                  <button type="button" id="dict-open" title="Prompt Dictionary — find better words (Ctrl+Shift+D)" aria-label="Open prompt dictionary">Prompt dictionary</button>
+                  <button type="button" id="export-md" title="Copy conversation as Markdown (/export)">Copy as Markdown</button>
+                  <button type="button" id="mcp-open">MCP servers</button>
+                  <button type="button" id="model-refresh" title="Refresh available models" aria-label="Refresh available models">Refresh model list</button>
+                  <div class="control-group" id="env-group">
+          <label for="env-mode">Env</label>
+          <select id="env-mode" aria-label="Execution environment">
+            <option value="local">Local</option>
+            <option value="cloud">Cloud</option>
+          </select>
+          <input id="cloud-host" aria-label="Optional SSH host for Cloud terminal" placeholder="user@host (SSH)" maxlength="128" hidden>
+        </div>
+                </div>
+              </details>
+            </div>
+            <div class="scroll" id="conversation" role="log" aria-live="polite"></div>
+            <div id="approval" hidden role="region" aria-label="Agent approval request"></div>
+            <div class="prompt-wrap">
+              <div id="quick-replies" class="quick-replies" role="region" aria-label="Suggested quick answers and options" hidden></div>
+              <details id="task-panel" class="task-panel" hidden>
+                <summary id="task-summary">Tasks</summary>
+                <ol id="task-list"></ol>
+              </details>
+              <div id="queued-list" class="queued-list" hidden aria-label="Messages waiting for the agent"></div>
+              <div id="active-refs-bar" class="active-refs-bar" hidden aria-label="Active reference images for this project"></div>
+              <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
+              <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
+              <form id="prompt">
+                <label class="sr-only" for="prompt-text">Message your agent</label>
+                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? / commands, @ files" title="Enter to send, Shift+Enter for a new line"></textarea>
+              </form>
+              <div class="composer-bar" role="toolbar" aria-label="Agent and model controls">
+                <div class="control-group">
           <label for="provider">Agent</label>
           <select id="provider">
             <option value="codex">Codex</option>
@@ -98,30 +156,22 @@
             <option value="opencode">OpenCode</option>
           </select>
         </div>
-        <div class="control-group">
+                <div class="control-group">
           <label for="model-select">Model</label>
           <select id="model-select" aria-label="Model"></select>
           <form id="model-custom-form" class="inline compact" hidden>
             <input id="model-custom" aria-label="Custom model ID" placeholder="model-id" maxlength="128">
             <button type="submit">Set</button>
           </form>
-          <button type="button" id="model-refresh" class="icon-btn" title="Refresh available models" aria-label="Refresh available models">↻</button>
+          
         </div>
-        <div class="control-group" id="effort-group">
+                <div class="control-group" id="effort-group">
           <label for="effort-select">Effort</label>
           <select id="effort-select" aria-label="Reasoning effort">
             <option value="">Default</option>
           </select>
         </div>
-        <div class="control-group" id="env-group">
-          <label for="env-mode">Env</label>
-          <select id="env-mode" aria-label="Execution environment">
-            <option value="local">Local</option>
-            <option value="cloud">Cloud</option>
-          </select>
-          <input id="cloud-host" aria-label="Optional SSH host for Cloud terminal" placeholder="user@host (SSH)" maxlength="128" hidden>
-        </div>
-        <div class="control-group" id="access-group">
+                <div class="control-group" id="access-group">
           <label for="access-mode">Access</label>
           <select id="access-mode" aria-label="Environment access permission mode" title="Ask modes: agents ask before leaving the project folder. Full access: they use the whole computer without asking">
             <option value="ask-all">Ask all</option>
@@ -129,40 +179,14 @@
             <option value="full">Full access</option>
           </select>
         </div>
-        <span id="run-status" role="status" aria-live="polite"></span>
-        <button type="button" id="ctx-pill" class="ghost ctx-pill tabular" title="Context window usage — click to open Stats (/stats)" hidden>ctx 0%</button>
-        <div class="workbar-actions">
-          <button type="button" id="workbar-terminal" aria-expanded="false" aria-controls="terminal-panel" title="Toggle terminal (Ctrl+`)">Terminal</button>
-          <button type="button" id="fork-session" title="Fork conversation into a new branch (/fork)">Fork</button>
-          <button type="button" id="new-session">New session</button>
-          <button type="button" id="stop" disabled>Stop</button>
-        </div>
-      </div>
-      <div id="workspace-body" class="workspace-body" data-terminal-dock="right">
-        <div id="workgrid" class="workgrid">
-          <section class="conversation" aria-label="Conversation">
-            <div class="section-head">
-              <h2>Conversation</h2>
-              <span id="active-model-badge" class="badge" hidden></span>
-              <select id="fork-select" class="fork-select" aria-label="Switch conversation branch" hidden></select>
-              <button type="button" id="toggle-thinking" class="ghost" aria-pressed="true" title="Show or hide agent thinking (/thinking)">Thinking</button>
-              <button type="button" id="dict-open" class="ghost" title="Prompt Dictionary — find better words (Ctrl+Shift+D)" aria-label="Open prompt dictionary">Words</button>
-              <button type="button" id="export-md" class="ghost" title="Copy conversation as Markdown (/export)">Export MD</button>
-              <button type="button" id="toggle-tools" class="ghost" hidden>Expand tools</button>
-            </div>
-            <div class="scroll" id="conversation" role="log" aria-live="polite"></div>
-            <div id="approval" hidden role="region" aria-label="Agent approval request"></div>
-            <div class="prompt-wrap">
-              <div id="quick-replies" class="quick-replies" role="region" aria-label="Suggested quick answers and options" hidden></div>
-              <div id="active-refs-bar" class="active-refs-bar" hidden aria-label="Active reference images for this project"></div>
-              <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
-              <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
-              <form id="prompt">
-                <label class="sr-only" for="prompt-text">Message your agent</label>
-                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? / commands, @ files" title="Enter to send, Shift+Enter for a new line"></textarea>
+                <button type="button" id="plan-toggle" aria-pressed="false" title="Plan first: the agent looks around and proposes steps without changing files">Plan</button>
+                <button type="button" id="plan-build" hidden title="Leave plan mode and carry out the plan">Build this plan</button>
+                <span id="run-status" role="status" aria-live="polite"></span>
+                <button type="button" id="ctx-pill" class="ghost ctx-pill tabular" title="Context window usage — click to open Stats (/stats)" hidden>ctx 0%</button>
                 <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
-                <button type="submit" class="primary" id="send">Send <span aria-hidden="true">▸</span></button>
-              </form>
+                <button type="button" id="stop" disabled>Stop</button>
+                <button type="submit" class="primary" id="send" form="prompt">Send <span aria-hidden="true">▸</span></button>
+              </div>
             </div>
           </section>
           <div id="split-work" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize conversation and inspection panes" aria-valuemin="25" aria-valuemax="75" aria-valuenow="52"></div>
@@ -171,16 +195,19 @@
             <div id="inspection-tabs" class="tabs" role="tablist" aria-label="Project output">
               <button type="button" id="tab-changes" class="tab selected" role="tab" aria-selected="true" aria-controls="pane-changes" tabindex="0" data-tab="changes">Changes</button>
               <button type="button" id="tab-code" class="tab" role="tab" aria-selected="false" aria-controls="pane-code" tabindex="-1" data-tab="code">Code</button>
-              <button type="button" id="tab-swarm" class="tab" role="tab" aria-selected="false" aria-controls="pane-swarm" tabindex="-1" data-tab="swarm">Swarm</button>
+              <button type="button" id="tab-swarm" class="tab" role="tab" aria-selected="false" aria-controls="pane-swarm" tabindex="-1" data-tab="swarm" data-more hidden>Swarm</button>
               <button type="button" id="tab-automations" class="tab" role="tab" aria-selected="false" aria-controls="pane-automations" tabindex="-1" data-tab="automations">Automations</button>
               <button type="button" id="tab-refs" class="tab" role="tab" aria-selected="false" aria-controls="pane-refs" tabindex="-1" data-tab="refs" data-more hidden>Refs</button>
               <button type="button" id="tab-media" class="tab" role="tab" aria-selected="false" aria-controls="pane-media" tabindex="-1" data-tab="media" data-more hidden>Media</button>
               <button type="button" id="tab-motion" class="tab" role="tab" aria-selected="false" aria-controls="pane-motion" tabindex="-1" data-tab="motion" data-more hidden>Motion</button>
-              <button type="button" id="tab-stats" class="tab" role="tab" aria-selected="false" aria-controls="pane-stats" tabindex="-1" data-tab="stats">Stats</button>
-              <button type="button" id="tab-live" class="tab" role="tab" aria-selected="false" aria-controls="pane-live" tabindex="-1" data-tab="live">Live</button>
+              <button type="button" id="tab-stats" class="tab" role="tab" aria-selected="false" aria-controls="pane-stats" tabindex="-1" data-tab="stats" data-more hidden>Stats</button>
+              <button type="button" id="tab-live" class="tab" role="tab" aria-selected="false" aria-controls="pane-live" tabindex="-1" data-tab="live" data-more hidden>Live</button>
             </div>
             <select id="more-tabs" class="more-tabs" aria-label="More tabs">
               <option value="" hidden>More</option>
+              <option value="swarm">Swarm</option>
+              <option value="stats">Stats</option>
+              <option value="live">Live</option>
               <option value="refs">Refs</option>
               <option value="media">Media</option>
               <option value="motion">Motion</option>
@@ -197,11 +224,18 @@
                   <input id="git-commit-msg" aria-label="Git commit message" placeholder="Commit message…" maxlength="200">
                   <button type="submit">Commit</button>
                 </form>
-                <form id="worktree-form" class="inline worktree-form">
+                <details class="menu" id="git-menu">
+                  <summary title="More Git actions" aria-label="More Git actions">⋯</summary>
+                  <div class="menu-panel"><button type="button" id="git-push" title="Push the current branch to origin">Push</button>
+                    <button type="button" id="pr-create" title="Open a pull request for this branch">Create PR</button>
+                    <button type="button" id="pr-status" title="Pull request and CI status">PR status</button>
+                    <form id="worktree-form" class="inline worktree-form">
                   <input id="worktree-branch" aria-label="New Git worktree branch" placeholder="New worktree branch…" maxlength="48">
                   <button type="submit" class="ghost">+ Worktree</button>
-                </form>
+                </form></div>
+                </details>
               </div>
+              <div id="remote-result" role="status" aria-live="polite"></div>
               <div id="blood-bar" class="blood-bar" hidden aria-label="Blood language toolchain">
                 <span class="blood-tag">BLOOD</span>
                 <button type="button" class="ghost" data-blood="check">check</button>
@@ -285,7 +319,8 @@
               <form id="auto-form" class="card-form stack">
                 <div class="inline">
                   <input id="auto-name" aria-label="Automation name" placeholder="Automation name (e.g. Daily test check)" required maxlength="64">
-                  <input id="auto-schedule" aria-label="Schedule" placeholder="manual / daily / 09:00" value="manual" maxlength="48">
+                  <input id="auto-schedule" aria-label="Schedule" title="manual, hourly, daily, every 30m, every 2h or a time such as 09:00" placeholder="manual / every 2h / 09:00" value="manual" maxlength="48">
+                  <select id="auto-project" aria-label="Project the automation runs in"></select>
                 </div>
                 <div class="inline">
                   <select id="auto-provider" aria-label="Automation provider">
@@ -300,7 +335,7 @@
                 <textarea id="auto-prompt" rows="2" aria-label="Automation prompt" placeholder="Prompt to run when triggered…" required></textarea>
                 <div class="inline">
                   <button type="submit" class="primary">Save automation</button>
-                  <span class="muted">Runs in active project folder</span>
+                  <span class="muted">Schedules run while Bloodline is open</span>
                 </div>
               </form>
               <div id="auto-list" class="card-list"></div>
@@ -637,6 +672,10 @@
         </div>
       </div>
       <label class="setting-toggle">
+        <input type="checkbox" id="pref-notify">
+        <span><strong>Desktop notifications</strong><small class="muted">Tells you when an agent finishes or waits for you while this window is in the background</small></span>
+      </label>
+      <label class="setting-toggle">
         <input type="checkbox" id="pref-high-contrast">
         <span><strong>High contrast</strong><small class="muted">Stronger borders, brighter secondary text, and high-visibility focus outlines</small></span>
       </label>
@@ -767,6 +806,48 @@
         <tr><th><kbd>Ctrl</kbd> + <kbd>Q</kbd></th><td>Quit Bloodline</td></tr>
       </tbody>
     </table>
+  </dialog>
+  <dialog id="chat-dialog" aria-labelledby="chat-dialog-title">
+    <form method="dialog" id="chat-form" class="stack">
+      <h2 id="chat-dialog-title">New chat</h2>
+      <label id="chat-title-row">Title <input id="chat-title" maxlength="60" autocomplete="off"></label>
+      <label>Category <select id="chat-category"></select></label>
+      <label id="chat-branch-row">Own Git worktree (optional branch name)
+        <input id="chat-branch" maxlength="48" autocomplete="off" placeholder="leave empty to share the folder">
+      </label>
+      <p id="chat-hint" class="muted">Chats that share a folder edit the same files. Give a chat its own worktree to keep them apart.</p>
+      <div class="inline">
+        <button type="submit" class="primary" id="chat-save" value="save">Create chat</button>
+        <button type="submit" value="cancel" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="category-dialog" aria-labelledby="category-dialog-title">
+    <form method="dialog" class="stack">
+      <h2 id="category-dialog-title">New category</h2>
+      <label>Name <input id="category-name" maxlength="40" autocomplete="off"></label>
+      <div class="inline">
+        <button type="submit" class="primary" value="save">Add category</button>
+        <button type="submit" value="cancel" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="history-dialog" aria-labelledby="history-title">
+    <div class="stack">
+      <h2 id="history-title">Conversations</h2>
+      <input id="history-query" type="search" aria-label="Search all conversations" placeholder="Search all conversations, Enter to search" maxlength="200" autocomplete="off">
+      <p id="history-status" class="muted" role="status"></p>
+      <div id="history-results"></div>
+      <form method="dialog" class="inline"><button type="submit">Close</button></form>
+    </div>
+  </dialog>
+  <dialog id="mcp-dialog" aria-labelledby="mcp-title">
+    <div class="stack">
+      <h2 id="mcp-title">MCP servers</h2>
+      <p id="mcp-hint" class="muted" role="status"></p>
+      <div id="mcp-list"></div>
+      <form method="dialog" class="inline"><button type="submit">Close</button></form>
+    </div>
   </dialog>
 </body>
 </html>

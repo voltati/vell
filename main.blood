@@ -51,7 +51,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
             if selected(app) is .Some(index) {
                 let provider = app.saved.projects[index].provider.clone()
                 refresh_models(mut app, provider)
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
             }
             notice(if app.saved.selected.is_empty() { "Open a folder to start." } else { "" })
         }
@@ -78,6 +78,8 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "addRef" => add_reference(mut app, request)
         "updateRefScope" => update_reference_scope(mut app, request)
         "deleteRef" => delete_reference(mut app, key)
+        "focus" => app.focused = data == "1"
+        "tick" => run_due_automations(mut app, data, request.u64_or("epoch", 0) ?? 0)
         "previewAnimation" => {
             let spec = parse_animation_spec(request)
             let out = build_animation(spec, app.saved.prefs.reduce_motion)
@@ -85,13 +87,21 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         }
         "saveAnimation" => save_animation(mut app, request)
         "deleteAnimation" => delete_animation(mut app, key)
+        "fold" => {
+            if project_index(app, key) is .Some(found) {
+                app.saved.projects[found].folded = data == "1"
+                persist(app)
+                render(app)
+            }
+        }
+        "newChat" | "addCategory" | "removeCategory" | "renameChat" | "moveChat" => chat_action(mut app, op, key, data, request)
         "select" => {
             if project_index(app, key).is_some() {
-                open_project(mut app, key)
+                select_chat(mut app, key)
                 if selected(app) is .Some(index) {
                     let provider = app.saved.projects[index].provider.clone()
                     emit_models(app.catalogs, provider)
-                    emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                    emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 }
             }
         }
@@ -214,12 +224,12 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "swarmTemplates" => {
-            let catalog = swarm_template_catalog(app.saved.selected)
+            let catalog = swarm_template_catalog(selected_dir(app))
             emit("swarmTemplates", app.saved.selected, std.json.encode(catalog))
             return
         }
         "swarmLaunch" => {
-            let catalog = swarm_template_catalog(app.saved.selected)
+            let catalog = swarm_template_catalog(selected_dir(app))
             let tpl_id = property(request, "template")
             let squad_id = property(request, "squad")
             let task = property(request, "task")
@@ -230,7 +240,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                     for tid in squad.template_ids {
                         if find_swarm_template(catalog, tid) is .Some(tpl) {
                             let use_prov = if !chosen_provider.is_empty() { chosen_provider.clone() } else { tpl.provider.clone() }
-                            let prompt = build_swarm_prompt(app.saved.selected, tpl, task)
+                            let prompt = build_swarm_prompt(selected_dir(app), tpl, task)
                             spawn_subagent_direct(mut app, index, SubagentLaunch {
                                 role: tpl.role.clone(),
                                 provider: use_prov,
@@ -250,7 +260,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             }
             if find_swarm_template(catalog, tpl_id) is .Some(tpl) {
                 let use_prov = if !chosen_provider.is_empty() { chosen_provider } else { tpl.provider.clone() }
-                let prompt = build_swarm_prompt(app.saved.selected, tpl, task)
+                let prompt = build_swarm_prompt(selected_dir(app), tpl, task)
                 spawn_subagent_direct(mut app, index, SubagentLaunch {
                     role: tpl.role.clone(),
                     provider: use_prov,
@@ -267,7 +277,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "subagentStop" => {
             let sid = sanitize_tab_id(property(request, "id"))
-            Desktop.stop(std.bytes.of_str("sub:$sid:${app.saved.projects[index].root}"))
+            Desktop.stop(std.bytes.of_str("sub:$sid:${chat_id(app.saved.projects[index])}"))
             subagent_finish(mut app.saved.projects[index], sid, "stopped")
         }
         "subagentClear" => {
@@ -284,7 +294,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             notice("Project analytics reset.")
         }
         "regenAssets" => {
-            if regenerate_assets(app.saved.selected) {
+            if regenerate_assets(selected_dir(app)) {
                 notice("Regenerated Blood SVG assets in assets/.")
             } else {
                 notice("Could not write SVG assets.")
@@ -322,6 +332,19 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             emit("dictResults", app.saved.selected, std.json.encode(hits))
             return
         }
+        "commands" => {
+            let commands = list_commands(app.saved.projects[index].root, app.saved.projects[index].provider)
+            emit("commands", app.saved.selected, std.json.encode(commands))
+            return
+        }
+        "sessionList" | "sessionSearch" | "sessionOpen" => {
+            history_action(mut app, index, op, data, request)
+            return
+        }
+        "gitPush" | "prCreate" | "prStatus" | "mcpList" | "mcpToggle" => {
+            remote_action(mut app, index, op, data, request)
+            return
+        }
         "quickSuggestions" => {
             let text = last_agent_message_text(app.saved.projects[index])
             emit("quickSuggestions", app.saved.selected, std.json.encode(generate_suggestions(text)))
@@ -329,13 +352,23 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "prompt" => {
             let prompt_text = excerpt(data, 60000)
-            if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
+            if app.saved.projects[index].running && !app.saved.projects[index].explaining {
+                if find_binding(app.saved, app.saved.projects[index].provider).is_some() {
+                    queue_message(mut app.saved.projects[index], prompt_text)
+                } else {
+                    let text = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, prompt_text)
+                    steer(mut app.saved.projects[index], mut app.connections[index], text)
+                }
+            } else if app.connections[index].stage == "stopping" {
+                // A setting just changed: send as soon as the old process is gone.
+                queue_message(mut app.saved.projects[index], prompt_text)
+            } else if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
                 if !prompt_text.is_empty() && !app.saved.projects[index].running && !app.saved.projects[index].explaining {
                     // An API call carries no session, so every prompt brings the context along.
                     let lead = lead_context(app.saved.projects[index])
                     append_message(mut app.saved.projects[index], "you", prompt_text)
                     app.saved.projects[index].running = true
-                    app.api_buffers.insert(app.saved.projects[index].root.clone(), "")
+                    app.api_buffers.insert(chat_id(app.saved.projects[index]), "")
                     start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, "$lead$prompt_text")
                 }
             } else {
@@ -349,7 +382,11 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 }
                 let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
                 let lead = if fresh { lead_context(app.saved.projects[index]) } else { "" }
-                start_prompt(mut app.saved.projects[index], mut app.connections[index], prompt_text, lead)
+                title_from_prompt(mut app.saved.projects[index], prompt_text)
+                let text = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, prompt_text)
+                attach_images(mut app, index)
+                start_prompt(mut app.saved.projects[index], mut app.connections[index], text, lead)
+                drop_sent_images(mut app, index)
             }
         }
         "exportMarkdown" => {
@@ -359,7 +396,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "gitStatus" => {
-            emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+            emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
             return
         }
         "bloodTool" => {
@@ -369,6 +406,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 return
             }
             let root = app.saved.projects[index].root.clone()
+            let id = chat_id(app.saved.projects[index])
             let cmd = match verb {
                 "check" => "blood check"
                 "lint" => "blood lint"
@@ -377,9 +415,9 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 "build" => if kind(std.path.join(root, "build.sh")) == 2 { "./build.sh" } else { "blood build" }
                 _ => return
             }
-            if spawn("blood:$root", root, "log", ["/bin/sh", "-lc", cmd.clone()]) {
+            if spawn("blood:$id", root, "log", ["/bin/sh", "-lc", cmd.clone()]) {
                 app.saved.projects[index].blood_running = true
-                emit("bloodLog", root, "$ $cmd\n")
+                emit("bloodLog", id, "$ $cmd\n")
                 notice("Running $cmd…")
             } else {
                 notice("Could not start $cmd.")
@@ -388,7 +426,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         "gitDiff" => {
             let scope = property(request, "scope")
             if load_git_changes(mut app.saved.projects[index], scope) {
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Refreshed Git diff.")
             } else {
                 notice("This folder is not a Git repository.")
@@ -396,9 +434,9 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "gitCommit" => {
             let msg = property(request, "message")
-            if git_commit_all(app.saved.selected, msg) {
+            if git_commit_all(selected_dir(app), msg) {
                 let _ok = load_git_changes(mut app.saved.projects[index], "head")
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Committed changes to Git.")
             } else {
                 notice("Git commit failed. Check the message and whether there are changes to commit.")
@@ -406,9 +444,9 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "createWorktree" => {
             let branch = property(request, "branch")
-            if create_git_worktree(app.saved.selected, branch) is .Some(wt_path) {
+            if create_git_worktree(selected_dir(app), branch) is .Some(wt_path) {
                 open_project(mut app, wt_path)
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Opened new Git worktree.")
                 return
             } else {
@@ -430,36 +468,51 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         "checkpointRevert" => {
             let cp_id = property(request, "id")
             if revert_checkpoint(mut app.saved.projects[index], app.connections[index], cp_id) {
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Reverted files to checkpoint.")
             } else {
                 notice("Could not revert checkpoint.")
             }
         }
-        "stop" => stop_agent(app.saved.projects[index], mut app.connections[index])
-        "approvalDecision" => answer_approval(app.saved.projects[index], mut app.connections[index], data)
+        "stop" => {
+            app.saved.projects[index].queued.clear()
+            stop_agent(app.saved.projects[index], mut app.connections[index])
+        }
+        "unqueue" => {
+            let at = request.u64_or("at", 0) ?? 0
+            if at < app.saved.projects[index].queued.len() { let _removed = app.saved.projects[index].queued.try_remove(at) }
+        }
+        "planMode" => set_plan_mode(mut app.saved.projects[index], mut app.connections[index], data == "1")
+        "compact" => compact_context(mut app.saved.projects[index], mut app.connections[index])
+        "approvalDecision" => {
+            let building = data == "allow" && app.saved.projects[index].plan_mode &&
+                if app.connections[index].approvals.get_view(0) is .Some(next) { next.view.title == plan_title() } else { false }
+            answer_approval(app.saved.projects[index], mut app.connections[index], data)
+            update_status(mut app, index, false)
+            if building { set_plan_mode(mut app.saved.projects[index], mut app.connections[index], false) }
+        }
         "terminalOpen" => {
             start_terminal(app.saved.projects[index], mut app.connections[index], property(request, "tab"))
             return
         }
         "terminalClose" => {
             let tab = sanitize_tab_id(property(request, "tab"))
-            Desktop.stop(std.bytes.of_str(terminal_key(app.saved.projects[index].root, tab)))
+            Desktop.stop(std.bytes.of_str(terminal_key(chat_id(app.saved.projects[index]), tab)))
             forget_terminal(mut app.connections[index], tab)
             return
         }
         "files" => {
-            let files = paths_for(app.saved.selected)
+            let files = paths_for(selected_dir(app))
             let capped = files.slice(0, std.num.min(files.len(), 1200))
-            app.cached_files_root = app.saved.selected.clone()
+            app.cached_files_root = selected_dir(app)
             app.cached_files = capped.clone()
             emit("files", app.saved.selected, std.json.encode(capped))
             return
         }
         "filterFiles" => {
-            if app.cached_files_root != app.saved.selected {
-                let files = paths_for(app.saved.selected)
-                app.cached_files_root = app.saved.selected.clone()
+            if app.cached_files_root != selected_dir(app) {
+                let files = paths_for(selected_dir(app))
+                app.cached_files_root = selected_dir(app)
                 app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
             }
             let filtered = filter_files(app.cached_files, data, 200)
@@ -467,9 +520,9 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "mentionFiles" => {
-            if app.cached_files_root != app.saved.selected {
-                let files = paths_for(app.saved.selected)
-                app.cached_files_root = app.saved.selected.clone()
+            if app.cached_files_root != selected_dir(app) {
+                let files = paths_for(selected_dir(app))
+                app.cached_files_root = selected_dir(app)
                 app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
             }
             let filtered = filter_files(app.cached_files, data, 12)
@@ -501,12 +554,12 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "searchCode" => {
-            if app.cached_files_root != app.saved.selected {
-                let files = paths_for(app.saved.selected)
-                app.cached_files_root = app.saved.selected.clone()
+            if app.cached_files_root != selected_dir(app) {
+                let files = paths_for(selected_dir(app))
+                app.cached_files_root = selected_dir(app)
                 app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
             }
-            let hits = search_project(app.saved.selected, app.cached_files, data, 150)
+            let hits = search_project(selected_dir(app), app.cached_files, data, 150)
             emit("searchResults", app.saved.selected, std.json.encode(hits))
             return
         }
@@ -518,10 +571,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         "writeCode" => {
             let target_path = property(request, "path")
             let content = property(request, "content")
-            if write_source(app.saved.selected, target_path, content) {
+            if write_source(selected_dir(app), target_path, content) {
                 app.code_path = target_path
                 send_code(mut app, true)
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
                 notice("Saved ${app.code_path}.")
             } else {
                 notice("Could not save file. Only existing text files inside the project can be edited.")
@@ -589,6 +642,50 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
     render(app)
 }
 
+priv fn attach_images(mut app: App, index: u64) {
+    if app.saved.projects[index].running { return }
+    app.connections[index].images = pending_images(app.saved.refs, app.saved.projects[index].root, app.connections[index].sent_refs)
+}
+
+/// Marks what went out, and removes pasted images that were meant for one message.
+priv fn drop_sent_images(mut app: App, index: u64) {
+    if !app.saved.projects[index].running { return }
+    let root = app.saved.projects[index].root.clone()
+    let i: u64 = 0
+    loop {
+        if i >= app.saved.refs.len() { break }
+        if ref_applies(app.saved.refs[i], root) && model_can_see(app.saved.refs[i].mime) {
+            let _new = app.connections[index].sent_refs.insert(app.saved.refs[i].id.clone())
+            if app.saved.refs[i].once {
+                let _old = app.saved.refs.try_remove(i)
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+/// Starts the next waiting message once its chat is free.
+priv fn send_queued(mut app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.saved.projects[index].running || app.saved.projects[index].explaining { return }
+    if app.saved.projects[index].queued.len() == 0 || app.connections[index].stage == "stopping" { return }
+    let .Some(text) = app.saved.projects[index].queued.try_remove(0) else { return }
+    let expanded = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, text)
+    attach_images(mut app, index)
+    start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, "")
+    drop_sent_images(mut app, index)
+}
+
+priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) needs { Desktop } {
+    let name = chat_id(app.saved.projects[index])
+    if waiting == 0 && app.connections[index].approvals.len() > 0 {
+        let question = if app.connections[index].approvals.get_view(0) is .Some(next) { next.view.title.clone() } else { "" }
+        notify_user(mut app, "Bloodline is waiting for you", "$name\n$question")
+    } else if was_busy && !app.saved.projects[index].running {
+        notify_user(mut app, "Agent finished", name)
+    }
+}
+
 priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
@@ -603,6 +700,20 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     let parts = try { std.text.split_once(key, ":")? } catch { std.NotFound { .. } => return }
     let kind = parts.before
     let path = parts.after
+    if kind == "notify" { return }
+    if kind == "gh" {
+        // path is "what.number:chat"
+        let route = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
+        let what = try { std.text.split_once(route.before, ".")? } catch { std.NotFound { .. } => return }
+        if op == "childExit" { emit("remoteDone", route.after, "${what.before} $data") }
+        else { emit("remoteLog", route.after, data) }
+        return
+    }
+    if kind == "sessions" {
+        if op == "childLine" && path.starts_with("list:") { emit("sessions", app.saved.selected, data) }
+        if op == "childLine" && path.starts_with("open:") { open_session(mut app, data) }
+        return
+    }
     if kind == "probe" {
         probe_event(mut app, path, op, data)
         return
@@ -657,6 +768,8 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         return
     }
     let .Some(index) = project_index(app, path) else { return }
+    let was_busy = app.saved.projects[index].running
+    let waiting = app.connections[index].approvals.len()
     match kind {
         "blood" => {
             if op == "childExit" {
@@ -729,12 +842,15 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             }
             if app.saved.selected == path && !app.saved.projects[index].running {
                 send_code(mut app, false)
-                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(selected_dir(app))))
             }
+            send_queued(mut app, index)
+            notify_change(mut app, index, was_busy, waiting)
             if app.connections[index].streaming_only { return }
         }
         _ => {}
     }
+    update_status(mut app, index, was_busy)
     if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
     render(app)
 }

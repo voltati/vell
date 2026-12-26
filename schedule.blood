@@ -1,0 +1,75 @@
+namespace workbench
+
+// Automation schedules, checked on a timer while the app is open:
+//   manual | hourly | daily | every 30m | every 2h | 09:00
+
+priv fn small_number(text: str) -> u64 {
+    if text.is_empty() || text.len() > 4 { return 0 }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 { return 0 }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    value
+}
+
+priv fn is_clock(text: str) -> bool {
+    if text.len() != 5 || text.byte(2) != 58 { return false }
+    for i in [0u64, 1, 3, 4] {
+        let c = text.byte(i)
+        if c < 48 || c > 57 { return false }
+    }
+    let hour = (text.byte(0) - 48).to_u64() * 10 + (text.byte(1) - 48).to_u64()
+    let minute = (text.byte(3) - 48).to_u64() * 10 + (text.byte(4) - 48).to_u64()
+    hour < 24 && minute < 60
+}
+
+/// Seconds between runs for the repeating forms, 0 for anything else.
+priv fn schedule_interval(schedule: str) -> u64 {
+    if schedule == "hourly" { return 3600 }
+    if schedule == "daily" { return 86400 }
+    if !schedule.starts_with("every ") || schedule.len() < 8 { return 0 }
+    let amount = small_number(schedule[6..schedule.len() - 1].trim())
+    if schedule.ends_with("m") && amount >= 5 { return amount * 60 }
+    if schedule.ends_with("h") { return amount * 3600 }
+    0
+}
+
+priv fn valid_schedule(schedule: str) -> bool {
+    schedule == "manual" || is_clock(schedule) || schedule_interval(schedule) > 0
+}
+
+/// `now` is "YYYY-MM-DD HH:MM" in local time, `epoch` the same moment in seconds.
+priv fn schedule_due(schedule: str, last_day: str, last_epoch: u64, now: str, epoch: u64) -> bool {
+    if now.len() != 16 { return false }
+    if is_clock(schedule) {
+        let day = now[0..10].clone()
+        let clock = now[11..16].clone()
+        return day != last_day && clock == schedule
+    }
+    let interval = schedule_interval(schedule)
+    interval > 0 && epoch >= last_epoch + interval
+}
+
+priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop, std.sys.Fs } {
+    let due: Vec<str> = []
+    let changed = false
+    for item in mut app.saved.automations {
+        if !item.enabled || item.last_status == "running" { continue }
+        // A repeating schedule starts counting when it is first seen, not by running at once.
+        if item.last_epoch == 0 && schedule_interval(item.schedule) > 0 {
+            item.last_epoch = epoch
+            changed = true
+            continue
+        }
+        if schedule_due(item.schedule, item.last_day, item.last_epoch, now, epoch) {
+            item.last_epoch = epoch
+            item.last_day = if now.len() >= 10 { now[0..10].clone() } else { "" }
+            due.push(item.id.clone())
+            changed = true
+        }
+    }
+    if changed { persist(app) }
+    for id in due { run_automation(mut app, id) }
+}

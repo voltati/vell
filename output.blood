@@ -22,7 +22,7 @@ priv fn run_preview(mut project: Project, request: std.json.Cursor) needs { Desk
         notice("Enter the command that starts this project's preview.")
         return
     }
-    project.preview_running = spawn("preview:${project.root}", project.root, "log",
+    project.preview_running = spawn("preview:${chat_id(project)}", project.root, "log",
         ["/bin/sh", "-lc", project.preview_command.clone()])
     if project.preview_running && project.preview_kind == "web" { open_web_preview(project) }
 }
@@ -80,7 +80,7 @@ priv fn run_diff_analysis(mut project: Project, mut run: Connection, directory: 
     let diff = excerpt(project.diff, 46000)
     let prompt = "$instructions\nRecorded command outcomes:\n$checks\nBlood compiler outline when available:\n$context\nSource changes:\n$diff"
 
-    let key = "explain:${project.root}"
+    let key = "explain:${chat_id(project)}"
     let scratch = temp_dir(directory)
     if scratch.is_empty() {
         notice("Could not prepare the analysis request.")

@@ -71,7 +71,7 @@ priv fn list_plugins(app: App) needs { Desktop, std.sys.Fs } {
             plugins.push(parse_plugin_info(std.path.join(folder, entry.name), entry.name))
         }
     }
-    emit("pluginList", project.root, std.json.encode(plugins))
+    emit("pluginList", chat_id(project), std.json.encode(plugins))
 }
 
 priv struct PluginPreviewInput {
@@ -105,7 +105,7 @@ priv fn show_plugin(mut app: App, input: PluginPreviewInput) needs { Desktop, st
     }
     let target = std.path.join(provider_plugin_root(project.root, project.provider), input.name)
     app.plugin = PluginDraft {
-        project: project.root.clone(),
+        project: chat_id(project),
         source: input.source.clone(),
         manifest: input.manifest.clone(),
         name: input.name.clone(),
@@ -113,7 +113,7 @@ priv fn show_plugin(mut app: App, input: PluginPreviewInput) needs { Desktop, st
         description: input.description.clone(),
         stage_root: input.staging.clone()
     }
-    emit("pluginPreview", project.root, std.json.encode(PluginView {
+    emit("pluginPreview", chat_id(project), std.json.encode(PluginView {
         target: move target,
         name: input.name.clone(),
         version: input.version.clone(),

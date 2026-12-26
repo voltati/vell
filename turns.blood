@@ -1,0 +1,120 @@
+namespace workbench
+
+// Plan mode, messages sent while an agent is working, its task list, and compacting the context.
+
+@derive(std.Json)
+priv struct TaskItem {
+    id: str = ""
+    text: str = ""
+    status: str = "pending"
+}
+
+priv fn plan_title() -> str { "Plan ready: start building?" }
+
+priv fn task_status(raw: str) -> str {
+    if raw == "completed" { return "completed" }
+    if raw == "in_progress" || raw == "inProgress" { return "in_progress" }
+    "pending"
+}
+
+/// Replaces the list from an array whose entries name their text with one of the usual keys.
+priv fn set_tasks(mut project: Project, entries: std.json.Cursor) {
+    let tasks: Vec<TaskItem> = []
+    let items = entries
+    while (items.next_elem() ?? .None) is .Some(item) {
+        let text = property(item, "content")
+        if text.is_empty() { text = property(item, "step") }
+        if text.is_empty() { text = property(item, "title") }
+        if text.is_empty() || tasks.len() >= 60 { continue }
+        tasks.push(TaskItem { id: "${tasks.len() + 1}", text: excerpt(text, 300), status: task_status(property(item, "status")) })
+    }
+    if tasks.len() > 0 { project.tasks = move tasks }
+}
+
+/// Claude Code changes single tasks by id.
+priv fn update_task(mut project: Project, id: str, status: str, text: str) {
+    let kept: Vec<TaskItem> = []
+    for task in project.tasks {
+        if task.id != id {
+            kept.push(task.clone())
+        } else if status != "deleted" {
+            let changed = task.clone()
+            if !status.is_empty() { changed.status = task_status(status) }
+            if !text.is_empty() { changed.text = excerpt(text, 300) }
+            kept.push(move changed)
+        }
+    }
+    project.tasks = move kept
+}
+
+priv fn claude_task_use(mut project: Project, name: str, input: std.json.Cursor) {
+    if name == "TodoWrite" { set_tasks(mut project, field(input, "todos")) }
+    if name == "TaskUpdate" {
+        update_task(mut project, property(input, "taskId"), property(input, "status"), property(input, "subject"))
+    }
+}
+
+/// TaskCreate only learns its id from the result.
+priv fn claude_task_result(mut project: Project, result: std.json.Cursor) {
+    let task = field(result, "task")
+    let id = property(task, "id")
+    let text = property(task, "subject")
+    if id.is_empty() || text.is_empty() || project.tasks.len() >= 60 { return }
+    update_task(mut project, id, "deleted", "")
+    project.tasks.push(TaskItem { id: move id, text: excerpt(text, 300), status: "pending" })
+}
+
+/// What the agent is told when plan mode cannot be enforced by its own switch.
+priv fn plan_lead(project: Project) -> str {
+    if !project.plan_mode || project.provider == "claude" { return "" }
+    "Plan mode: investigate and answer with a short numbered plan. Do not create, edit or delete any file and do not run commands that change anything.\n\n"
+}
+
+priv fn set_plan_mode(mut project: Project, mut run: Connection, on: bool) needs { Desktop } {
+    if project.plan_mode == on { return }
+    project.plan_mode = on
+    if project.running { run.needs_restart = true } else { restart_agent(project, mut run) }
+}
+
+priv fn queue_message(mut project: Project, text: str) needs { Desktop } {
+    if project.queued.len() >= 10 {
+        notice("Ten messages are already waiting.")
+        return
+    }
+    project.queued.push(excerpt(text, 60000))
+}
+
+/// A message sent while the agent works. Claude Code and Codex take it into the running turn,
+/// the others get it when the turn ends.
+priv fn steer(mut project: Project, mut run: Connection, text: str) needs { Desktop } {
+    if text.is_empty() { return }
+    let key = agent_key(project)
+    let ready = run.started && run.stage == "active" && run.prompt.is_empty()
+    if ready && project.provider == "claude" {
+        append_message(mut project, "you", text)
+        send_line(key, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${claude_content(text, [])}}}")
+    } else if ready && project.provider == "codex" && !run.turn.is_empty() {
+        append_message(mut project, "you", text)
+        rpc(key, 8, "turn/steer", "{\"threadId\":${quote(project.session)},\"expectedTurnId\":${quote(run.turn)},\"input\":${codex_input(text, [])}}")
+    } else {
+        queue_message(mut project, text)
+    }
+}
+
+priv fn compact_context(mut project: Project, mut run: Connection) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    if project.running {
+        notice("Wait for the agent to finish before compacting.")
+    } else if project.session.is_empty() {
+        notice("There is nothing to compact yet.")
+    } else if project.provider == "claude" || project.provider == "antigravity" {
+        start_prompt(mut project, mut run, "/compact", "")
+    } else if project.provider == "codex" && run.started && run.stage == "ready" {
+        project.running = true
+        run.stage = "active"
+        rpc(agent_key(project), 11, "thread/compact/start", "{\"threadId\":${quote(project.session)}}")
+    } else {
+        notice("Send a message first, then compact this session.")
+    }
+}

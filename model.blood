@@ -27,6 +27,7 @@ priv struct UiPrefs {
     nerd_font: bool = true
     auto_route: bool = false
     vim_mode: bool = true
+    notify: bool = true
     onboarded: bool = false
 }
 
@@ -103,6 +104,18 @@ priv struct SavedCheckpoint {
 @derive(std.Json)
 priv struct Project {
     root: str
+    tasks: Vec<TaskItem> = []
+    plan_mode: bool = false
+    queued: Vec<str> = []
+    mcp_off: Vec<str> = []
+    waiting: bool = false
+    attention: str = ""
+    folded: bool = false
+    id: str = ""
+    parent: str = ""
+    title: str = ""
+    category: str = ""
+    categories: Vec<str> = []
     provider: str = "codex"
     model: str = ""
     effort: str = ""
@@ -162,6 +175,8 @@ priv struct Automation {
     project_root: str = ""
     last_status: str = "idle"
     last_output: str = ""
+    last_day: str = ""
+    last_epoch: u64 = 0
 }
 
 @derive(std.Json)
@@ -174,6 +189,7 @@ priv struct ReferenceAsset {
     project_root: str = ""
     excluded_roots: Vec<str> = []
     data_url: str = ""
+    once: bool = false
 }
 
 @derive(std.Json)
@@ -205,6 +221,7 @@ priv struct PendingApproval {
     method: str
     input: str
     view: ApprovalView
+    always: str = ""
 }
 
 priv struct TerminalTarget {
@@ -238,6 +255,10 @@ priv struct Connection {
     control_seq: u64 = 0
     checkpoints: Vec<SavedCheckpoint> = []
     checkpoint_seq: u64 = 0
+    images: Vec<ImagePart> = []
+    sent_refs: Set<str> = Set.new()
+    allowed: Set<str> = Set.new()
+    context_now: u64 = 0
 }
 
 priv struct SkillDraft {
@@ -294,6 +315,9 @@ priv struct App {
     auto_seq: u64 = 0
     ref_seq: u64 = 0
     anim_seq: u64 = 0
+    focused: bool = true
+    notify_seq: u64 = 0
+    history_seq: u64 = 0
     motion: MotionState = MotionState {}
 }
 
@@ -337,6 +361,9 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     if (request.get_field("font_scale") ?? .None) is .Some(_) {
         app.saved.prefs.font_scale = request.u64_or("font_scale", app.saved.prefs.font_scale) ?? app.saved.prefs.font_scale
     }
+    if (request.get_field("notify") ?? .None) is .Some(_) {
+        app.saved.prefs.notify = request.bool_or("notify", app.saved.prefs.notify) ?? app.saved.prefs.notify
+    }
     if (request.get_field("high_contrast") ?? .None) is .Some(_) {
         app.saved.prefs.high_contrast = request.bool_or("high_contrast", app.saved.prefs.high_contrast) ?? app.saved.prefs.high_contrast
     }
@@ -366,7 +393,7 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
 
 priv fn project_index(app: App, root: str) -> Option<u64> {
     for index in 0..app.saved.projects.len() {
-        if app.saved.projects[index].root == root { return .Some(index) }
+        if chat_id(app.saved.projects[index]) == root { return .Some(index) }
     }
     .None
 }
@@ -397,7 +424,7 @@ priv fn compute_analytics(saved: Saved) -> AnalyticsSummary {
     let summary = AnalyticsSummary {}
     let active_stats = ProjectStats {}
     for proj in saved.projects {
-        if proj.root == saved.selected {
+        if chat_id(proj) == saved.selected {
             active_stats = proj.stats.clone()
             let limit = if proj.stats.context_limit > 0 { proj.stats.context_limit } else { default_context_limit(proj.provider) }
             let pct = (proj.stats.context_used * 100) / limit
@@ -537,7 +564,9 @@ priv fn open_app(directory: str) -> App needs { std.sys.Fs } {
     clamp_prefs(mut state.prefs)
     let connections: Vec<Connection> = []
     for project in mut state.projects {
+        if project.id.is_empty() { project.id = project.root.clone() }
         project.running = false
+        project.waiting = false
         project.preview_running = false
         project.explaining = false
         project.blood_running = false
@@ -580,7 +609,7 @@ priv fn render_prefs(app: App) needs { Desktop } {
 priv fn emit_agent_chunk(project: Project, text: str) needs { Desktop } {
     if text.is_empty() { return }
     let used_model = active_model_label(project)
-    emit_terminal("chunk", TerminalTarget { tab: used_model, root: project.root.clone() }, text)
+    emit_terminal("chunk", TerminalTarget { tab: used_model, root: chat_id(project) }, text)
 }
 
 priv fn thinking_chunk(mut project: Project, text: str) {
@@ -623,7 +652,7 @@ priv fn export_conversation_markdown(project: Project) -> str {
 
 priv fn emit_thinking_chunk(project: Project, text: str) needs { Desktop } {
     if text.is_empty() { return }
-    emit_terminal("thinking", TerminalTarget { tab: active_model_label(project), root: project.root.clone() }, text)
+    emit_terminal("thinking", TerminalTarget { tab: active_model_label(project), root: chat_id(project) }, text)
 }
 
 priv fn fork_conversation(mut app: App, index: u64, raw_title: str) needs { Desktop, std.sys.Fs } {
@@ -742,13 +771,18 @@ priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
     if project_index(app, root).is_none() {
         let is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
             kind(std.path.join(root, "workspace.blood")) == 2
-        app.saved.projects.push(Project { root: root.clone(), is_blood: is_blood })
+        app.saved.projects.push(Project { root: root.clone(), id: root.clone(), is_blood: is_blood })
         app.connections.push(Connection {})
     } else if project_index(app, root) is .Some(existing) {
         app.saved.projects[existing].is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
             kind(std.path.join(root, "workspace.blood")) == 2
     }
-    app.saved.selected = move root
+    select_chat(mut app, root)
+}
+
+priv fn select_chat(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    if project_index(app, id) is .Some(seen) { app.saved.projects[seen].attention = "" }
+    app.saved.selected = id.clone()
     app.code_path = ""
     app.last_code_root = ""
     app.last_code_path = ""
@@ -758,29 +792,47 @@ priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
     render(app)
 }
 
-priv fn close_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
-    let .Some(index) = project_index(app, path) else { return }
-    let root = app.saved.projects[index].root.clone()
-    Desktop.stop(std.bytes.of_str("agent:$root"))
-    Desktop.stop(std.bytes.of_str("preview:$root"))
-    Desktop.stop(std.bytes.of_str("explain:$root"))
+priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
+    let id = chat_id(app.saved.projects[index])
+    Desktop.stop(std.bytes.of_str("agent:$id"))
+    Desktop.stop(std.bytes.of_str("api:$id"))
+    Desktop.stop(std.bytes.of_str("preview:$id"))
+    Desktop.stop(std.bytes.of_str("explain:$id"))
     for tab in app.connections[index].active_terminals {
-        Desktop.stop(std.bytes.of_str(terminal_key(root, tab)))
+        Desktop.stop(std.bytes.of_str(terminal_key(id, tab)))
     }
     clean_stage(app.connections[index].explain_dir)
     let _removed_project = app.saved.projects.try_remove(index)
     let _removed_conn = app.connections.try_remove(index)
-    if app.saved.selected == root {
+}
+
+/// Closing a project closes its chats with it. Worktree folders stay on disk.
+priv fn close_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
+    let .Some(first) = project_index(app, path) else { return }
+    let position = first
+    let owner = app.saved.projects[first].parent.clone()
+    let i: u64 = 0
+    loop {
+        if i >= app.saved.projects.len() { break }
+        if chat_id(app.saved.projects[i]) == path || app.saved.projects[i].parent == path {
+            drop_chat(mut app, i)
+            continue
+        }
+        i += 1
+    }
+    if project_index(app, app.saved.selected).is_none() {
         app.code_path = ""
         app.last_code_root = ""
         app.last_code_path = ""
         app.last_code_text = ""
         Desktop.preview([])
-        if app.saved.projects.is_empty() {
+        if project_index(app, owner).is_some() {
+            app.saved.selected = owner
+        } else if app.saved.projects.is_empty() {
             app.saved.selected = ""
         } else {
-            let next = std.num.min(index, app.saved.projects.len() - 1)
-            app.saved.selected = app.saved.projects[next].root.clone()
+            let next = std.num.min(position, app.saved.projects.len() - 1)
+            app.saved.selected = chat_id(app.saved.projects[next])
         }
     }
     persist(app)
@@ -912,11 +964,15 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
     }
     let schedule = sanitize_setting(property(request, "schedule"), 48)
     if schedule.is_empty() { schedule = "manual" }
+    if !valid_schedule(schedule) {
+        notice("Schedule must be manual, hourly, daily, every 30m, every 2h or a time such as 09:00.")
+        return
+    }
     let provider = property(request, "provider")
     if !is_provider(provider) { provider = "codex" }
     let model = sanitize_setting(property(request, "model"), 128)
     let project_root = property(request, "project_root")
-    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    if project_root.is_empty() { project_root = selected_dir(app) }
     let entry = Automation {
         id: id.clone(),
         name: move name,
@@ -933,6 +989,8 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
         if app.saved.automations[i].id == id {
             entry.last_status = app.saved.automations[i].last_status.clone()
             entry.last_output = app.saved.automations[i].last_output.clone()
+            entry.last_day = app.saved.automations[i].last_day.clone()
+            entry.last_epoch = app.saved.automations[i].last_epoch
             app.saved.automations[i] = move entry
             persist(app)
             render(app)
@@ -982,7 +1040,7 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     let cwd = if !auto.project_root.is_empty() && kind(auto.project_root) == 1 {
         auto.project_root.clone()
     } else if !app.saved.selected.is_empty() {
-        app.saved.selected.clone()
+        selected_dir(app)
     } else {
         app.state_root.clone()
     }
@@ -1006,6 +1064,8 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         notice("Could not start automation ${auto.name}.")
         return
     }
+    // The prompt is an argument; an open stdin would make the CLI wait for more.
+    Desktop.end_input(std.bytes.of_str(key))
     app.saved.automations[idx].last_status = "running"
     app.saved.automations[idx].last_output = ""
     persist(app)
@@ -1023,7 +1083,7 @@ priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, s
     let scope = property(request, "scope")
     let safe_scope = if scope == "project" || scope == "exclude" { scope } else { "global" }
     let project_root = property(request, "project_root")
-    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    if project_root.is_empty() { project_root = selected_dir(app) }
     let excluded: Vec<str> = []
     let ex_cursor = field(request, "excluded_roots")
     while (ex_cursor.next_elem() ?? .None) is .Some(item) {
@@ -1041,7 +1101,8 @@ priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, s
         scope: move safe_scope,
         project_root: move project_root,
         excluded_roots: move excluded,
-        data_url: move data_url
+        data_url: move data_url,
+        once: request.bool_or("once", false) ?? false
     })
     persist(app)
     render(app)
@@ -1053,7 +1114,7 @@ priv fn update_reference_scope(mut app: App, request: std.json.Cursor) needs { D
     let scope = property(request, "scope")
     let safe_scope = if scope == "project" || scope == "exclude" { scope } else { "global" }
     let project_root = property(request, "project_root")
-    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    if project_root.is_empty() { project_root = selected_dir(app) }
     let excluded: Vec<str> = []
     let ex_cursor = field(request, "excluded_roots")
     while (ex_cursor.next_elem() ?? .None) is .Some(item) {
@@ -1147,13 +1208,21 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
         project.model = ""
         project.effort = ""
         project.active_model = ""
-        append_message(mut project, "status", "Selected $name. Send a prompt to start its session.")
+        let shown = match name {
+            "claude" => "Claude Code"
+            "codex" => "Codex"
+            "antigravity" => "Antigravity"
+            "gemini" => "Gemini CLI"
+            "opencode" => "OpenCode"
+            _ => "an API binding"
+        }
+        append_message(mut project, "status", "Selected $shown. Send a prompt to start its session.")
     }
 }
 
 priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop } {
     if run.started {
-        Desktop.stop(std.bytes.of_str("agent:${project.root}"))
+        Desktop.stop(std.bytes.of_str("agent:${chat_id(project)}"))
         run.stage = "stopping"
     }
     run.approvals.clear()
@@ -1161,6 +1230,14 @@ priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop }
     run.needs_restart = false
     run.pending_model_sync = false
     run.pending_effort_sync = false
+    run.sent_refs.clear()
+    run.allowed.clear()
+    run.context_now = 0
+    project.tasks.clear()
+    project.queued.clear()
+    project.stats.context_used = 0
+    project.stats.context_limit = 0
+    run.images.clear()
     project.session = ""
     project.active_model = ""
     project.stats.context_used = 0
@@ -1209,7 +1286,7 @@ priv fn forget_terminal(mut run: Connection, tab: str) {
 
 priv fn start_terminal(project: Project, mut run: Connection, raw_tab: str) needs { Desktop, std.sys.Env } {
     let tab = sanitize_tab_id(raw_tab)
-    let key = terminal_key(project.root, tab)
+    let key = terminal_key(chat_id(project), tab)
     let args: Vec<str> = if project.env_mode == "cloud" && !project.cloud_host.is_empty() {
         ["ssh", "-t", project.cloud_host.clone()]
     } else {
@@ -1218,7 +1295,7 @@ priv fn start_terminal(project: Project, mut run: Connection, raw_tab: str) need
     }
     if spawn(key, project.root, "pty", move args) {
         record_terminal(mut run, tab)
-        emit_terminal("terminalReady", TerminalTarget { tab: tab.clone(), root: project.root.clone() }, "")
+        emit_terminal("terminalReady", TerminalTarget { tab: tab.clone(), root: chat_id(project) }, "")
     }
 }
 

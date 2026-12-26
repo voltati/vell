@@ -1,0 +1,98 @@
+namespace workbench
+
+// Push, pull request and CI status through git and gh, and the MCP servers of the agents.
+
+/// Runs one command in the chat's folder; the page gets its output and exit status.
+priv fn run_remote(mut app: App, index: u64, what: str, move command: Vec<str>) needs { Desktop } {
+    let id = chat_id(app.saved.projects[index])
+    app.history_seq += 1
+    let key = "gh:$what.${app.history_seq}:$id"
+    if !spawn(key, app.saved.projects[index].root, "log", move command) {
+        emit("remoteDone", id, "$what 127")
+        return
+    }
+    // Nothing is typed into these; a waiting prompt would hang forever.
+    Desktop.end_input(std.bytes.of_str(key))
+}
+
+/// The name Claude Code gives a server's tools: "plugin:a:b" becomes "mcp__plugin_a_b".
+priv fn claude_server_rule(name: str) -> str {
+    let out = "mcp__"
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+        if plain { out.push(name[i..i + 1]) } else if c < 128 || c >= 192 { out.push("_") }
+        i += 1
+    }
+    move out
+}
+
+priv fn config_key(name: str) -> bool {
+    !name.is_empty() && claude_server_rule(name) == "mcp__$name"
+}
+
+/// Arguments that keep the servers switched off for this project out of a new agent process.
+priv fn mcp_args(project: Project) -> Vec<str> {
+    let out: Vec<str> = []
+    if project.provider == "claude" {
+        if project.mcp_off.len() == 0 { return move out }
+        out.push("--disallowedTools")
+        for name in project.mcp_off { out.push(claude_server_rule(name)) }
+    } else if project.provider == "codex" {
+        for name in project.mcp_off {
+            if !config_key(name) { continue }
+            out.push("-c")
+            out.push("mcp_servers.$name.enabled=false")
+        }
+    }
+    move out
+}
+
+/// Switches a server off or on again for every chat of the project.
+priv fn toggle_mcp(mut app: App, index: u64, name: str, off: bool) needs { Desktop } {
+    if name.is_empty() || name.len() > 120 { return }
+    let owner = owner_id(app.saved.projects[index])
+    for i in 0..app.saved.projects.len() {
+        if owner_id(app.saved.projects[i]) != owner { continue }
+        let kept: Vec<str> = []
+        for other in app.saved.projects[i].mcp_off {
+            if other != name { kept.push(other.clone()) }
+        }
+        if off && kept.len() < 100 { kept.push(name.clone()) }
+        app.saved.projects[i].mcp_off = move kept
+        if app.saved.projects[i].running {
+            app.connections[i].needs_restart = true
+        } else {
+            restart_agent(app.saved.projects[i], mut app.connections[i])
+        }
+    }
+}
+
+priv fn remote_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    match op {
+        "gitPush" => run_remote(mut app, index, "push", move ["env", "GIT_TERMINAL_PROMPT=0", "git", "push", "-u", "origin", "HEAD"])
+        "prCreate" => run_remote(mut app, index, "create", move ["gh", "pr", "create", "--fill"])
+        "prStatus" => run_remote(mut app, index, "status", move ["gh", "pr", "view", "--json", "number,url,title,state,statusCheckRollup"])
+        "mcpList" => {
+            let provider = app.saved.projects[index].provider.clone()
+            if provider == "claude" { run_remote(mut app, index, "mcp", move ["claude", "mcp", "list"]) }
+            else if provider == "codex" { run_remote(mut app, index, "mcp", move ["codex", "mcp", "list", "--json"]) }
+            else if provider == "antigravity" { run_remote(mut app, index, "mcp", move ["agy", "mcp", "list"]) }
+        }
+        "mcpToggle" => {
+            let off = request.bool_or("off", false) ?? false
+            if app.saved.projects[index].provider == "antigravity" {
+                // Antigravity only has a switch for the whole computer.
+                if config_key(data) {
+                    run_remote(mut app, index, "mcpset", move ["agy", "mcp", if off { "disable" } else { "enable" }, data.clone()])
+                }
+            } else {
+                toggle_mcp(mut app, index, data, off)
+                persist(app)
+                render(app)
+            }
+        }
+        _ => {}
+    }
+}

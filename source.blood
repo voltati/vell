@@ -384,7 +384,7 @@ priv fn filter_files(paths: Vec<str>, raw_query: str, limit: u64) -> Vec<str> {
 
 priv fn send_code(mut app: App, force: bool) needs { Desktop, std.sys.Fs } {
     if app.code_path.is_empty() || app.saved.selected.is_empty() { return }
-    let content = read_source(app.saved.selected, app.code_path).unwrap_or("This file is unavailable, binary, or too large to open here.")
+    let content = read_source(selected_dir(app), app.code_path).unwrap_or("This file is unavailable, binary, or too large to open here.")
     if !force && app.last_code_root == app.saved.selected && app.last_code_path == app.code_path && app.last_code_text == content {
         return
     }

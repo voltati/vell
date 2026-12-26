@@ -1,0 +1,175 @@
+namespace workbench
+
+// Images, "allow for this session", desktop notifications and custom "/" commands.
+
+priv struct ImagePart {
+    id: str
+    mime: str
+    url: str
+    once: bool
+}
+
+priv fn ref_applies(asset: ReferenceAsset, root: str) -> bool {
+    if asset.scope == "project" { return asset.project_root == root }
+    if asset.scope == "exclude" { return !asset.excluded_roots.contains(root) }
+    true
+}
+
+/// The base64 payload of a data URL, or "" when it is not one.
+priv fn data_payload(url: str) -> str {
+    let marker = ";base64,"
+    let at = try { url.find(marker)? } catch { std.NotFound { .. } => return "" }
+    url[at + marker.len()..url.len()].clone()
+}
+
+priv fn model_can_see(mime: str) -> bool {
+    mime == "image/png" || mime == "image/jpeg" || mime == "image/webp" || mime == "image/gif"
+}
+
+/// Attached images this session has not received yet, capped so one request stays writable.
+priv fn pending_images(refs: Vec<ReferenceAsset>, root: str, sent: Set<str>) -> Vec<ImagePart> {
+    let out: Vec<ImagePart> = []
+    let total: u64 = 0
+    for asset in refs {
+        if !ref_applies(asset, root) || sent.contains(asset.id) || !model_can_see(asset.mime) { continue }
+        if total + asset.data_url.len() > 3000000 { continue }
+        total += asset.data_url.len()
+        out.push(ImagePart { id: asset.id.clone(), mime: asset.mime.clone(), url: asset.data_url.clone(), once: asset.once })
+    }
+    move out
+}
+
+priv fn claude_content(text: str, images: Vec<ImagePart>) -> str {
+    let parts = ""
+    for image in images {
+        parts.push("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${quote(image.mime)},\"data\":${quote(data_payload(image.url))}}},")
+    }
+    "[$parts{\"type\":\"text\",\"text\":${quote(text)}}]"
+}
+
+priv fn codex_input(text: str, images: Vec<ImagePart>) -> str {
+    let parts = ""
+    for image in images { parts.push(",{\"type\":\"image\",\"url\":${quote(image.url)}}") }
+    "[{\"type\":\"text\",\"text\":${quote(text)},\"text_elements\":[]}$parts]"
+}
+
+priv fn acp_content(text: str, images: Vec<ImagePart>) -> str {
+    let parts = ""
+    for image in images {
+        parts.push(",{\"type\":\"image\",\"mimeType\":${quote(image.mime)},\"data\":${quote(data_payload(image.url))}}")
+    }
+    "[{\"type\":\"text\",\"text\":${quote(text)}}$parts]"
+}
+
+/// Rules Claude Code suggests for this request, rewritten to last only for the running session.
+priv fn session_rules(suggestions: std.json.Cursor) -> str {
+    let out = ""
+    let items = suggestions
+    while (items.next_elem() ?? .None) is .Some(item) {
+        let kind = property(item, "type")
+        let body = ""
+        if kind == "addRules" {
+            body = "\"type\":\"addRules\",\"rules\":${raw_json(field(item, "rules"))},\"behavior\":\"allow\""
+        } else if kind == "addDirectories" {
+            body = "\"type\":\"addDirectories\",\"directories\":${raw_json(field(item, "directories"))}"
+        } else { continue }
+        if !out.is_empty() { out.push(",") }
+        out.push("{$body,\"destination\":\"session\"}")
+    }
+    if out.is_empty() { return "" }
+    "[$out]"
+}
+
+priv fn notify_user(mut app: App, title: str, body: str) needs { Desktop } {
+    if !app.saved.prefs.notify || app.focused { return }
+    app.notify_seq += 1
+    let _started = spawn("notify:${app.notify_seq}", app.state_root, "log",
+        ["notify-send", "--app-name=Bloodline", "--", title.clone(), excerpt(body, 200)])
+}
+
+@derive(std.Json)
+priv struct CustomCommand {
+    cmd: str
+    desc: str
+    path: str
+    skill: bool = false
+}
+
+/// Reads "description:" from a Markdown header.
+priv fn header_description(content: str) -> str {
+    let lines = content.lines()
+    if lines.len() == 0 || lines[0].trim() != "---" { return "" }
+    for i in 1..lines.len() {
+        let line = lines[i].trim()
+        if line == "---" { break }
+        if line.starts_with("description:") { return excerpt(line[12..line.len()].trim(), 120) }
+    }
+    ""
+}
+
+priv fn scan_commands(mut out: Vec<CustomCommand>, folder: str, skills: bool) needs { Desktop, std.sys.Fs } {
+    if kind(folder) != 1 { return }
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if out.len() >= 200 { return }
+        let path = std.path.join(folder, entry.name)
+        let name = ""
+        if skills {
+            path = std.path.join(path, "SKILL.md")
+            name = entry.name.clone()
+        } else if entry.name.ends_with(".md") {
+            name = entry.name[0..entry.name.len() - 3].clone()
+        } else { continue }
+        if name.is_empty() || name.contains(" ") || kind(path) != 2 { continue }
+        let cmd = "/$name"
+        if custom_command(out, cmd).is_some() { continue }
+        let content = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        let desc = header_description(content)
+        if desc.is_empty() { desc = if skills { "Skill" } else { "Custom command" } }
+        out.push(CustomCommand { cmd: move cmd, desc: move desc, path: move path, skill: skills })
+    }
+}
+
+priv fn list_commands(root: str, provider: str) -> Vec<CustomCommand> needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let out: Vec<CustomCommand> = []
+    let home = std.sys.Env.var("HOME") ?? ""
+    if provider == "claude" {
+        scan_commands(mut out, std.path.join(root, ".claude/commands"), false)
+        scan_commands(mut out, std.path.join(home, ".claude/commands"), false)
+        scan_commands(mut out, std.path.join(root, ".claude/skills"), true)
+        scan_commands(mut out, std.path.join(home, ".claude/skills"), true)
+    } else {
+        if provider == "codex" { scan_commands(mut out, std.path.join(home, ".codex/prompts"), false) }
+        scan_commands(mut out, std.path.join(root, ".agents/skills"), true)
+        scan_commands(mut out, std.path.join(home, ".agents/skills"), true)
+        if provider == "codex" { scan_commands(mut out, std.path.join(home, ".codex/skills"), true) }
+    }
+    move out
+}
+
+priv fn custom_command(commands: Vec<CustomCommand>, name: str) -> Option<u64> {
+    for i in 0..commands.len() {
+        if commands[i].cmd == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Claude Code expands its own commands. The other agents get the file's text.
+priv fn expand_command(root: str, provider: str, text: str) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if provider == "claude" || !text.starts_with("/") { return text.clone() }
+    let commands = list_commands(root, provider)
+    let parts = text.split(" ")
+    let name = parts.get_cloned(0).unwrap_or("")
+    let rest = text[name.len()..text.len()].trim().clone()
+    let .Some(index) = custom_command(commands, name) else { return text.clone() }
+    let command = commands[index]
+    if command.skill { return "Use the skill described in ${command.path}. $rest" }
+    let content = std.sys.Fs.read_text(command.path) catch {
+        std.sys.IoError { .. } => return text.clone()
+        std.Malformed { .. } => return text.clone()
+    }
+    if content.contains("$$ARGUMENTS") { return content.replace("$$ARGUMENTS", rest) }
+    "$content\n$rest"
+}

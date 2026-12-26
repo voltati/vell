@@ -429,12 +429,84 @@ def export(home):
     return len(index)
 
 
+def sessions(home, root=""):
+    """Every resumable conversation, newest first; with a root, only those that ran inside it."""
+    found = {}
+    for source in (claude_turns, codex_turns, antigravity_turns):
+        for log, folder, agent, role, when, text in source(home):
+            if not text or role not in ("user", "assistant") or not folder:
+                continue
+            if root and not inside(folder, root):
+                continue
+            entry = found.get(log)
+            if entry is None:
+                entry = found[log] = {"agent": agent.lower(), "log": Path(log), "cwd": folder, "title": "", "when": 0.0, "turns": []}
+            entry["when"] = max(entry["when"], when)
+            if role == "user" and not entry["title"]:
+                entry["title"] = clip(text, 90)
+            turns = entry["turns"]
+            if role == "assistant" and turns and turns[-1][0] == "agent":
+                turns[-1] = ("agent", text)
+            else:
+                turns.append(("you" if role == "user" else "agent", text))
+    for entry in found.values():
+        entry["id"] = session_id(entry["agent"], entry.pop("log"))
+    usable = [e for e in found.values() if e["title"] and e["id"]]
+    return sorted(usable, key=lambda e: e["when"], reverse=True)
+
+
+def session_id(agent, log):
+    """The id the agent's own CLI resumes a conversation by."""
+    if agent == "claude":
+        return log.stem
+    if agent == "antigravity":
+        return log.parents[2].name
+    meta = next(records(log), {}).get("payload", {})
+    return meta.get("id") or meta.get("session_id") or ""
+
+
+def summary(entry):
+    day = datetime.fromtimestamp(entry["when"]).strftime("%Y-%m-%d %H:%M") if entry["when"] else ""
+    return {"agent": entry["agent"], "id": entry["id"], "cwd": entry["cwd"], "title": entry["title"], "when": day}
+
+
+def browse(home, args):
+    """One line of JSON for the app: a list, a search or one conversation."""
+    if args.dump:
+        for entry in sessions(home):
+            if entry["id"] == args.dump and entry["agent"] == args.agent:
+                messages = [{"role": role, "text": clip(text, 4000)} for role, text in entry["turns"][-100:]]
+                return {**summary(entry), "messages": messages}
+        return {}
+    if args.search:
+        needle = args.search.casefold()
+        hits = []
+        for entry in sessions(home):
+            for _, text in entry["turns"]:
+                at = text.casefold().find(needle)
+                if at >= 0:
+                    snippet = " ".join(text[max(0, at - 60) : at + 120].split())
+                    hits.append({**summary(entry), "snippet": snippet})
+                    break
+            if len(hits) == 60:
+                break
+        return {"query": args.search, "sessions": hits}
+    return {"query": "", "sessions": [summary(e) for e in sessions(home, os.path.normpath(args.cwd))[:60]]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", default=os.getcwd())
     parser.add_argument("--provider", default="")
     parser.add_argument("--export", action="store_true", help="write the archive of all conversations")
+    parser.add_argument("--list", action="store_true", help="resumable sessions of --cwd as JSON")
+    parser.add_argument("--search", default="", help="sessions of any project that mention this text, as JSON")
+    parser.add_argument("--dump", default="", help="the messages of the session with this id, as JSON")
+    parser.add_argument("--agent", default="")
     args = parser.parse_args()
+    if args.list or args.search or args.dump:
+        print(SECRET.sub("[redacted]", json.dumps(browse(Path.home(), args), ensure_ascii=False)))
+        return
     if args.export:
         print(f"{export(Path.home())} projects in {archive_dir(Path.home())}")
         return

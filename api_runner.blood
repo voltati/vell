@@ -52,12 +52,12 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
     args.push(body)
 
     run.stage = "active"
-    if !spawn("api:${project.root}", project.root, "log", move args) {
+    if !spawn("api:${chat_id(project)}", project.root, "log", move args) {
         append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
         project.running = false
     } else {
-        if !secret.is_empty() { send_bytes("api:${project.root}", secret) }
-        Desktop.end_input(std.bytes.of_str("api:${project.root}"))
+        if !secret.is_empty() { send_bytes("api:${chat_id(project)}", secret) }
+        Desktop.end_input(std.bytes.of_str("api:${chat_id(project)}"))
     }
 }
 
