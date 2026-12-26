@@ -27,14 +27,51 @@ priv fn voice_recorder_command(wav: str) -> Option<Vec<str>> needs { Desktop, st
     .None
 }
 
+priv fn voice_whisper_model() -> str needs { Desktop, std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let base_en = std.path.join(home, ".local/share/whisper/ggml-base.en.bin")
+        if kind(base_en) == 2 { return base_en }
+        let base = std.path.join(home, ".local/share/whisper/ggml-base.bin")
+        if kind(base) == 2 { return base }
+        let tiny_en = std.path.join(home, ".local/share/whisper/ggml-tiny.en.bin")
+        if kind(tiny_en) == 2 { return tiny_en }
+        let tiny = std.path.join(home, ".local/share/whisper/ggml-tiny.bin")
+        if kind(tiny) == 2 { return tiny }
+    }
+    let sys_base = "/usr/share/whisper/ggml-base.bin"
+    if kind(sys_base) == 2 { return sys_base }
+    ""
+}
+
 priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env } {
+    let model_path = voice_whisper_model()
     let w_cli = resolve_tool("whisper-cli")
-    if kind(w_cli) == 2 {
-        return .Some([w_cli, "-f", wav.clone(), "-nt", "-otxt"])
+    if kind(w_cli) == 2 || kind("/usr/bin/whisper-cli") == 2 {
+        let bin = if kind(w_cli) == 2 { w_cli } else { "/usr/bin/whisper-cli" }
+        let args: Vec<str> = [bin]
+        if !model_path.is_empty() {
+            args.push("-m")
+            args.push(model_path.clone())
+        }
+        args.push("-f")
+        args.push(wav.clone())
+        args.push("-nt")
+        args.push("-otxt")
+        return .Some(args)
     }
     let w_cpp = resolve_tool("whisper-cpp")
-    if kind(w_cpp) == 2 {
-        return .Some([w_cpp, "-f", wav.clone(), "-nt", "-otxt"])
+    if kind(w_cpp) == 2 || kind("/usr/bin/whisper-cpp") == 2 {
+        let bin = if kind(w_cpp) == 2 { w_cpp } else { "/usr/bin/whisper-cpp" }
+        let args: Vec<str> = [bin]
+        if !model_path.is_empty() {
+            args.push("-m")
+            args.push(model_path.clone())
+        }
+        args.push("-f")
+        args.push(wav.clone())
+        args.push("-nt")
+        args.push("-otxt")
+        return .Some(args)
     }
     let w_py = resolve_tool("whisper")
     if kind(w_py) == 2 || kind("/usr/bin/whisper") == 2 {

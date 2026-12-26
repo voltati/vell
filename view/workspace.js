@@ -3209,9 +3209,13 @@ function renderLiveProviderUsage(items, focusProvider) {
   if (!shown.length) {
     const empty = document.createElement("div");
     empty.className = "muted";
-    empty.textContent = focusProvider && focusProvider !== "all"
-      ? `No local quota logs found yet for ${providerLabel(focusProvider)}. Switch the selector above to inspect another provider.`
-      : "No local CLI session logs found yet (~/.codex/sessions or ~/.claude/projects).";
+    if (focusProvider === "antigravity") {
+      empty.textContent = "Antigravity isn't supported yet — local quota telemetry is not exposed by ~/.gemini/antigravity. Switch the selector above to inspect Codex or Claude Code.";
+    } else if (focusProvider && focusProvider !== "all") {
+      empty.textContent = `No local quota logs found yet for ${providerLabel(focusProvider)}. Switch the selector above to inspect another provider.`;
+    } else {
+      empty.textContent = "No local CLI session logs found yet (~/.codex/sessions or ~/.claude/projects).";
+    }
     host.replaceChildren(empty);
     return;
   }
