@@ -188,6 +188,27 @@ priv struct LocalSyncOutcome {
     last_answer: str = ""
 }
 
+/// "retry" or "out_of_steps" when the reply is a tool call printed as text, which never ran.
+fn local_reply_outcome(reply: str, step: u64, max_steps: u64) -> str {
+    let text = reply.trim()
+    if !text.ends_with("</tool_call>") || !text.contains("<function=") { return "answer" }
+    if step < max_steps { "retry" } else { "out_of_steps" }
+}
+
+fn git_head(root: str) -> str needs { std.sys.Process } {
+    if capture(root, "git", ["rev-parse", "HEAD"]) is .Some(out) { return "${out.stdout.trim()}" }
+    ""
+}
+
+/// What differs from `base`, so a run that changed nothing does not list an older commit.
+fn run_diff_stat(root: str, base: str) -> str needs { std.sys.Process } {
+    if base.is_empty() { return "" }
+    if capture(root, "git", ["diff", "--stat", base.clone()]) is .Some(out) {
+        return excerpt(out.stdout.trim(), 4000)
+    }
+    ""
+}
+
 priv fn run_local_agent_sync(
     work_root: str,
     binding: ApiBinding,
@@ -236,6 +257,25 @@ priv fn run_local_agent_sync(
             out.last_answer = reply_text.clone()
             out.transcript.push("Assistant: ${excerpt(reply_text, 4000)}\n")
             log_line(excerpt(reply_text, 1200))
+        }
+        if calls.is_empty() && binding.agentic {
+            let outcome = local_reply_outcome(reply_text, step, max_steps)
+            if outcome == "retry" {
+                step += 1
+                out.steps = step
+                out.transcript.push("[tool call written as text; asked to call it properly]\n")
+                messages.push(LocalMessage {
+                    role: "user",
+                    content: "That tool call was written as text, so it did not run. Call it through the tool interface."
+                })
+                continue
+            }
+            if outcome == "out_of_steps" {
+                out.transcript.push("Reached max tool step budget ($max_steps) before the task was finished.\n")
+                log_line("[bloodline] step budget used up before the task was finished")
+                out.steps = step
+                return move out
+            }
         }
         if calls.is_empty() || !binding.agentic {
             out.ok = true
@@ -349,6 +389,7 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
     }
     let transcript = ""
     let run_ok = false
+    let base_head = git_head(work_root)
 
     if auto.provider.starts_with("api:") {
         if find_binding(saved, auto.provider) is .Some(binding) {
@@ -444,16 +485,7 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
             }
         }
     }
-    if capture(work_root, "git", ["diff", "--stat", "HEAD~1..HEAD"]) is .Some(diff_committed) {
-        if !branch.is_empty() && !diff_committed.stdout.trim().is_empty() {
-            report.diff_stat = excerpt(diff_committed.stdout.trim(), 4000)
-        }
-    }
-    if report.diff_stat.is_empty() {
-        if capture(work_root, "git", ["diff", "--stat"]) is .Some(diff_dirty) {
-            report.diff_stat = excerpt(diff_dirty.stdout.trim(), 4000)
-        }
-    }
+    report.diff_stat = run_diff_stat(work_root, base_head)
 
     report.status = if run_ok { "done" } else { "failed" }
     let runs_dir = overnight_runs_dir()

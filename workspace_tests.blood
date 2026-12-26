@@ -845,3 +845,26 @@ test "forecast durations are short and readable" {
     assert format_duration_minutes(300) == "5h"
     assert format_duration_minutes(1500) == "1d 1h"
 }
+
+test "a tool call written as text is not a final answer" {
+    let raw = "<tool_call>\n<function=run_command>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
+    assert local_reply_outcome(raw, 3, 80) == "retry"
+    assert local_reply_outcome(raw, 80, 80) == "out_of_steps"
+    assert local_reply_outcome("Added the command.", 3, 80) == "answer"
+    assert local_reply_outcome("llama.cpp wraps calls in <tool_call> tags.", 3, 80) == "answer"
+}
+
+test "run diff summary lists only what the run changed" {
+    provide { std.sys.SystemProcess } {
+        let dir = "/tmp/bloodline-diffstat-test"
+        let script = "rm -rf $dir && mkdir -p $dir && cd $dir && git init -q && git config user.email t@t && git config user.name t && echo a > before.txt && git add . && git commit -qm before"
+        assert run_shell_capture("/tmp", script, 30).exit_code == 0
+        let base = git_head(dir)
+        assert run_diff_stat(dir, base) == ""
+        assert run_shell_capture(dir, "echo b > after.txt && git add . && git commit -qm after", 30).exit_code == 0
+        let stat = run_diff_stat(dir, base)
+        assert stat.contains("after.txt")
+        assert !stat.contains("before.txt")
+        assert run_shell_capture("/tmp", "rm -rf $dir", 30).exit_code == 0
+    }
+}
