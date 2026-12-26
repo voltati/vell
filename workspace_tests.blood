@@ -353,13 +353,15 @@ test "project environment switches cleanly between local and cloud" {
 }
 
 test "Blood asset generators produce valid animated SVGs and write assets" {
-    let hero = asset_hero_svg()
+    let hero = asset_banner(false)
     assert hero.contains("BLOODLINE")
     assert hero.contains("@keyframes ping")
     assert hero.contains("prefers-reduced-motion: reduce")
+    assert hero.contains("#b12235")
+    assert asset_banner(true).contains("#a5a39f")
     assert asset_architecture_svg().contains("BLOOD CORE")
     assert asset_streaming_svg().contains("OPTIMIZED")
-    assert asset_pixel_drop_svg().contains("shape-rendering=\"crispEdges\"")
+    assert asset_icon(false).contains("shape-rendering=\"crispEdges\"")
     provide { std.sys.Host } {
         assert regenerate_assets(".")
     }
