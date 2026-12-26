@@ -781,3 +781,48 @@ test "sent images are remembered and pasted ones are removed" {
     assert sent.contains("paste")
     assert !sent.contains("skipped")
 }
+
+priv fn read_turns(count: u64) -> Vec<LocalMessage> {
+    let msgs: Vec<LocalMessage> = [
+        LocalMessage { role: "system", content: "sys" },
+        LocalMessage { role: "user", content: "task" }
+    ]
+    for i in 0..count {
+        msgs.push(LocalMessage {
+            role: "assistant",
+            content: "",
+            tool_calls: [LocalToolCall { id: "c$i", name: "read_file", arguments: "{\"path\":\"a.blood\"}" }]
+        })
+        msgs.push(LocalMessage { role: "tool", tool_call_id: "c$i", content: "x".repeat(12000) })
+    }
+    move msgs
+}
+
+test "local token estimate counts code densely and includes the tools" {
+    let msgs: Vec<LocalMessage> = [LocalMessage { role: "user", content: "x".repeat(3000) }]
+    assert estimate_local_messages_tokens(msgs) >= 1000 + local_tools_json(false).len() / 3
+}
+
+test "compaction gets under the ceiling even when the recent results are large" {
+    for count in [3u64, 9] {
+        let msgs = read_turns(count)
+        assert compact_local_messages(mut msgs, 16384)
+        assert estimate_local_messages_tokens(msgs) < 16384 * 70 / 100
+        assert msgs[msgs.len() - 1].role == "tool"
+    }
+}
+
+test "a Blood project gets the Blood primer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/tools")?
+        std.sys.Fs.make_dir_all("/p/app")?
+        std.sys.Fs.make_dir_all("/q/src")?
+        std.sys.write_text("/h/tools/blood-primer.md", "PRIMER")?
+        std.sys.write_text("/p/app/package.blood", "")?
+        std.sys.write_text("/q/src/main.rs", "")?
+        assert blood_primer("/p", "/h").contains("PRIMER")
+        assert blood_primer("/p/app", "/h").contains("PRIMER")
+        assert blood_primer("/q", "/h") == ""
+        assert blood_primer("/p", "/nowhere") == ""
+    }
+}
