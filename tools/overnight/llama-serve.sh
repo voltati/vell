@@ -2,11 +2,13 @@
 # Bloodline llama-server launcher tuned for an 8 GB VRAM NVIDIA GPU (e.g. RTX 3070) + 31 GB RAM.
 #
 # Usage:
-#   LLAMA_MODEL=/path/to/model.gguf ./llama-serve.sh [fast-8gb|moe-8gb]
+#   LLAMA_MODEL=/path/to/model.gguf ./llama-serve.sh [fast-8gb|moe-8gb|qwen4-8gb]
 #
 # Presets:
 #   fast-8gb  (default): 7B-9B Q4_K_M fully in 8 GB VRAM, 32k context, Q8_0 KV cache
 #   moe-8gb            : 30B-A3B class sparse MoE with attention+KV in 8 GB VRAM and MoE experts in RAM
+#   qwen4-8gb          : Qwen4-35B-A3B (point LLAMA_MODEL at the first shard); experts in RAM with a
+#                        GPU cache, the n-gram table read from disk as needed
 
 set -eu
 
@@ -59,8 +61,28 @@ case "$PROFILE" in
             --jinja \
             --cache-reuse 256
         ;;
+    qwen4-8gb)
+        exec llama-server \
+            -m "$MODEL" \
+            --host "$HOST" \
+            --port "$PORT" \
+            -ngl 99 \
+            --n-cpu-moe 99 \
+            --moe-cache-fit \
+            --load-mode mmap \
+            --lazy-mode on \
+            -ot 'per_layer_token_embd=CPU' \
+            -c "${LLAMA_CTX:-32768}" \
+            -fa on \
+            -ctk q8_0 \
+            -ctv q8_0 \
+            -np 1 \
+            -t "$THREADS" \
+            --jinja \
+            --cache-reuse 256
+        ;;
     *)
-        echo "Unknown profile: $PROFILE (expected fast-8gb or moe-8gb)" >&2
+        echo "Unknown profile: $PROFILE (expected fast-8gb, moe-8gb or qwen4-8gb)" >&2
         exit 1
         ;;
 esac
