@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 190" width="960" height="190" role="img" aria-label="Blood streaming optimization comparison">
+  <style>
+    @keyframes pkt { 0% { transform: translateX(0); opacity: 0; } 12%, 88% { opacity: 1; } 100% { transform: translateX(310px); opacity: 0; } }
+    .c1 { animation: pkt 2.1s linear infinite; } .c2 { animation: pkt 2.1s linear infinite 0.7s; } .c3 { animation: pkt 2.1s linear infinite 1.4s; }
+    @media (prefers-reduced-motion: reduce) { .c1, .c2, .c3 { animation: none !important; } }
+  </style>
+  <rect width="960" height="190" fill="#0a0a0a"/><rect x="0.5" y="0.5" width="959" height="189" fill="none" stroke="#292725"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11"><text x="28" y="28" fill="#6f6b66">BEFORE</text><text x="98" y="28" fill="#f2f0eb" font-weight="600">OPTIMIZED</text><rect x="98" y="36" width="66" height="2" fill="#dc1f3a"/><text x="932" y="28" fill="#dc1f3a" text-anchor="end">blood-side fast paths</text></g>
+  <line x1="0" y1="38" x2="960" y2="38" stroke="#292725"/><line x1="480" y1="54" x2="480" y2="174" stroke="#292725"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
+    <text x="28" y="68" font-size="11" fill="#ff4057">BEFORE · full state per token</text>
+    <rect x="28" y="80" width="420" height="18" fill="#1b1415" stroke="#4a2228"/><rect x="28" y="80" width="385" height="18" fill="#5e1924"/>
+    <text x="438" y="93" font-size="10" fill="#ff8f9c" text-anchor="end">100KB+ JSON</text>
+    <text x="28" y="126" font-size="11" fill="#6f6b66">· re-encodes all projects, messages &amp; diffs</text>
+    <text x="28" y="148" font-size="11" fill="#6f6b66">· 2-3x redundant realpath/lstat per file</text>
+    <text x="512" y="68" font-size="11" fill="#84e6ae">AFTER · incremental blood events</text>
+    <rect x="512" y="80" width="420" height="18" fill="#111a14" stroke="#23452e"/><rect x="512" y="80" width="24" height="18" fill="#2f9e5b"/>
+    <rect class="c1" x="538" y="84" width="14" height="10" fill="#84e6ae"/><rect class="c2" x="538" y="84" width="10" height="10" fill="#84e6ae" opacity="0.7"/><rect class="c3" x="538" y="84" width="12" height="10" fill="#84e6ae" opacity="0.85"/>
+    <text x="922" y="93" font-size="10" fill="#84e6ae" text-anchor="end">~40B chunk</text>
+    <text x="512" y="126" font-size="11" fill="#d8d5cf">· Blood chunk/thinking/prefs/motion deltas</text>
+    <text x="512" y="148" font-size="11" fill="#d8d5cf">· zero-alloc filter + 1x resolved snapshot</text>
+  </g>
+</svg>

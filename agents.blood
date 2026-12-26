@@ -1,0 +1,1208 @@
+namespace workbench
+
+priv struct AcpModelInfo {
+    options: Vec<ModelOption> = []
+    current: str = ""
+    efforts: Vec<str> = []
+}
+
+priv struct ModelHint {
+    model: str
+    effort: str
+    reason: str
+}
+
+priv fn recommend_model(provider: str, prompt: str) -> ModelHint {
+    let is_deep = contains_ascii_ci(prompt, "architect") ||
+        contains_ascii_ci(prompt, "refactor") ||
+        contains_ascii_ci(prompt, "security") ||
+        contains_ascii_ci(prompt, "debug") ||
+        contains_ascii_ci(prompt, "plan") ||
+        contains_ascii_ci(prompt, "review") ||
+        prompt.len() > 600
+    let is_fast = !is_deep && (
+        contains_ascii_ci(prompt, "typo") ||
+        contains_ascii_ci(prompt, "rename") ||
+        contains_ascii_ci(prompt, "explain") ||
+        contains_ascii_ci(prompt, "summarize") ||
+        prompt.len() < 80
+    )
+    if is_deep {
+        return match provider {
+            "claude" => ModelHint { model: "opus", effort: "high", reason: "complex task" }
+            "gemini" => ModelHint { model: "gemini-2.5-pro", effort: "high", reason: "complex task" }
+            "codex" => ModelHint { model: "gpt-5.4", effort: "high", reason: "complex task" }
+            _ => ModelHint { model: "", effort: "high", reason: "complex task" }
+        }
+    }
+    if is_fast {
+        return match provider {
+            "claude" => ModelHint { model: "haiku", effort: "low", reason: "quick task" }
+            "gemini" => ModelHint { model: "gemini-2.5-flash", effort: "low", reason: "quick task" }
+            "codex" => ModelHint { model: "o4-mini", effort: "low", reason: "quick task" }
+            _ => ModelHint { model: "", effort: "low", reason: "quick task" }
+        }
+    }
+    match provider {
+        "claude" => ModelHint { model: "sonnet", effort: "medium", reason: "balanced task" }
+        "gemini" => ModelHint { model: "gemini-2.5-flash", effort: "medium", reason: "balanced task" }
+        "codex" => ModelHint { model: "gpt-5.3-codex", effort: "medium", reason: "balanced task" }
+        _ => ModelHint { model: "", effort: "medium", reason: "balanced task" }
+    }
+}
+
+priv fn rpc(key: str, id: u64, method: str, params: str) needs { Desktop } {
+    send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quote(method)},\"params\":$params}")
+}
+
+priv fn agent_key(project: Project) -> str { "agent:${project.root}" }
+
+priv fn sanitize_setting(raw: str, limit: u64) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > limit { return "" }
+    for i in 0..trimmed.len() {
+        let c = trimmed.byte(i)
+        if c < 32 || c == 127 { return "" }
+    }
+    move trimmed
+}
+
+priv fn preset_models(provider: str) -> ProviderModels {
+    match provider {
+        "claude" => ProviderModels {
+            provider: "claude",
+            source: "preset",
+            options: [
+                ModelOption { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high", "max"], is_default: true },
+                ModelOption { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "max"], is_default: false },
+                ModelOption { id: "haiku", label: "Haiku", efforts: ["low", "medium", "high"], is_default: false }
+            ]
+        }
+        "antigravity" => ProviderModels {
+            provider: "antigravity",
+            source: "preset",
+            options: []
+        }
+        "gemini" => ProviderModels {
+            provider: "gemini",
+            source: "preset",
+            options: [
+                ModelOption { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", efforts: ["low", "medium", "high"], is_default: true },
+                ModelOption { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", efforts: ["low", "medium", "high"], is_default: false }
+            ]
+        }
+        "opencode" => ProviderModels {
+            provider: "opencode",
+            source: "preset",
+            options: []
+        }
+        _ => ProviderModels {
+            provider: "codex",
+            source: "preset",
+            options: [
+                ModelOption { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high", "xhigh"], is_default: true },
+                ModelOption { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", efforts: ["low", "medium", "high", "xhigh"], is_default: false },
+                ModelOption { id: "o4-mini", label: "o4-mini", efforts: ["low", "medium", "high"], is_default: false }
+            ]
+        }
+    }
+}
+
+priv fn catalog_index(catalogs: Vec<ProviderModels>, provider: str) -> Option<u64> {
+    for i in 0..catalogs.len() {
+        if catalogs[i].provider == provider { return .Some(i) }
+    }
+    .None
+}
+
+priv fn store_catalog(mut catalogs: Vec<ProviderModels>, move next: ProviderModels) {
+    if catalog_index(catalogs, next.provider) is .Some(index) {
+        catalogs[index] = move next
+    } else {
+        catalogs.push(move next)
+    }
+}
+
+priv fn emit_models(catalogs: Vec<ProviderModels>, provider: str) needs { Desktop } {
+    if catalog_index(catalogs, provider) is .Some(index) {
+        emit("models", provider, std.json.encode(catalogs[index]))
+    } else {
+        emit("models", provider, std.json.encode(preset_models(provider)))
+    }
+}
+
+priv fn merge_claude_catalog(mut catalogs: Vec<ProviderModels>, model_id: str, message: std.json.Cursor) needs { Desktop } {
+    let base = if catalog_index(catalogs, "claude") is .Some(index) {
+        catalogs[index].clone()
+    } else {
+        preset_models("claude")
+    }
+    let changed = false
+    let lists = [field(message, "supported_models"), field(message, "available_models")]
+    for list in mut lists {
+        while (list.next_elem() ?? .None) is .Some(entry) {
+            let id = entry.as_str() ?? property(entry, "id")
+            if id.is_empty() { id = property(entry, "model") }
+            let label = property(entry, "displayName")
+            if label.is_empty() { label = property(entry, "name") }
+            if label.is_empty() { label = id.clone() }
+            if !id.is_empty() && !has_model_option(base.options, id) {
+                base.options.push(ModelOption { id: move id, label: move label, efforts: ["low", "medium", "high", "max"], is_default: false })
+                base.source = "live"
+                changed = true
+            }
+        }
+    }
+    if !model_id.is_empty() && !has_model_option(base.options, model_id) {
+        base.options.push(ModelOption { id: model_id.clone(), label: model_id.clone(), efforts: ["low", "medium", "high", "max"], is_default: false })
+        base.source = "live"
+        changed = true
+    }
+    if changed {
+        store_catalog(mut catalogs, move base)
+        emit_models(catalogs, "claude")
+    }
+}
+
+priv fn has_model_option(options: Vec<ModelOption>, id: str) -> bool {
+    for opt in options {
+        if opt.id == id { return true }
+    }
+    false
+}
+
+priv fn parse_codex_models(result: std.json.Cursor) -> Vec<ModelOption> {
+    let options: Vec<ModelOption> = []
+    let data = field(result, "data")
+    while (data.next_elem() ?? .None) is .Some(item) {
+        if item.bool_or("hidden", false) ?? false { continue }
+        let id = property(item, "model")
+        if id.is_empty() { id = property(item, "id") }
+        if id.is_empty() || has_model_option(options, id) { continue }
+        let label = property(item, "displayName")
+        if label.is_empty() { label = id.clone() }
+        let is_default = item.bool_or("isDefault", false) ?? false
+        let efforts: Vec<str> = []
+        let supported = field(item, "supportedReasoningEfforts")
+        while (supported.next_elem() ?? .None) is .Some(opt) {
+            let level = property(opt, "reasoningEffort")
+            if !level.is_empty() && !efforts.contains(level) { efforts.push(move level) }
+        }
+        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default })
+    }
+    move options
+}
+
+priv fn push_acp_option(mut options: Vec<ModelOption>, entry: std.json.Cursor, current: str) {
+    let id = property(entry, "value")
+    if id.is_empty() { id = property(entry, "id") }
+    if id.is_empty() || has_model_option(options, id) { return }
+    let label = property(entry, "name")
+    if label.is_empty() { label = id.clone() }
+    let is_default = !current.is_empty() && id == current
+    options.push(ModelOption { id: move id, label: move label, efforts: [], is_default: is_default })
+}
+
+priv fn parse_acp_models(result: std.json.Cursor, mut run: Connection) -> AcpModelInfo {
+    let info = AcpModelInfo {}
+    let configs = field(result, "configOptions")
+    while (configs.next_elem() ?? .None) is .Some(opt) {
+        let category = property(opt, "category")
+        let cid = property(opt, "id")
+        if category == "model" || cid == "model" {
+            run.acp_model_config_id = if !cid.is_empty() { cid.clone() } else { "model" }
+            run.acp_uses_legacy_model = false
+            info.current = property(opt, "currentValue")
+            let choices = field(opt, "options")
+            while (choices.next_elem() ?? .None) is .Some(choice) {
+                if (choice.get_field("options") ?? .None) is .Some(grouped) {
+                    let subs = grouped
+                    while (subs.next_elem() ?? .None) is .Some(sub) {
+                        push_acp_option(mut info.options, sub, info.current)
+                    }
+                } else {
+                    push_acp_option(mut info.options, choice, info.current)
+                }
+            }
+        } else if category == "thought_level" || cid == "thought_level" || cid == "effort" || cid == "reasoning_effort" {
+            run.acp_effort_config_id = cid.clone()
+            let choices = field(opt, "options")
+            while (choices.next_elem() ?? .None) is .Some(choice) {
+                let value = property(choice, "value")
+                if !value.is_empty() && !info.efforts.contains(value) { info.efforts.push(move value) }
+            }
+        }
+    }
+    if info.options.is_empty() {
+        let models = field(result, "models")
+        let current = property(models, "currentModelId")
+        if !current.is_empty() { info.current = move current }
+        let available = field(models, "availableModels")
+        while (available.next_elem() ?? .None) is .Some(entry) {
+            let id = property(entry, "modelId")
+            if id.is_empty() { id = property(entry, "id") }
+            if id.is_empty() || has_model_option(info.options, id) { continue }
+            let label = property(entry, "name")
+            if label.is_empty() { label = id.clone() }
+            let is_default = !info.current.is_empty() && id == info.current
+            info.options.push(ModelOption { id: move id, label: move label, efforts: [], is_default: is_default })
+            run.acp_uses_legacy_model = true
+        }
+    }
+    if !info.efforts.is_empty() {
+        for option in mut info.options { option.efforts = info.efforts.clone() }
+    }
+    move info
+}
+
+priv fn valid_model_token(token: str) -> bool {
+    if token.len() < 2 || token.len() > 80 { return false }
+    let has_alpha = false
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) { has_alpha = true }
+        else if !((c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 47 || c == 58) { return false }
+    }
+    has_alpha
+}
+
+priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
+    let options: Vec<ModelOption> = []
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return move options }
+    if trimmed.starts_with("[") || trimmed.starts_with("{") {
+        let bytes = std.bytes.of_str(trimmed)
+        let cursor = std.json.Cursor.new(bytes)
+        let list = if trimmed.starts_with("[") { cursor } else if (cursor.get_field("models") ?? .None) is .Some(m) { m } else { field(cursor, "data") }
+        while (list.next_elem() ?? .None) is .Some(item) {
+            let id = item.as_str() ?? property(item, "id")
+            if id.is_empty() { id = property(item, "model") }
+            if id.is_empty() || has_model_option(options, id) { continue }
+            let label = property(item, "displayName")
+            if label.is_empty() { label = property(item, "name") }
+            if label.is_empty() { label = id.clone() }
+            let is_default = item.bool_or("isDefault", false) ?? false
+            options.push(ModelOption { id: move id, label: move label, efforts: ["low", "medium", "high", "xhigh", "max"], is_default: is_default })
+        }
+        if !options.is_empty() { return move options }
+    }
+    for raw_line in trimmed.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("-") && line.ends_with("-") { continue }
+        if line.starts_with("ERROR") || line.starts_with("WARNING") || line.starts_with("Usage") ||
+            line.starts_with("Available") || line.starts_with("MODEL") || line.starts_with("Model ") ||
+            line.starts_with("I") && line.len() > 5 && line.byte(1) >= 48 && line.byte(1) <= 57 {
+            continue
+        }
+        let cleaned = line.clone()
+        let is_default = cleaned.starts_with("*") || cleaned.contains("(default)") || cleaned.contains("[default]")
+        if cleaned.starts_with("*") || cleaned.starts_with("-") {
+            cleaned = cleaned[1..cleaned.len()].clone().trim()
+        }
+        let parts = cleaned.split(" ")
+        let id = ""
+        for piece in parts {
+            let token = piece.trim()
+            if !token.is_empty() {
+                id = token.clone()
+                break
+            }
+        }
+        if !valid_model_token(id) || has_model_option(options, id) { continue }
+        let rest = if cleaned.len() > id.len() { cleaned[id.len()..cleaned.len()].clone().trim() } else { "" }
+        let label = if rest.is_empty() { id.clone() } else { "$id — $rest" }
+        options.push(ModelOption { id: move id, label: move label, efforts: ["low", "medium", "high", "xhigh", "max"], is_default: is_default })
+    }
+    move options
+}
+
+priv fn refresh_models(mut app: App, provider: str) needs { Desktop } {
+    if !is_provider(provider) { return }
+    emit_models(app.catalogs, provider)
+    let cwd = if !app.saved.selected.is_empty() { app.saved.selected.clone() } else { app.state_root.clone() }
+    if provider == "codex" {
+        for i in 0..app.saved.projects.len() {
+            if app.saved.projects[i].provider == "codex" && app.connections[i].started && app.connections[i].stage != "stopping" {
+                rpc(agent_key(app.saved.projects[i]), 10, "model/list", "{\"includeHidden\":false}")
+                return
+            }
+        }
+        if app.codex_probe_active { return }
+        if spawn("probe:codex", cwd, "lines", ["codex", "app-server"]) {
+            app.codex_probe_active = true
+            rpc("probe:codex", 1, "initialize", "{\"clientInfo\":{\"name\":\"blood-workspace\",\"title\":\"Bloodline\",\"version\":\"0.1.0\"}}")
+        }
+    } else if provider == "antigravity" {
+        if app.agy_probe_active { return }
+        app.agy_probe_log = ""
+        if spawn("probe:antigravity", cwd, "log", ["agy", "models"]) {
+            app.agy_probe_active = true
+        }
+    }
+}
+
+priv fn probe_event(mut app: App, provider: str, op: str, data: str) needs { Desktop } {
+    if provider == "codex" {
+        if op == "childLine" {
+            let bytes = std.bytes.of_str(data)
+            let message = std.json.Cursor.new(bytes)
+            let id = message.u64_or("id", 0) ?? 0
+            if (message.get_field("error") ?? .None) is .Some(_) {
+                Desktop.stop(std.bytes.of_str("probe:codex"))
+                return
+            }
+            if id == 1 {
+                send_line("probe:codex", "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}")
+                rpc("probe:codex", 10, "model/list", "{\"includeHidden\":false}")
+            } else if id == 10 {
+                let options = parse_codex_models(field(message, "result"))
+                if !options.is_empty() {
+                    store_catalog(mut app.catalogs, ProviderModels { provider: "codex", source: "live", options: move options })
+                    emit_models(app.catalogs, "codex")
+                }
+                Desktop.stop(std.bytes.of_str("probe:codex"))
+            }
+        } else if op == "childExit" {
+            app.codex_probe_active = false
+        }
+    } else if provider == "antigravity" {
+        if op == "childLog" {
+            if app.agy_probe_log.len() < 65536 { app.agy_probe_log.push(data) }
+        } else if op == "childExit" {
+            app.agy_probe_active = false
+            if data == "0" {
+                let options = parse_agy_models_output(app.agy_probe_log)
+                if !options.is_empty() {
+                    store_catalog(mut app.catalogs, ProviderModels { provider: "antigravity", source: "live", options: move options })
+                    emit_models(app.catalogs, "antigravity")
+                }
+            }
+            app.agy_probe_log = ""
+        }
+    }
+}
+
+priv fn acp_send_model(key: str, session: str, run: Connection, id: u64, model: str) needs { Desktop } {
+    if run.acp_uses_legacy_model {
+        rpc(key, id, "session/set_model", "{\"sessionId\":${quote(session)},\"modelId\":${quote(model)}}")
+    } else {
+        let config_id = if run.acp_model_config_id.is_empty() { "model" } else { run.acp_model_config_id.clone() }
+        rpc(key, id, "session/set_config_option", "{\"sessionId\":${quote(session)},\"configId\":${quote(config_id)},\"value\":${quote(model)}}")
+    }
+}
+
+priv fn acp_send_effort(key: str, session: str, run: Connection, id: u64, effort: str) needs { Desktop } {
+    if run.acp_effort_config_id.is_empty() { return }
+    rpc(key, id, "session/set_config_option", "{\"sessionId\":${quote(session)},\"configId\":${quote(run.acp_effort_config_id)},\"value\":${quote(effort)}}")
+}
+
+priv fn set_model(mut project: Project, mut run: Connection, raw_model: str, raw_effort: str) needs { Desktop } {
+    if project.running {
+        notice("Wait for the current run to finish before changing the model.")
+        return
+    }
+    let next_model = sanitize_setting(raw_model, 128)
+    let next_effort = sanitize_setting(raw_effort, 32)
+    let model_changed = next_model != project.model
+    let effort_changed = next_effort != project.effort
+    if !model_changed && !effort_changed { return }
+
+    project.model = next_model.clone()
+    project.effort = next_effort.clone()
+
+    if !run.started {
+        if !project.model.is_empty() { project.active_model = project.model.clone() }
+        else { project.active_model = "" }
+        return
+    }
+
+    let key = agent_key(project)
+    match project.provider {
+        "codex" => {
+            if !project.model.is_empty() { project.active_model = project.model.clone() }
+        }
+        "claude" => {
+            if effort_changed || project.model.is_empty() {
+                Desktop.stop(std.bytes.of_str(key))
+                run.stage = "stopping"
+                project.active_model = project.model.clone()
+                notice("Claude Code will resume with the updated model settings on your next prompt.")
+            } else if model_changed {
+                run.control_seq += 1
+                let req_id = quote("model-${run.control_seq}")
+                send_line(key, "{\"type\":\"control_request\",\"request_id\":$req_id,\"request\":{\"subtype\":\"set_model\",\"model\":${quote(project.model)}}}")
+                project.active_model = project.model.clone()
+            }
+        }
+        "antigravity" => {
+            if project.model.is_empty() && model_changed {
+                Desktop.stop(std.bytes.of_str(key))
+                run.stage = "stopping"
+                project.active_model = ""
+            } else if !project.session.is_empty() {
+                if model_changed && !project.model.is_empty() {
+                    acp_send_model(key, project.session, run, 11, project.model)
+                    project.active_model = project.model.clone()
+                }
+                if effort_changed && !project.effort.is_empty() && !run.acp_effort_config_id.is_empty() {
+                    acp_send_effort(key, project.session, run, 12, project.effort)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn start_prompt(mut project: Project, mut run: Connection, text: str) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    if text.is_empty() || project.running || project.explaining { return }
+    if run.stage == "stopping" {
+        notice("The previous agent is stopping. Try again in a moment.")
+        return
+    }
+
+    let snapshot = take_snapshot(project.root)
+    run.before = move snapshot.files
+    run.before_paths = move snapshot.known
+    run.complete_snapshot = snapshot.complete
+    run.skipped_source = snapshot.skipped
+    run.streamed = false
+    run.checks = ""
+    run.commands.clear()
+    run.prompt = text.clone()
+    run.turn = ""
+    append_message(mut project, "you", text)
+    project.running = true
+
+    let key = agent_key(project)
+    if run.started {
+        send_prompt(project, mut run)
+        return
+    }
+
+    let claude_perm = if project.access_mode == "full" { "bypassPermissions" } else { "manual" }
+    let args: Vec<str> = match project.provider {
+        "claude" => ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--permission-mode", claude_perm, "--permission-prompts", "host"]
+        "antigravity" => if project.access_mode == "full" { ["agy", "acp"] } else { ["agy", "acp", "--sandbox"] }
+        "opencode" => ["opencode", "acp"]
+        "gemini" => ["gemini", "-p", text.clone(), "--output-format", "text"]
+        _ => ["codex", "app-server"]
+    }
+    if project.provider == "claude" {
+        if !project.session.is_empty() {
+            args.push("--resume")
+            args.push(project.session.clone())
+        }
+        if !project.model.is_empty() {
+            args.push("--model")
+            args.push(project.model.clone())
+        }
+        if !project.effort.is_empty() {
+            args.push("--effort")
+            args.push(project.effort.clone())
+        }
+    }
+    if project.provider == "antigravity" && project.env_mode == "cloud" {
+        args.push("--remote-agent")
+    }
+    if project.provider == "gemini" && !project.model.is_empty() {
+        args.push("-m")
+        args.push(project.model.clone())
+    }
+    if !spawn(key, project.root, if project.provider == "gemini" { "log" } else { "lines" }, move args) {
+        append_message(mut project, "status", "Could not start ${project.provider}. Check that its CLI is installed and signed in.")
+        project.running = false
+        return
+    }
+    run.started = true
+    match project.provider {
+        "claude" => send_prompt(project, mut run)
+        "gemini" => {
+            run.stage = "active"
+            run.prompt = ""
+        }
+        "antigravity" | "opencode" => {
+            run.stage = "init"
+            rpc(key, 1, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"blood-workspace\",\"version\":\"0.1.0\"}}")
+        }
+        _ => {
+            run.stage = "init"
+            rpc(key, 1, "initialize", "{\"clientInfo\":{\"name\":\"blood-workspace\",\"title\":\"Bloodline\",\"version\":\"0.1.0\"}}")
+        }
+    }
+}
+
+priv fn send_prompt(project: Project, mut run: Connection) needs { Desktop } {
+    let key = agent_key(project)
+    let text = quote(run.prompt)
+    let session = quote(project.session)
+    run.stage = "active"
+    match project.provider {
+        "claude" => send_line(key, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$text}]}}")
+        "antigravity" | "opencode" => rpc(key, 3, "session/prompt", "{\"sessionId\":$session,\"prompt\":[{\"type\":\"text\",\"text\":$text}]}")
+        _ => {
+            let extra = ""
+            if !project.model.is_empty() { extra.push(",\"model\":${quote(project.model)}") }
+            if !project.effort.is_empty() { extra.push(",\"effort\":${quote(project.effort)}") }
+            rpc(key, 3, "turn/start", "{\"threadId\":$session,\"input\":[{\"type\":\"text\",\"text\":$text,\"text_elements\":[]}]$extra}")
+        }
+    }
+    run.prompt = ""
+}
+
+priv fn finish_turn(mut project: Project, mut run: Connection) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    if !project.running { return }
+    project.running = false
+    if run.stage != "stopping" { run.stage = "ready" }
+    run.prompt = ""
+    run.approvals.clear()
+    let after = take_snapshot(project.root)
+    set_changes(mut project, run.before, run.before_paths, after, run.complete_snapshot)
+    let cp_label = if project.messages.len() > 0 {
+        let last_user = ""
+        for msg in project.messages {
+            if msg.role == "you" { last_user = msg.text.clone() }
+        }
+        last_user
+    } else { "" }
+    save_turn_checkpoint(mut project, mut run, run.before, run.before_paths, cp_label)
+    run.before.clear()
+    run.before_paths.clear()
+    project.stats.completed_turns += 1
+    project.stats.total_files_changed += project.files.len()
+    project.stats.context_limit = default_context_limit(project.provider)
+    let turn_total = project.stats.input_tokens + project.stats.output_tokens
+    record_turn_sample(mut project.stats, turn_total)
+    if project.files.is_empty() {
+        project.summary = if run.complete_snapshot && after.complete && !run.skipped_source && !after.skipped {
+            "The agent run ended with no detected source changes."
+        } else {
+            "No changes were detected in the source files this workspace could compare."
+        }
+    } else {
+        project.summary = "${project.files.len()} changed files during the latest run. Use Explain in plain language for a summary."
+    }
+}
+
+priv fn on_agent_line(mut project: Project, mut run: Connection, mut catalogs: Vec<ProviderModels>, line: str) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    let bytes = std.bytes.of_str(line)
+    let message = std.json.Cursor.new(bytes)
+    if project.provider == "claude" { on_claude(mut project, mut run, mut catalogs, message) }
+    else if project.provider == "antigravity" || project.provider == "opencode" { on_acp(mut project, mut run, mut catalogs, message) }
+    else { on_codex(mut project, mut run, mut catalogs, message) }
+}
+
+priv fn rpc_error(mut project: Project, mut run: Connection, message: std.json.Cursor) -> bool needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    if (message.get_field("error") ?? .None) is .Some(error) {
+        let detail = property(error, "message")
+        if !detail.is_empty() { append_message(mut project, "status", detail) }
+        finish_turn(mut project, mut run)
+        return true
+    }
+    false
+}
+
+priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<ProviderModels>, message: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    let key = agent_key(project)
+    let method = property(message, "method")
+    let parameters = field(message, "params")
+    let result = field(message, "result")
+    if !method.is_empty() {
+        match method {
+            "item/agentMessage/delta" => {
+                let delta = property(parameters, "delta")
+                agent_chunk(mut project, delta)
+                emit_agent_chunk(project, delta)
+                run.streaming_only = true
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                let delta = property(parameters, "delta")
+                thinking_chunk(mut project, delta)
+                emit_thinking_chunk(project, delta)
+                run.streaming_only = true
+            }
+            "turn/started" => run.turn = property(field(parameters, "turn"), "id")
+            "thread/tokenUsage/updated" => {
+                let usage = field(parameters, "tokenUsage")
+                let total_obj = field(usage, "total")
+                let inp = total_obj.u64_or("inputTokens", 0) ?? 0
+                let out = total_obj.u64_or("outputTokens", 0) ?? 0
+                let cached = total_obj.u64_or("cachedInputTokens", 0) ?? 0
+                let ctx_win = usage.u64_or("modelContextWindow", 0) ?? 0
+                if inp > 0 { project.stats.input_tokens = inp }
+                if out > 0 { project.stats.output_tokens = out }
+                if cached > 0 { project.stats.cached_tokens = cached }
+                if ctx_win > 0 { project.stats.context_limit = ctx_win }
+                let last_total = field(usage, "last").u64_or("totalTokens", 0) ?? 0
+                if last_total > 0 { project.stats.context_used = last_total }
+            }
+            "turn/completed" => {
+                let turn = field(parameters, "turn")
+                let detail = property(field(turn, "error"), "message")
+                if !detail.is_empty() {
+                    project.stats.failed_turns += 1
+                    append_message(mut project, "status", detail)
+                }
+                finish_turn(mut project, mut run)
+            }
+            "item/started" => codex_tool(mut project, mut run, field(parameters, "item"), false)
+            "item/completed" => codex_tool(mut project, mut run, field(parameters, "item"), true)
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let title = property(parameters, "command")
+                let reason = property(parameters, "reason")
+                let label = if !title.is_empty() { title.clone() } else if !reason.is_empty() {
+                    reason.clone()
+                } else { "The agent is asking to change files." }
+                configure_approval(mut run, message, method, label, "")
+            }
+            _ => reject_unknown_rpc(key, message, method)
+        }
+        return
+    }
+    let id = message.u64_or("id", 0) ?? 0
+    if id == 0 { return }
+    if id == 10 {
+        if (message.get_field("error") ?? .None) is .None {
+            let options = parse_codex_models(result)
+            if !options.is_empty() {
+                store_catalog(mut catalogs, ProviderModels { provider: "codex", source: "live", options: move options })
+                emit_models(catalogs, "codex")
+            }
+        }
+        return
+    }
+    if rpc_error(mut project, mut run, message) {
+        if id <= 2 {
+            Desktop.stop(std.bytes.of_str(key))
+            run.stage = "stopping"
+            if !project.session.is_empty() { append_message(mut project, "status", "The prior provider session could not be opened. Use New session to continue.") }
+        }
+        return
+    }
+    match id {
+        1 => {
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}")
+            rpc(key, 10, "model/list", "{\"includeHidden\":false}")
+            run.stage = "session"
+            let cwd = quote(project.root)
+            let model_part = if !project.model.is_empty() { ",\"model\":${quote(project.model)}" } else { "" }
+            let codex_policy = match project.access_mode {
+                "full" => "\"approvalPolicy\":\"never\",\"sandbox\":\"danger-full-access\""
+                "ask-all" => "\"approvalPolicy\":\"on-request\",\"sandbox\":\"read-only\""
+                _ => "\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\""
+            }
+            let config = "\"cwd\":$cwd,$codex_policy$model_part"
+            if project.session.is_empty() { rpc(key, 2, "thread/start", "{$config}") }
+            else { rpc(key, 2, "thread/resume", "{\"threadId\":${quote(project.session)},$config}") }
+        }
+        2 => {
+            project.session = property(field(result, "thread"), "id")
+            let reported = property(result, "model")
+            if !reported.is_empty() { project.active_model = move reported }
+            else if !project.model.is_empty() { project.active_model = project.model.clone() }
+            if project.session.is_empty() {
+                append_message(mut project, "status", "Codex did not return a thread ID.")
+                finish_turn(mut project, mut run)
+            } else { send_prompt(project, mut run) }
+        }
+        3 => {
+            let turn = property(field(result, "turn"), "id")
+            if !turn.is_empty() { run.turn = move turn }
+        }
+        _ => {}
+    }
+}
+
+priv fn codex_tool(mut project: Project, mut run: Connection, item: std.json.Cursor, complete: bool) {
+    match property(item, "type") {
+        "commandExecution" => {
+            let command = property(item, "command")
+            if !complete {
+                append_message(mut project, "tool", command)
+            } else {
+                let exit = item.i64_or("exitCode", -1) ?? -1
+                let output = property(item, "aggregatedOutput")
+                let report = "$command (exit $exit)"
+                if !output.is_empty() { append_message(mut project, "tool", excerpt(output, 6000)) }
+                run.checks.push("$report\n")
+            }
+        }
+        "fileChange" => { if complete { append_message(mut project, "tool", "Applied a file change.") } }
+        "reasoning" => {
+            if complete {
+                let summary = property(item, "summary")
+                if !summary.is_empty() { thinking_chunk(mut project, summary) }
+            }
+        }
+        "collabAgentToolCall" | "subAgent" => {
+            let id = property(item, "id")
+            let role = property(item, "agent")
+            if role.is_empty() { role = "Sub-agent" }
+            let prompt = property(item, "prompt")
+            record_subagent(mut project, SubAgentUpdate {
+                id: id, role: role, prompt: prompt, status: if complete { "done" } else { "running" }
+            })
+        }
+        _ => {}
+    }
+}
+
+priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<ProviderModels>, message: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    let session = property(message, "session_id")
+    if !session.is_empty() { project.session = move session }
+    match property(message, "type") {
+        "system" => {
+            if property(message, "subtype") == "init" {
+                let reported = property(message, "model")
+                if !reported.is_empty() { project.active_model = reported.clone() }
+                merge_claude_catalog(mut catalogs, reported, message)
+            }
+        }
+        "control_response" => {
+            let resp = field(message, "response")
+            if property(resp, "subtype") == "error" {
+                let err = property(resp, "error")
+                if !err.is_empty() { notice("Claude model update: ${excerpt(err, 220)}") }
+            }
+        }
+        "stream_event" => {
+            let event = field(message, "event")
+            if property(event, "type") == "content_block_delta" {
+                let delta = field(event, "delta")
+                let dtype = property(delta, "type")
+                if dtype == "thinking_delta" {
+                    let text = property(delta, "thinking")
+                    if !text.is_empty() {
+                        thinking_chunk(mut project, text)
+                        emit_thinking_chunk(project, text)
+                        run.streaming_only = true
+                    }
+                } else {
+                    let text = property(delta, "text")
+                    if !text.is_empty() {
+                        run.streamed = true
+                        agent_chunk(mut project, text)
+                        emit_agent_chunk(project, text)
+                        run.streaming_only = true
+                    }
+                }
+            }
+        }
+        "assistant" => {
+            let cursor = field(field(message, "message"), "content")
+            while (cursor.next_elem() ?? .None) is .Some(item) {
+                let kind = property(item, "type")
+                if kind == "thinking" {
+                    let text = property(item, "thinking")
+                    if !text.is_empty() { thinking_chunk(mut project, text) }
+                }
+                if kind == "text" && !run.streamed { agent_chunk(mut project, property(item, "text")) }
+                if kind == "tool_use" {
+                    let name = property(item, "name")
+                    let input = field(item, "input")
+                    let command = property(input, "command")
+                    let label = if command.is_empty() { name.clone() } else { "$name: $command" }
+                    append_message(mut project, "tool", label)
+                    let id = property(item, "id")
+                    if name == "Task" || name == "Agent" || name == "invoke_subagent" {
+                        let role = property(input, "description")
+                        if role.is_empty() { role = property(input, "subagent_type") }
+                        if role.is_empty() { role = name.clone() }
+                        let prompt = property(input, "prompt")
+                        record_subagent(mut project, SubAgentUpdate {
+                            id: id.clone(), role: role, prompt: prompt, status: "running"
+                        })
+                    }
+                    if !id.is_empty() && !command.is_empty() { run.commands.insert(move id, move command) }
+                }
+            }
+            run.streamed = false
+        }
+        "user" => {
+            let cursor = field(field(message, "message"), "content")
+            while (cursor.next_elem() ?? .None) is .Some(item) {
+                if property(item, "type") == "tool_result" {
+                    let content = tool_result_text(field(item, "content"))
+                    if !content.is_empty() { append_message(mut project, "tool", excerpt(content, 6000)) }
+                    let id = property(item, "tool_use_id")
+                    let is_err = item.bool_or("is_error", false) ?? false
+                    subagent_finish(mut project, id, if is_err { "failed" } else { "done" })
+                    if run.commands.remove(id) is .Some(command) {
+                        let outcome = if is_err { "reported an error" } else { "returned a result" }
+                        run.checks.push("$command ($outcome)\n")
+                    }
+                }
+            }
+        }
+        "control_request" => {
+            let request = field(message, "request")
+            if property(request, "subtype") == "can_use_tool" {
+                let name = property(request, "tool_name")
+                let input = field(request, "input")
+                let command = property(input, "command")
+                let details = if command.is_empty() { property(input, "file_path") } else { move command }
+                let title = if details.is_empty() { name.clone() } else { "$name: $details" }
+                run.approvals.push(PendingApproval {
+                    id: quote(property(message, "request_id")), method: "claude",
+                    input: raw_json(input), view: allow_or_deny(title)
+                })
+            } else {
+                let id = quote(property(message, "request_id"))
+                send_line(agent_key(project), "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":$id,\"error\":\"Unsupported host request\"}}")
+            }
+        }
+        "result" => {
+            if (message.get_field("usage") ?? .None) is .Some(usage) {
+                let inp = usage.u64_or("input_tokens", 0) ?? 0
+                let out = usage.u64_or("output_tokens", 0) ?? 0
+                let cached = usage.u64_or("cache_read_input_tokens", 0) ?? 0
+                if inp > 0 { project.stats.input_tokens = inp }
+                if out > 0 { project.stats.output_tokens = out }
+                if cached > 0 { project.stats.cached_tokens = cached }
+                let total_ctx = inp + out + cached
+                if total_ctx > 0 { project.stats.context_used = total_ctx }
+            }
+            let failed = message.bool_or("is_error", false) ?? false
+            if failed {
+                project.stats.failed_turns += 1
+                let text = property(message, "result")
+                let status = if text.is_empty() { property(message, "subtype") } else { move text }
+                append_message(mut project, "status", status)
+            }
+            finish_turn(mut project, mut run)
+        }
+        _ => {}
+    }
+}
+
+priv fn tool_result_text(value: std.json.Cursor) -> str {
+    if (value.as_str() ?? "").len() > 0 { return value.as_str() ?? "" }
+    let parts = value
+    let text = ""
+    while (parts.next_elem() ?? .None) is .Some(part) {
+        let block = property(part, "text")
+        if !block.is_empty() {
+            if !text.is_empty() { text.push("\n") }
+            text.push(block)
+        }
+    }
+    move text
+}
+
+priv fn acp_continue_after_config(project: Project, mut run: Connection) needs { Desktop } {
+    if run.pending_effort_sync {
+        run.pending_effort_sync = false
+        if !project.effort.is_empty() && !run.acp_effort_config_id.is_empty() {
+            acp_send_effort(agent_key(project), project.session, run, 6, project.effort)
+            return
+        }
+    }
+    if !run.prompt.is_empty() { send_prompt(project, mut run) }
+}
+
+priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<ProviderModels>, message: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Process
+} {
+    let key = agent_key(project)
+    let method = property(message, "method")
+    let parameters = field(message, "params")
+    let result = field(message, "result")
+    if !method.is_empty() {
+        match method {
+            "session/update" => {
+                let update = field(parameters, "update")
+                match property(update, "sessionUpdate") {
+                    "agent_message_chunk" => {
+                        let text = property(field(update, "content"), "text")
+                        agent_chunk(mut project, text)
+                        emit_agent_chunk(project, text)
+                        run.streaming_only = true
+                    }
+                    "agent_thought_chunk" => {
+                        let text = property(field(update, "content"), "text")
+                        thinking_chunk(mut project, text)
+                        emit_thinking_chunk(project, text)
+                        run.streaming_only = true
+                    }
+                    "tool_call" => {
+                        let title = property(update, "title")
+                        append_message(mut project, "tool", title)
+                        let id = property(update, "toolCallId")
+                        if title.contains("subagent") || title.contains("Subagent") || title.contains("Task") {
+                            record_subagent(mut project, SubAgentUpdate {
+                                id: id.clone(), role: title, prompt: "", status: "running"
+                            })
+                        }
+                        let command = property(field(update, "rawInput"), "command")
+                        if !id.is_empty() && !command.is_empty() { run.commands.insert(move id, move command) }
+                    }
+                    "tool_call_update" => {
+                        let status = property(update, "status")
+                        if status == "completed" || status == "failed" {
+                            let title = property(update, "title")
+                            if !title.is_empty() { append_message(mut project, "tool", "$title ($status)") }
+                            let id = property(update, "toolCallId")
+                            subagent_finish(mut project, id, if status == "failed" { "failed" } else { "done" })
+                            if run.commands.remove(id) is .Some(command) { run.checks.push("$command ($status)\n") }
+                            let content = field(update, "content")
+                            while (content.next_elem() ?? .None) is .Some(item) {
+                                let text = property(field(item, "content"), "text")
+                                if !text.is_empty() { append_message(mut project, "tool", excerpt(text, 6000)) }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "session/request_permission" => {
+                let title = property(field(parameters, "toolCall"), "title")
+                let choices: Vec<Choice> = []
+                let options = field(parameters, "options")
+                while (options.next_elem() ?? .None) is .Some(option) {
+                    choices.push(Choice { label: property(option, "name"), value: property(option, "optionId") })
+                }
+                choices.push(Choice { label: "Cancel", value: "" })
+                let label = if title.is_empty() { "Antigravity requested permission." } else { move title }
+                run.approvals.push(PendingApproval {
+                    id: raw_json(field(message, "id")), method: "acp", input: "",
+                    view: ApprovalView { title: move label, options: move choices }
+                })
+            }
+            _ => reject_unknown_rpc(key, message, method)
+        }
+        return
+    }
+    let id = message.u64_or("id", 0) ?? 0
+    if id == 0 { return }
+    if id == 5 || id == 6 || id == 11 || id == 12 {
+        if (message.get_field("error") ?? .None) is .Some(err) {
+            if (id == 5 || id == 11) && !run.acp_uses_legacy_model && !project.model.is_empty() {
+                run.acp_uses_legacy_model = true
+                acp_send_model(key, project.session, run, id, project.model)
+                return
+            }
+            let detail = property(err, "message")
+            if !detail.is_empty() { notice("Model option update: ${excerpt(detail, 220)}") }
+        }
+        if id == 5 { acp_continue_after_config(project, mut run) }
+        else if id == 6 && !run.prompt.is_empty() { send_prompt(project, mut run) }
+        return
+    }
+    if rpc_error(mut project, mut run, message) {
+        if id <= 2 {
+            Desktop.stop(std.bytes.of_str(key))
+            run.stage = "stopping"
+            append_message(mut project, "status", "If the previous session is unavailable, choose New session to continue.")
+        }
+        return
+    }
+    match id {
+        1 => {
+            let capability = field(result, "agentCapabilities")
+            let can_load = capability.bool_or("loadSession", false) ?? false
+            let cwd = quote(project.root)
+            if can_load && !project.session.is_empty() {
+                rpc(key, 2, "session/load", "{\"sessionId\":${quote(project.session)},\"cwd\":$cwd,\"mcpServers\":[]}")
+            } else if project.session.is_empty() {
+                rpc(key, 2, "session/new", "{\"cwd\":$cwd,\"mcpServers\":[]}")
+            } else {
+                append_message(mut project, "status", "This Antigravity server cannot reload the previous session. Choose New session to continue.")
+                finish_turn(mut project, mut run)
+                run.stage = "stopping"
+                Desktop.stop(std.bytes.of_str(key))
+            }
+        }
+        2 => {
+            let session = property(result, "sessionId")
+            if !session.is_empty() { project.session = move session }
+            let info = parse_acp_models(result, mut run)
+            if !info.options.is_empty() {
+                store_catalog(mut catalogs, ProviderModels { provider: "antigravity", source: "live", options: move info.options })
+                emit_models(catalogs, "antigravity")
+            }
+            if !project.model.is_empty() { project.active_model = project.model.clone() }
+            else if !info.current.is_empty() { project.active_model = info.current.clone() }
+            if project.session.is_empty() {
+                append_message(mut project, "status", "Antigravity did not return a session ID.")
+                finish_turn(mut project, mut run)
+                return
+            }
+            let want_model = !project.model.is_empty() && project.model != info.current
+            let want_effort = !project.effort.is_empty() && !run.acp_effort_config_id.is_empty()
+            if want_model {
+                run.pending_effort_sync = want_effort
+                acp_send_model(key, project.session, run, 5, project.model)
+            } else if want_effort {
+                acp_send_effort(key, project.session, run, 6, project.effort)
+            } else {
+                send_prompt(project, mut run)
+            }
+        }
+        3 => finish_turn(mut project, mut run)
+        _ => {}
+    }
+}
+
+priv fn raw_json(value: std.json.Cursor) -> str {
+    let raw = value.raw() ?? []
+    std.text.from_utf8_slice(raw) ?? "null"
+}
+
+priv fn reject_unknown_rpc(key: str, message: std.json.Cursor, method: str) needs { Desktop } {
+    if (message.get_field("id") ?? .None) is .Some(id) {
+        let token = raw_json(id)
+        let description = quote("Bloodline does not support $method")
+        send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$token,\"error\":{\"code\":-32601,\"message\":$description}}")
+    }
+}
+
+priv fn allow_or_deny(title: str) -> ApprovalView {
+    ApprovalView { title: title.clone(), options: [
+        Choice { label: "Allow once", value: "allow" },
+        Choice { label: "Deny", value: "deny" }
+    ] }
+}
+
+priv fn configure_approval(mut run: Connection, message: std.json.Cursor, method: str, title: str, input: str) {
+    run.approvals.push(PendingApproval {
+        id: raw_json(field(message, "id")), method: method.clone(),
+        input: input.clone(), view: allow_or_deny(title)
+    })
+}
+
+priv fn maybe_auto_approve(project: Project, mut run: Connection) needs { Desktop } {
+    let .Some(next) = run.approvals.get_view(0) else { return }
+    if !should_auto_approve(project.access_mode, next.view.title) { return }
+    for choice in next.view.options {
+        if choice.value == "allow" || choice.value.contains("allow") || choice.value.contains("accept") {
+            let pick = choice.value.clone()
+            answer_approval(project, mut run, pick)
+            return
+        }
+    }
+}
+
+priv fn answer_approval(project: Project, mut run: Connection, option: str) needs { Desktop } {
+    let .Some(next) = run.approvals.get_view(0) else { return }
+    let allowed = [choice.value.clone() for choice in next.view.options]
+    if !allowed.contains(option) { return }
+    let .Some(approval) = run.approvals.try_remove(0) else { return }
+    let key = agent_key(project)
+    let id = approval.id
+    match approval.method {
+        "claude" => {
+            let decision = if option == "allow" {
+                "{\"behavior\":\"allow\",\"updatedInput\":${approval.input}}"
+            } else { "{\"behavior\":\"deny\",\"message\":\"Denied by the user\"}" }
+            send_line(key, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":$id,\"response\":$decision}}")
+        }
+        "acp" => {
+            let outcome = if option.is_empty() { "{\"outcome\":\"cancelled\"}" }
+                else { "{\"outcome\":\"selected\",\"optionId\":${quote(option)}}" }
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$outcome}}")
+        }
+        _ => {
+            let decision = if option == "allow" { "accept" } else { "decline" }
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"decision\":\"$decision\"}}")
+        }
+    }
+}
+
+priv fn stop_agent(project: Project, mut run: Connection) needs { Desktop } {
+    if !project.running { return }
+    let key = agent_key(project)
+    if project.provider.starts_with("api:") {
+        run.stage = "stopping"
+        Desktop.stop(std.bytes.of_str("api:${project.root}"))
+        return
+    }
+    if (project.provider == "antigravity" || project.provider == "opencode") && !project.session.is_empty() && run.stage == "active" {
+        send_line(key, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${quote(project.session)}}}")
+    } else if project.provider == "codex" && !run.turn.is_empty() {
+        rpc(key, 4, "turn/interrupt", "{\"threadId\":${quote(project.session)},\"turnId\":${quote(run.turn)}}")
+    } else {
+        run.stage = "stopping"
+        Desktop.stop(std.bytes.of_str(key))
+    }
+}
+
+priv struct SubagentLaunch {
+    role: str
+    provider: str
+    model: str
+    prompt: str
+}
+
+priv fn spawn_subagent_direct(mut app: App, index: u64, spec: SubagentLaunch) needs { Desktop } {
+    let role = sanitize_setting(spec.role, 48)
+    if role.is_empty() { role = "Worker" }
+    let prompt = excerpt(spec.prompt.trim(), 8000)
+    if prompt.is_empty() {
+        notice("Enter a task prompt for the sub-agent.")
+        return
+    }
+    let provider = spec.provider.clone()
+    if !is_provider(provider) { provider = app.saved.projects[index].provider.clone() }
+    let model = sanitize_setting(spec.model, 128)
+    app.sub_seq += 1
+    let id = "sub-${app.sub_seq}"
+    let project = app.saved.projects[index]
+    let key = "sub:$id:${project.root}"
+
+    let args: Vec<str> = match provider {
+        "claude" => ["claude", "-p", prompt.clone(), "--output-format", "text"]
+        "gemini" => ["gemini", "-p", prompt.clone(), "--output-format", "text"]
+        "antigravity" => ["agy", "-p", prompt.clone(), "--output-format", "text"]
+        "opencode" => ["opencode", "run", prompt.clone()]
+        _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", prompt.clone()]
+    }
+    if !model.is_empty() {
+        if provider == "codex" { args.push("-m"); args.push(model.clone()) }
+        else if provider != "opencode" { args.push("--model"); args.push(model.clone()) }
+    }
+    if provider.starts_with("api:") {
+        notice("Choose a CLI provider for parallel sub-agents.")
+        return
+    }
+    if !spawn(key, project.root, "log", move args) {
+        notice("Could not launch sub-agent ($provider).")
+        return
+    }
+    if app.saved.projects[index].subagents.len() >= 32 {
+        let _old = app.saved.projects[index].subagents.try_remove(0)
+    }
+    app.saved.projects[index].subagents.push(SubAgent {
+        id: id.clone(),
+        role: move role,
+        provider: move provider,
+        model: move model,
+        prompt: excerpt(prompt, 400),
+        status: "running",
+        output: "",
+        kind: "manual"
+    })
+}
+
+priv fn spawn_subagent(mut app: App, index: u64, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    spawn_subagent_direct(mut app, index, SubagentLaunch {
+        role: property(request, "role"),
+        provider: property(request, "provider"),
+        model: property(request, "model"),
+        prompt: property(request, "prompt")
+    })
+    persist(app)
+    render(app)
+    notice("Sub-agent launched.")
+}

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+pkg-config --exists gtk+-3.0 webkit2gtk-4.1 json-glib-1.0 || {
+    echo 'Install the GTK 3, WebKitGTK 4.1 and JSON-GLib development packages.' >&2
+    exit 1
+}
+mkdir -p build
+export BLOOD_WORKSPACE_CLANG="${BLOOD_WORKSPACE_CLANG:-clang}"
+export BLOOD_CC="$PWD/gtk-cc"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${TMPDIR:-/tmp}/blood-workspace-$(id -u)}"
+blood build workbench.main --release -o build/blood-workspace

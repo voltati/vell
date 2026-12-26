@@ -1,0 +1,169 @@
+namespace workbench
+
+priv fn voice_wav_path(app: App) -> str {
+    std.path.join(app.state_root, "voice-input.wav")
+}
+
+priv fn voice_txt_path(app: App) -> str {
+    std.path.join(app.state_root, "voice-input.wav.txt")
+}
+
+priv fn voice_recorder_command(wav: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env } {
+    let pw = resolve_tool("pw-record")
+    if kind(pw) == 2 || kind("/usr/bin/pw-record") == 2 {
+        let bin = if kind(pw) == 2 { pw } else { "/usr/bin/pw-record" }
+        return .Some([bin, "--rate", "16000", "--channels", "1", wav.clone()])
+    }
+    let ar = resolve_tool("arecord")
+    if kind(ar) == 2 || kind("/usr/bin/arecord") == 2 {
+        let bin = if kind(ar) == 2 { ar } else { "/usr/bin/arecord" }
+        return .Some([bin, "-f", "S16_LE", "-r", "16000", "-c", "1", wav.clone()])
+    }
+    let pa = resolve_tool("parecord")
+    if kind(pa) == 2 || kind("/usr/bin/parecord") == 2 {
+        let bin = if kind(pa) == 2 { pa } else { "/usr/bin/parecord" }
+        return .Some([bin, "--rate=16000", "--channels=1", "--file-format=wav", wav.clone()])
+    }
+    .None
+}
+
+priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env } {
+    let w_cli = resolve_tool("whisper-cli")
+    if kind(w_cli) == 2 {
+        return .Some([w_cli, "-f", wav.clone(), "-nt", "-otxt"])
+    }
+    let w_cpp = resolve_tool("whisper-cpp")
+    if kind(w_cpp) == 2 {
+        return .Some([w_cpp, "-f", wav.clone(), "-nt", "-otxt"])
+    }
+    let w_py = resolve_tool("whisper")
+    if kind(w_py) == 2 || kind("/usr/bin/whisper") == 2 {
+        let bin = if kind(w_py) == 2 { w_py } else { "/usr/bin/whisper" }
+        return .Some([bin, wav.clone(), "--model", "base", "--output_format", "txt", "--output_dir", out_dir.clone()])
+    }
+    .None
+}
+
+priv fn voice_remove(path: str) -> bool needs { Desktop, std.sys.Fs } {
+    if kind(path) != 2 { return false }
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn voice_read_transcript(path: str) -> str needs { Desktop, std.sys.Fs } {
+    if kind(path) != 2 { return "" }
+    try { std.sys.Fs.read_text(path)?.trim() } catch {
+        std.sys.IoError { .. } => app_empty_str()
+        std.Malformed { .. } => app_empty_str()
+    }
+}
+
+priv fn app_empty_str() -> str { "" }
+
+priv fn start_voice(mut app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if app.voice_recording {
+        stop_voice(mut app)
+        return
+    }
+    let wav = voice_wav_path(app)
+    let txt = voice_txt_path(app)
+    let _rw = voice_remove(wav)
+    let _rt = voice_remove(txt)
+    let .Some(args) = voice_recorder_command(wav) else {
+        emit("voiceState", "", "idle")
+        notice("No Linux audio recorder found (pw-record, arecord, or parecord).")
+        return
+    }
+    app.voice_buffer = ""
+    app.voice_pending_stt = false
+    let spec = ProcessSpec {
+        key: "voice:rec",
+        cwd: app.state_root.clone(),
+        mode: "log",
+        args: args
+    }
+    let started = Desktop.start(std.bytes.of_str(std.json.encode(spec)))
+    if started == 0 {
+        app.voice_recording = false
+        emit("voiceState", "", "idle")
+        notice("Could not start microphone recorder.")
+        return
+    }
+    app.voice_recording = true
+    emit("voiceState", "", "recording")
+    notice("Listening... click Mic or press Ctrl+M to stop and transcribe.")
+}
+
+priv fn stop_voice(mut app: App) needs { Desktop } {
+    if !app.voice_recording {
+        emit("voiceState", "", "idle")
+        return
+    }
+    app.voice_recording = false
+    app.voice_pending_stt = true
+    emit("voiceState", "", "transcribing")
+    Desktop.stop(std.bytes.of_str("voice:rec"))
+}
+
+priv fn voice_event(mut app: App, target: str, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if target == "rec" {
+        if op == "childExit" {
+            app.voice_recording = false
+            if !app.voice_pending_stt {
+                emit("voiceState", "", "idle")
+                return
+            }
+            app.voice_pending_stt = false
+            let wav = voice_wav_path(app)
+            if kind(wav) != 2 {
+                emit("voiceState", "", "idle")
+                notice("No audio captured.")
+                return
+            }
+            let .Some(stt_args) = voice_stt_command(wav, app.state_root) else {
+                emit("voiceState", "", "idle")
+                notice("Audio recorded. Install whisper-cli, whisper-cpp, or whisper for local voice-to-text.")
+                return
+            }
+            app.voice_buffer = ""
+            let spec = ProcessSpec {
+                key: "voice:stt",
+                cwd: app.state_root.clone(),
+                mode: "line",
+                args: stt_args
+            }
+            let ok = Desktop.start(std.bytes.of_str(std.json.encode(spec)))
+            if ok == 0 {
+                emit("voiceState", "", "idle")
+                notice("Could not start local speech-to-text engine.")
+            }
+        }
+        return
+    }
+    if target == "stt" {
+        if op == "childLine" || op == "childLog" {
+            if !data.trim().is_empty() {
+                if !app.voice_buffer.is_empty() { app.voice_buffer.push(" ") }
+                app.voice_buffer.push(data.trim())
+            }
+            return
+        }
+        if op == "childExit" {
+            let txt_path = voice_txt_path(app)
+            let from_file = voice_read_transcript(txt_path)
+            let transcript = if !from_file.is_empty() { from_file } else { app.voice_buffer.trim() }
+            app.voice_buffer = ""
+            emit("voiceState", "", "idle")
+            if !transcript.is_empty() {
+                emit("voiceText", app.saved.selected, transcript)
+                notice("Dictated text inserted into prompt.")
+            } else {
+                notice("No speech detected in recording.")
+            }
+            let _rw = voice_remove(voice_wav_path(app))
+            let _rt = voice_remove(txt_path)
+        }
+    }
+}

@@ -1,0 +1,185 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SwarmTemplate {
+    id: str
+    role: str
+    provider: str
+    skills: Vec<str>
+    installed_skills: Vec<str> = []
+    summary: str
+    prompt: str
+}
+
+@derive(std.Json)
+priv struct SwarmSquad {
+    id: str
+    label: str
+    desc: str
+    template_ids: Vec<str>
+}
+
+@derive(std.Json)
+priv struct SwarmCatalog {
+    templates: Vec<SwarmTemplate>
+    squads: Vec<SwarmSquad>
+}
+
+priv fn skill_file_for(project_root: str, skill_name: str) -> str needs { Desktop } {
+    if !project_root.is_empty() {
+        let agents_path = std.path.join(project_root, ".agents/skills/$skill_name/SKILL.md")
+        if kind(agents_path) == 2 { return agents_path }
+        let claude_path = std.path.join(project_root, ".claude/skills/$skill_name/SKILL.md")
+        if kind(claude_path) == 2 { return claude_path }
+    }
+    ""
+}
+
+priv fn swarm_template_catalog(project_root: str) -> SwarmCatalog needs { Desktop } {
+    let raw: Vec<SwarmTemplate> = [
+        SwarmTemplate {
+            id: "coordinator",
+            role: "Coordinator",
+            provider: "claude",
+            skills: ["blood-coding"],
+            summary: "Splits the goal into parallel slices, assigns roles, tracks blockers, and synthesizes results.",
+            prompt: "Act as Coordinator. Break the current task into independent, minimal-diff slices with clear ownership and invariants. Identify which specialist roles should run in parallel, track blockers, and produce a concise execution plan."
+        },
+        SwarmTemplate {
+            id: "designer",
+            role: "UI Designer",
+            provider: "claude",
+            skills: ["blood-ui-accessibility"],
+            summary: "Sharpens visual hierarchy, negative space, WAI-ARIA labels, keyboard focus, and cohesive 0px-radius styling.",
+            prompt: "Act as UI Designer. Review and improve the interface using a cohesive design language, crisp typographic hierarchy, negative space, high contrast, WAI-ARIA accessibility, and zero heavy blur filters. Keep changes minimal and CSP-safe."
+        },
+        SwarmTemplate {
+            id: "qa",
+            role: "Quality Check",
+            provider: "codex",
+            skills: ["blood-coding", "blood-ui-accessibility"],
+            summary: "Runs blood check, lint, unit tests, build, and smoke checks; hunts edge cases and regressions.",
+            prompt: "Act as Quality Check. Run blood check, blood lint, unit tests, build, and smoke tests. Inspect recent diffs for edge cases, regressions, and broken accessibility states. Return actionable, file-linked findings."
+        },
+        SwarmTemplate {
+            id: "reducer",
+            role: "Code Reducer",
+            provider: "codex",
+            skills: ["blood-coding"],
+            summary: "Cuts dead code, duplication, and over-engineering while keeping behavior identical and diff minimal.",
+            prompt: "Act as Code Reducer. Audit the active codebase for dead code, duplicated helpers, unnecessary abstractions, and bloated functions. Propose or apply minimal diffs that preserve all behavior and keep blood lint at 0 findings."
+        },
+        SwarmTemplate {
+            id: "perf",
+            role: "Performance",
+            provider: "codex",
+            skills: ["blood-coding", "blood-ui-accessibility"],
+            summary: "Targets hot paths, zero-allocation loops, cold start, lazy tabs, frame budget, and incremental IPC.",
+            prompt: "Act as Performance Engineer. Profile hot paths in Blood and WebKitGTK UI rendering. Look for wasted allocations, redundant full-state snapshots, non-lazy rendering, or frame-budget jank. Suggest targeted, measurable optimizations."
+        },
+        SwarmTemplate {
+            id: "motion",
+            role: "Motion Engineer",
+            provider: "claude",
+            skills: ["blood-animations", "blood-coding"],
+            summary: "Builds snappy 60 fps damped springs, easing curves, Vim motions, and reduced-motion-safe plans.",
+            prompt: "Act as Motion Engineer. Design or refine deterministic 60 fps motion using fixed-point easing curves, damped springs, and snappy Vim keyboard transitions. Ensure every animation is reduced-motion safe."
+        },
+        SwarmTemplate {
+            id: "media",
+            role: "Media Studio",
+            provider: "claude",
+            skills: ["blood-video-media", "blood-animations"],
+            summary: "Crafts bloodyframes timelines, procedural halftone SVGs, Canvas visualizers, and beat-synced QA.",
+            prompt: "Act as Media Studio specialist. Design procedural SVG/Canvas visuals or bloodyframes (bf) timelines with crisp typography, halftone shading, and deterministic frame evaluation. Provide a concise storyboard before editing."
+        },
+        SwarmTemplate {
+            id: "reviewer",
+            role: "Security & Diff",
+            provider: "codex",
+            skills: ["blood-coding"],
+            summary: "Adversarial review for injection, path traversal, unsafe shell quoting, secret leaks, and access bypasses.",
+            prompt: "Act as Security & Diff Reviewer. Perform an adversarial review of recent changes for command injection, shell quoting bugs, path traversal, secret exposure, CSP violations, and permission-mode bypasses. Return severity-ranked findings."
+        }
+    ]
+    let templates: Vec<SwarmTemplate> = []
+    for item in raw {
+        let installed: Vec<str> = []
+        for s in item.skills {
+            if !skill_file_for(project_root, s).is_empty() {
+                installed.push(s.clone())
+            }
+        }
+        templates.push(SwarmTemplate {
+            id: item.id,
+            role: item.role,
+            provider: item.provider,
+            skills: item.skills,
+            installed_skills: installed,
+            summary: item.summary,
+            prompt: item.prompt
+        })
+    }
+    let squads: Vec<SwarmSquad> = [
+        SwarmSquad {
+            id: "feature",
+            label: "Feature Squad",
+            desc: "Coordinator + UI Designer + Quality Check",
+            template_ids: ["coordinator", "designer", "qa"]
+        },
+        SwarmSquad {
+            id: "polish",
+            label: "Polish & Speed",
+            desc: "Code Reducer + Performance + Motion Engineer",
+            template_ids: ["reducer", "perf", "motion"]
+        },
+        SwarmSquad {
+            id: "audit",
+            label: "Full Audit",
+            desc: "Quality Check + Security & Diff + Performance",
+            template_ids: ["qa", "reviewer", "perf"]
+        }
+    ]
+    SwarmCatalog { templates: templates, squads: squads }
+}
+
+priv fn find_swarm_template(catalog: SwarmCatalog, template_id: str) -> Option<SwarmTemplate> {
+    for tpl in catalog.templates {
+        if tpl.id == template_id { return .Some(tpl.clone()) }
+    }
+    .None
+}
+
+priv fn find_swarm_squad(catalog: SwarmCatalog, squad_id: str) -> Option<SwarmSquad> {
+    for sq in catalog.squads {
+        if sq.id == squad_id { return .Some(sq.clone()) }
+    }
+    .None
+}
+
+priv fn build_swarm_prompt(project_root: str, tpl: SwarmTemplate, extra_task: str) -> str needs { Desktop } {
+    let prompt = tpl.prompt.clone()
+    let skill_refs: Vec<str> = []
+    for s in tpl.skills {
+        let p = skill_file_for(project_root, s)
+        if !p.is_empty() {
+            skill_refs.push("$s ($p)")
+        } else {
+            skill_refs.push(s.clone())
+        }
+    }
+    if !skill_refs.is_empty() {
+        prompt.push("\n\nRead and follow these project skills first:\n")
+        for line in skill_refs {
+            prompt.push("- ")
+            prompt.push(line)
+            prompt.push("\n")
+        }
+    }
+    let clean_task = extra_task.trim()
+    if !clean_task.is_empty() {
+        prompt.push("\nTask focus: ")
+        prompt.push(clean_task)
+    }
+    prompt
+}

@@ -1,0 +1,105 @@
+namespace workbench
+
+priv fn resolve_api_key(binding: ApiBinding) -> str needs { std.sys.Env } {
+    if !binding.api_key_env.is_empty() {
+        let from_env = std.sys.Env.var(binding.api_key_env).unwrap_or("")
+        if !from_env.is_empty() { return move from_env }
+    }
+    binding.api_key.clone()
+}
+
+priv fn trim_trailing_slash(url: str) -> str {
+    if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
+}
+
+priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: ApiBinding, text: str) needs {
+    Desktop, std.sys.Env
+} {
+    let model = if !project.model.is_empty() { project.model.clone() }
+        else if !binding.model.is_empty() { binding.model.clone() }
+        else { "gpt-4o-mini" }
+    project.active_model = model.clone()
+
+    let base = trim_trailing_slash(binding.base_url)
+    let api_key = resolve_api_key(binding)
+    let url = match binding.protocol {
+        "anthropic" => "$base/v1/messages"
+        "gemini" => "$base/v1beta/models/$model:generateContent"
+        _ => "$base/chat/completions"
+    }
+    let body = match binding.protocol {
+        "anthropic" => "{\"model\":${quote(model)},\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        "gemini" => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${quote(text)}}]}]}"
+        _ => "{\"model\":${quote(model)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+    }
+    let args: Vec<str> = ["curl", "-sS", "--max-time", "120", "-X", "POST", url, "-H", "Content-Type: application/json"]
+    if !api_key.is_empty() {
+        match binding.protocol {
+            "anthropic" => {
+                args.push("-H")
+                args.push("x-api-key: $api_key")
+                args.push("-H")
+                args.push("anthropic-version: 2023-06-01")
+            }
+            "gemini" => {
+                args.push("-H")
+                args.push("x-goog-api-key: $api_key")
+            }
+            _ => {
+                args.push("-H")
+                args.push("Authorization: Bearer $api_key")
+            }
+        }
+    }
+    args.push("-d")
+    args.push(body)
+
+    run.stage = "active"
+    if !spawn("api:${project.root}", project.root, "log", move args) {
+        append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
+        project.running = false
+    }
+}
+
+priv fn extract_api_reply(protocol: str, raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    let bytes = std.bytes.of_str(trimmed)
+    let cursor = std.json.Cursor.new(bytes)
+    if (cursor.get_field("error") ?? .None) is .Some(err) {
+        let msg = property(err, "message")
+        if !msg.is_empty() { return "API error: $msg" }
+        return "API error: ${excerpt(trimmed, 400)}"
+    }
+    match protocol {
+        "anthropic" => {
+            let content = field(cursor, "content")
+            let text = ""
+            while (content.next_elem() ?? .None) is .Some(block) {
+                let piece = property(block, "text")
+                if !piece.is_empty() { text.push(piece) }
+            }
+            if !text.is_empty() { return move text }
+        }
+        "gemini" => {
+            let candidates = field(cursor, "candidates")
+            while (candidates.next_elem() ?? .None) is .Some(cand) {
+                let parts = field(field(cand, "content"), "parts")
+                let text = ""
+                while (parts.next_elem() ?? .None) is .Some(part) {
+                    let piece = property(part, "text")
+                    if !piece.is_empty() { text.push(piece) }
+                }
+                if !text.is_empty() { return move text }
+            }
+        }
+        _ => {
+            let choices = field(cursor, "choices")
+            while (choices.next_elem() ?? .None) is .Some(choice) {
+                let msg = property(field(choice, "message"), "content")
+                if !msg.is_empty() { return move msg }
+            }
+        }
+    }
+    excerpt(trimmed, 2400)
+}

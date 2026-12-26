@@ -1,0 +1,8 @@
+build/
+.blood/
+.bctx/
+*.o
+*.log
+__pycache__/
+*.pyc
+.DS_Store

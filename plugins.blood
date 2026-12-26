@@ -1,0 +1,317 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct PluginView {
+    target: str
+    name: str
+    version: str
+    description: str
+    manifest: str
+    assets: Vec<str>
+}
+
+priv fn provider_plugin_root(root: str, provider: str) -> str {
+    let folder = if provider == "claude" { ".claude/plugins" }
+        else if provider.starts_with("api:") { ".bloodline/plugins" }
+        else { ".agents/plugins" }
+    std.path.join(root, folder)
+}
+
+priv fn install_plugin_parent(root: str, provider: str) -> Option<str> needs { Desktop, std.sys.Fs } {
+    let top = if provider == "claude" { ".claude" }
+        else if provider.starts_with("api:") { ".bloodline" }
+        else { ".agents" }
+    let top_path = std.path.join(root, top)
+    let target = provider_plugin_root(root, provider)
+    try {
+        if kind(top_path) == 0 { std.sys.Fs.create_dir_mode(top_path, 493)? }
+        if kind(top_path) != 1 { return .None }
+        if kind(target) == 0 { std.sys.Fs.create_dir_mode(target, 493)? }
+        if kind(target) != 1 { return .None }
+        return .Some(move target)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn build_plugin_manifest(name: str, version: str, description: str, enabled: bool) -> str {
+    let flag = if enabled { "true" } else { "false" }
+    "{\n  \"name\": ${quote(name)},\n  \"version\": ${quote(version)},\n  \"description\": ${quote(description)},\n  \"enabled\": $flag\n}\n"
+}
+
+priv fn parse_plugin_info(folder: str, name: str) -> PluginInfo needs { Desktop, std.sys.Fs } {
+    let manifest_path = std.path.join(folder, "plugin.json")
+    let raw = if kind(manifest_path) == 2 { std.sys.Fs.read_text(manifest_path) ?? "" } else { "" }
+    let version = "0.1.0"
+    let description = ""
+    let enabled = true
+    if !raw.is_empty() {
+        let bytes = std.bytes.of_str(raw)
+        let cursor = std.json.Cursor.new(bytes)
+        let v = property(cursor, "version")
+        if !v.is_empty() { version = move v }
+        description = property(cursor, "description")
+        enabled = cursor.bool_or("enabled", true) ?? true
+    }
+    PluginInfo {
+        name: name.clone(),
+        version: move version,
+        description: move description,
+        source: "",
+        enabled: enabled,
+        path: folder.clone()
+    }
+}
+
+priv fn list_plugins(app: App) needs { Desktop, std.sys.Fs } {
+    let .Some(index) = selected(app) else { return }
+    let project = app.saved.projects[index]
+    let folder = provider_plugin_root(project.root, project.provider)
+    let plugins: Vec<PluginInfo> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if valid_skill_name(entry.name) && kind(std.path.join(folder, entry.name)) == 1 {
+            plugins.push(parse_plugin_info(std.path.join(folder, entry.name), entry.name))
+        }
+    }
+    emit("pluginList", project.root, std.json.encode(plugins))
+}
+
+priv struct PluginPreviewInput {
+    source: str
+    name: str
+    version: str
+    description: str
+    manifest: str
+    staging: str
+}
+
+priv fn show_plugin(mut app: App, input: PluginPreviewInput) needs { Desktop, std.sys.Fs } {
+    let .Some(index) = selected(app) else {
+        clean_stage(input.staging)
+        return
+    }
+    if !valid_skill_name(input.name) {
+        clean_stage(input.staging)
+        notice("Plugin name must be lowercase letters, numbers, and single hyphens.")
+        return
+    }
+    clean_stage(app.plugin.stage_root)
+    let project = app.saved.projects[index]
+    let assets: Vec<str> = []
+    if !input.source.is_empty() {
+        for entry in std.sys.Fs.list(input.source) ?? [] {
+            if entry.name != "plugin.json" && entry.name != ".git" {
+                assets.push(entry.name.clone())
+            }
+        }
+    }
+    let target = std.path.join(provider_plugin_root(project.root, project.provider), input.name)
+    app.plugin = PluginDraft {
+        project: project.root.clone(),
+        source: input.source.clone(),
+        manifest: input.manifest.clone(),
+        name: input.name.clone(),
+        version: input.version.clone(),
+        description: input.description.clone(),
+        stage_root: input.staging.clone()
+    }
+    emit("pluginPreview", project.root, std.json.encode(PluginView {
+        target: move target,
+        name: input.name.clone(),
+        version: input.version.clone(),
+        description: input.description.clone(),
+        manifest: input.manifest.clone(),
+        assets: move assets
+    }))
+    notice("Review the plugin before installing it.")
+}
+
+priv fn draft_plugin(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let name = property(request, "name").trim()
+    let version = property(request, "version").trim()
+    if version.is_empty() { version = "0.1.0" }
+    let description = property(request, "description").trim()
+    let manifest = build_plugin_manifest(name, version, description, true)
+    show_plugin(mut app, PluginPreviewInput {
+        source: "", name: move name, version: move version, description: move description, manifest: move manifest, staging: ""
+    })
+}
+
+priv fn import_local_plugin(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
+    let original = resolve(path)
+    if original.is_empty() || kind(original) != 1 {
+        notice("Choose an existing plugin folder.")
+        return
+    }
+    let staging = temp_dir(app.state_root)
+    if staging.is_empty() {
+        notice("Could not stage the plugin folder.")
+        return
+    }
+    let budget = CopyBudget {}
+    if !copy_skill_tree(original, staging, 0, mut budget) {
+        clean_stage(staging)
+        notice("The plugin folder contains unsupported entries or exceeds the import limit.")
+        return
+    }
+    let manifest_path = std.path.join(staging, "plugin.json")
+    let raw = if kind(manifest_path) == 2 { std.sys.Fs.read_text(manifest_path) ?? "" } else { "" }
+    let folder_name = std.path.file_name(original) ?? "plugin"
+    let name = safe_binding_id(folder_name)
+    let version = "0.1.0"
+    let description = ""
+    if !raw.is_empty() {
+        let bytes = std.bytes.of_str(raw)
+        let cursor = std.json.Cursor.new(bytes)
+        let n = property(cursor, "name").trim()
+        if valid_skill_name(n) { name = move n }
+        let v = property(cursor, "version").trim()
+        if !v.is_empty() { version = move v }
+        description = property(cursor, "description").trim()
+    }
+    let manifest = if raw.is_empty() { build_plugin_manifest(name, version, description, true) } else { move raw }
+    show_plugin(mut app, PluginPreviewInput {
+        source: staging.clone(), name: move name, version: move version, description: move description, manifest: move manifest, staging: move staging
+    })
+}
+
+priv fn install_plugin(mut app: App) needs { Desktop, std.sys.Fs } {
+    let draft = app.plugin
+    if draft.name.is_empty() || draft.project != app.saved.selected { return }
+    let .Some(index) = selected(app) else { return }
+    let project = app.saved.projects[index]
+    let .Some(parent) = install_plugin_parent(draft.project, project.provider) else {
+        notice("The project plugin folder could not be opened safely.")
+        return
+    }
+    let target = std.path.join(parent, draft.name)
+    if kind(target) != 0 {
+        notice("A plugin with this name is already installed.")
+        return
+    }
+    let staging = temp_dir(parent)
+    if staging.is_empty() {
+        notice("Could not prepare the project plugin folder.")
+        return
+    }
+    if !draft.source.is_empty() {
+        let budget = CopyBudget {}
+        if !copy_skill_tree(draft.source, staging, 0, mut budget) {
+            clean_stage(staging)
+            notice("Could not copy the staged plugin.")
+            return
+        }
+    }
+    let manifest_path = std.path.join(staging, "plugin.json")
+    if kind(manifest_path) == 0 {
+        try { std.sys.write_text(manifest_path, draft.manifest)? } catch {
+            std.sys.IoError { .. } => {
+                clean_stage(staging)
+                notice("Could not write plugin.json.")
+                return
+            }
+        }
+    }
+    if Desktop.publish(std.bytes.of_str(staging), std.bytes.of_str(target)) != 1 {
+        clean_stage(staging)
+        notice("The plugin could not be installed. Existing files were kept.")
+        return
+    }
+    let stage_root = draft.stage_root.clone()
+    app.plugin = PluginDraft {}
+    clean_stage(stage_root)
+    emit("pluginInstalled", app.saved.selected, target)
+    notice("Plugin installed. Start a new session to load it if needed.")
+    list_plugins(app)
+}
+
+priv fn toggle_plugin(app: App, name: str) needs { Desktop, std.sys.Fs } {
+    if !valid_skill_name(name) { return }
+    let .Some(index) = selected(app) else { return }
+    let project = app.saved.projects[index]
+    let folder = std.path.join(provider_plugin_root(project.root, project.provider), name)
+    if kind(folder) != 1 { return }
+    let info = parse_plugin_info(folder, name)
+    let next_manifest = build_plugin_manifest(info.name, info.version, info.description, !info.enabled)
+    try { std.sys.write_text(std.path.join(folder, "plugin.json"), next_manifest)? } catch {
+        std.sys.IoError { .. } => notice("Could not update plugin state.")
+    }
+    list_plugins(app)
+}
+
+priv fn remove_plugin(app: App, name: str) needs { Desktop, std.sys.Fs } {
+    if !valid_skill_name(name) { return }
+    let .Some(index) = selected(app) else { return }
+    let project = app.saved.projects[index]
+    let folder = std.path.join(provider_plugin_root(project.root, project.provider), name)
+    if kind(folder) != 1 { return }
+    try { std.sys.Fs.remove_tree(folder)? } catch {
+        std.sys.IoError { .. } => notice("Could not remove plugin.")
+    }
+    notice("Removed plugin $name.")
+    list_plugins(app)
+}
+
+priv fn start_plugin_github_import(mut app: App, url: str) needs { Desktop, std.sys.Fs } {
+    if app.saved.selected.is_empty() { return }
+    if !app.plugin_import_dir.is_empty() && app.plugin_import_selector == "@running" {
+        notice("A plugin import is already running.")
+        return
+    }
+    let .Some(link) = parse_github(url) else {
+        notice("Enter a valid https://github.com/owner/repo link.")
+        return
+    }
+    clean_stage(app.plugin_import_dir)
+    app.plugin_import_dir = temp_dir(app.state_root)
+    if app.plugin_import_dir.is_empty() {
+        notice("Could not stage the GitHub plugin import.")
+        return
+    }
+    app.plugin_import_project = app.saved.selected.clone()
+    app.plugin_import_selector = "@running"
+    let args: Vec<str> = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+        "clone", "--depth", "1", "--no-recurse-submodules"]
+    if !link.ref.is_empty() {
+        args.push("--branch")
+        args.push(link.ref.clone())
+    }
+    args.push("--")
+    args.push(link.repo.clone())
+    args.push("repo")
+    let marker = std.path.join(app.plugin_import_dir, "selector")
+    try { std.sys.write_text(marker, link.selector)? } catch {
+        std.sys.IoError { .. } => {
+            clean_stage(app.plugin_import_dir)
+            app.plugin_import_dir = ""
+            notice("Could not save the plugin import path.")
+            return
+        }
+    }
+    if spawn("pluginImport", app.plugin_import_dir, "log", move args) {
+        notice("Downloading the GitHub plugin…")
+    } else {
+        clean_stage(app.plugin_import_dir)
+        app.plugin_import_dir = ""
+    }
+}
+
+priv fn plugin_github_import_done(mut app: App, status: str) needs { Desktop, std.sys.Fs } {
+    app.plugin_import_selector = ""
+    if status != "0" || app.plugin_import_project != app.saved.selected {
+        clean_stage(app.plugin_import_dir)
+        app.plugin_import_dir = ""
+        if status != "0" { notice("Plugin GitHub import failed. Check the link, branch, or network.") }
+        return
+    }
+    let selector = std.sys.Fs.read_text(std.path.join(app.plugin_import_dir, "selector")) ?? ""
+    let repo = std.path.join(app.plugin_import_dir, "repo")
+    let target = if selector.is_empty() { repo.clone() } else { resolve(std.path.join(repo, selector)) }
+    if target.is_empty() || (target != repo && !target.starts_with("$repo/")) {
+        clean_stage(app.plugin_import_dir)
+        app.plugin_import_dir = ""
+        notice("The plugin path is outside the downloaded repository.")
+        return
+    }
+    import_local_plugin(mut app, target)
+    clean_stage(app.plugin_import_dir)
+    app.plugin_import_dir = ""
+}

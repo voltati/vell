@@ -1,0 +1,245 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct DictEntry {
+    term: str
+    category: str
+    replaces: str
+    desc: str
+    example: str
+    score: u64 = 0
+}
+
+priv struct DictQuery {
+    text: str
+    category: str
+}
+
+priv fn dict_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn dict_contains_ci(haystack: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    let hl = hb.len()
+    let nl = nb.len()
+    if nl == 0 { return true }
+    if nl > hl { return false }
+    let limit = hl - nl + 1
+    for i in 0..limit {
+        let matched = for j in 0..nl {
+            if dict_lower(hb[i + j]) != dict_lower(nb[j]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched { return true }
+    }
+    false
+}
+
+priv fn dict_equals_ci(a: str, b: str) -> bool {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    if ab.len() != bb.len() { return false }
+    for i in 0..ab.len() {
+        if dict_lower(ab[i]) != dict_lower(bb[i]) { return false }
+    }
+    true
+}
+
+priv fn dict_split_tokens(text: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let is_sep = b == 32 || b == 44 || b == 9 || b == 10 || b == 13 || b == 47
+        if is_sep {
+            if i > start {
+                let piece = text[start..i]
+                if piece.len() >= 2 { tokens.push(piece.clone()) }
+            }
+            start = i + 1
+        }
+    }
+    if bytes.len() > start {
+        let piece = text[start..bytes.len()]
+        if piece.len() >= 2 { tokens.push(piece.clone()) }
+    }
+    tokens
+}
+
+priv fn dictionary_catalog() -> Vec<DictEntry> {
+    let items: Vec<DictEntry> = []
+
+    // UI & Visual Craft
+    items.push(DictEntry { term: "Brutalist", category: "UI", replaces: "edgy, raw, sharp, anti-corporate, boxy", desc: "Zero border-radius, exposed structural borders, stark contrast, and utilitarian typography with no decorative fluff.", example: "Give the dashboard a brutalist layout with 0px corners and hairline borders." })
+    items.push(DictEntry { term: "Editorial", category: "UI", replaces: "classy, magazine, readable, clean layout, less plain", desc: "Strong typographic hierarchy, disciplined column rhythm, generous margins, and intentional focal points like a print publication.", example: "Restyle the landing page with an editorial grid and high-contrast headings." })
+    items.push(DictEntry { term: "High-contrast", category: "UI", replaces: "readable, pop, clearer, easier to see, bold", desc: "Maximizes luminance separation between text, surfaces, borders, and focus indicators for legibility and visual punch.", example: "Use a high-contrast dark palette with crisp focus rings." })
+    items.push(DictEntry { term: "Negative space", category: "UI", replaces: "less cluttered, breathing room, cleaner, airy, less cramped", desc: "Deliberate empty space around elements so the eye locks onto primary content without visual noise.", example: "Increase negative space between cards instead of adding more borders." })
+    items.push(DictEntry { term: "Typographic hierarchy", category: "UI", replaces: "better text, clearer layout, organized look, headings", desc: "Clear size, weight, tracking, and color steps separating titles, section labels, body copy, and metadata.", example: "Establish a tighter typographic hierarchy between headers, code, and captions." })
+    items.push(DictEntry { term: "Halftone", category: "UI", replaces: "retro, textured, dithered, print look, cool art", desc: "Dots, scanlines, or ordered dithering patterns that create rich depth and texture with tiny SVG/CSS cost.", example: "Render the hero graphic with crisp monochrome halftone shading and a crimson accent." })
+    items.push(DictEntry { term: "Tactile", category: "UI", replaces: "feels good, solid, clickable, satisfying, physical", desc: "Subtle surface shifts, crisp active states, and immediate visual response that make controls feel physically responsive.", example: "Make buttons feel more tactile on hover and press without heavy drop shadows." })
+    items.push(DictEntry { term: "Monospaced", category: "UI", replaces: "code style, hacker, terminal, aligned, technical", desc: "Fixed-width typography that aligns columns, numbers, and symbols cleanly for developer tools and telemetry.", example: "Align metrics and timestamps using tabular monospaced numerals." })
+    items.push(DictEntry { term: "Visual density", category: "UI", replaces: "compact, fit more, less wasted space, pro tool", desc: "Tuned information-per-pixel ratio so power users scan more data at once without feeling overwhelmed.", example: "Increase visual density in the sidebar while keeping row labels scannable." })
+    items.push(DictEntry { term: "Cohesive design language", category: "UI", replaces: "looks like one app, polished, consistent, nothing off", desc: "Unified radii, spacing scale, border weights, color tokens, and control styling across every panel and dialog.", example: "Normalize all modals and inputs into one cohesive design language." })
+
+    // Motion & Animation
+    items.push(DictEntry { term: "Snappy", category: "Motion", replaces: "fast, responsive, instant, vim-like, zippy", desc: "Low-latency transitions with quick acceleration and short settle time (80–160ms) so UI never feels sluggish.", example: "Make tab switching snappy with a 120ms ease-out transition." })
+    items.push(DictEntry { term: "Damped spring", category: "Motion", replaces: "bouncy, natural, smooth, physical, organic", desc: "Physics-driven curve (stiffness + damping) that glides smoothly to rest with controlled or zero overshoot.", example: "Animate the drawer slide with a critically damped spring." })
+    items.push(DictEntry { term: "Ease-out", category: "Motion", replaces: "smooth stop, nice slowdown, natural ending", desc: "Starts fast and decelerates gently to rest — the best default for elements entering or settling on screen.", example: "Use an ease-out curve for modal reveals and toast notifications." })
+    items.push(DictEntry { term: "Staggered", category: "Motion", replaces: "one by one, wave, sequential, cascade", desc: "Offsets start times slightly across sibling elements (20–60ms) so lists and grids flow in with rhythm.", example: "Stagger list card entrances by 30ms per item." })
+    items.push(DictEntry { term: "Choreographed", category: "Motion", replaces: "well animated, coordinated, slick, movie-like", desc: "Synchronizes multiple elements around a single timing curve and focal beat so motion tells one clear story.", example: "Choreograph the header reveal, scanline, and telemetry fade on one timeline." })
+    items.push(DictEntry { term: "Reduced-motion safe", category: "Motion", replaces: "accessible animation, respect settings, no dizziness", desc: "Honors prefers-reduced-motion by disabling non-essential movement while preserving clear state changes.", example: "Keep all transitions reduced-motion safe with instant fallbacks." })
+    items.push(DictEntry { term: "Deterministic", category: "Motion", replaces: "exact, reproducible, no glitch, same every time", desc: "Pure-function frame evaluation where time t always produces the exact same position, color, and state.", example: "Use deterministic fixed-point frame math so scrubbing never drifts." })
+    items.push(DictEntry { term: "Micro-interaction", category: "Motion", replaces: "small polish, subtle effect, nice detail, feedback", desc: "Tiny, purposeful animation on a single control (copy tick, focus ring, toggle snap) that confirms an action.", example: "Add a subtle micro-interaction when copying a prompt snippet." })
+
+    // Code & Architecture
+    items.push(DictEntry { term: "Idempotent", category: "Code", replaces: "safe to repeat, run twice, no duplicate bug", desc: "Running the operation once or ten times produces the exact same final state with no duplicate side effects.", example: "Make the installer script idempotent so re-running it is safe." })
+    items.push(DictEntry { term: "Decoupled", category: "Code", replaces: "separate, independent, clean structure, not tangled", desc: "Minimizes direct dependencies between modules so each part can change, build, and test independently.", example: "Keep the search engine decoupled from the UI rendering layer." })
+    items.push(DictEntry { term: "Composable", category: "Code", replaces: "reusable, mix and match, building blocks, flexible", desc: "Small, well-typed primitives that combine cleanly into higher-level behavior without special cases.", example: "Design the animation helpers as composable pure functions." })
+    items.push(DictEntry { term: "Idiomatic", category: "Code", replaces: "proper, native style, fits the language, clean", desc: "Uses the language's own conventions, ownership model, and standard library instead of fighting it.", example: "Rewrite this module in idiomatic Blood 0.0.23 with zero lint findings." })
+    items.push(DictEntry { term: "Minimal diff", category: "Code", replaces: "small change, don't break things, surgical fix, touch less", desc: "Solves the exact problem with the fewest lines changed, avoiding unrelated refactors or churn.", example: "Fix the layout overflow with a minimal diff to the CSS flex rules." })
+    items.push(DictEntry { term: "Zero-allocation", category: "Code", replaces: "fast memory, no garbage, low ram, super light", desc: "Operates on borrowed views, slices, or fixed buffers on the hot path instead of allocating heap memory.", example: "Use a zero-allocation byte scan for case-insensitive matching." })
+    items.push(DictEntry { term: "Incremental", category: "Code", replaces: "update only changed, partial, fast updates, live", desc: "Sends or recomputes only the delta that changed instead of rebuilding or re-rendering the entire state.", example: "Stream incremental text chunks instead of re-sending the full snapshot." })
+    items.push(DictEntry { term: "Declarative", category: "Code", replaces: "say what not how, clean config, readable", desc: "Describes the desired structure or rule instead of step-by-step imperative mutations.", example: "Replace the manual DOM loops with a declarative state render." })
+    items.push(DictEntry { term: "Stateless", category: "Code", replaces: "no hidden state, pure, predictable, simple", desc: "Output depends strictly on inputs with no hidden mutable fields carried across calls.", example: "Keep the easing evaluator stateless so frames can render out of order." })
+    items.push(DictEntry { term: "Bounded", category: "Code", replaces: "limited, capped, safe size, won't blow up", desc: "Enforces explicit limits on memory, retries, results, or time so worst-case inputs cannot hang the app.", example: "Return bounded search results capped at 40 entries." })
+    items.push(DictEntry { term: "Canonical", category: "Code", replaces: "single source of truth, standard, official", desc: "One authoritative representation or code path that everything else derives from to prevent drift.", example: "Keep state schema canonical in model.blood and derive JSON from it." })
+    items.push(DictEntry { term: "Atomic", category: "Code", replaces: "all or nothing, safe save, no corrupt file", desc: "Writes to a temp file and renames (or commits as one unit) so failures never leave half-written state.", example: "Use atomic staged writes when installing the desktop launcher." })
+
+    // Debugging & Reliability
+    items.push(DictEntry { term: "Root-cause", category: "Debug", replaces: "real fix, actual problem, not bandaid, deep fix", desc: "Fixes the underlying defect causing the failure rather than masking the symptom with a workaround.", example: "Find the root-cause of the overflow instead of hiding it with overflow:hidden." })
+    items.push(DictEntry { term: "Invariant", category: "Debug", replaces: "always true, rule, guarantee, must never break", desc: "A condition that must hold before and after every operation; violations reveal bugs immediately.", example: "Assert the invariant that inner and outer doors are never both open." })
+    items.push(DictEntry { term: "Regression", category: "Debug", replaces: "broke again, used to work, came back", desc: "A bug where previously working behavior broke after a newer change; always lock with a test.", example: "Add a smoke test to prevent this resize regression." })
+    items.push(DictEntry { term: "Edge case", category: "Debug", replaces: "weird input, rare bug, corner case, empty", desc: "Boundary or unusual input (empty string, huge window, shrunk viewport, Unicode) that breaks naive code.", example: "Handle edge cases like empty queries and single-character tokens." })
+    items.push(DictEntry { term: "Fail-fast", category: "Debug", replaces: "catch early, clear error, don't hide bug", desc: "Detects invalid state immediately and surfaces a clear error instead of silently continuing corrupted.", example: "Fail-fast with an explicit message if the desktop file is unmanaged." })
+    items.push(DictEntry { term: "Graceful degradation", category: "Debug", replaces: "fallback, still works, backup plan, safe fail", desc: "Keeps core functionality working when an optional tool, font, or network feature is missing.", example: "Apply graceful degradation when Nerd Fonts or bf are not installed." })
+    items.push(DictEntry { term: "Observable", category: "Debug", replaces: "easy to debug, logs, visible, trackable", desc: "Emits clear status, logs, or telemetry so you can see exactly what failed and why without guessing.", example: "Make background child exits observable in launcher.log." })
+    items.push(DictEntry { term: "Race condition", category: "Debug", replaces: "timing bug, random crash, sometimes fails", desc: "Defect caused by two async events executing in an unexpected order, producing flaky behavior.", example: "Check for a race condition between tab switching and streaming chunks." })
+
+    // Performance & Optimization
+    items.push(DictEntry { term: "Hot path", category: "Perf", replaces: "runs a lot, bottleneck, slow loop, critical code", desc: "The frequently executed code path where small per-call savings produce the biggest real-world speedup.", example: "Avoid JSON re-encoding on the streaming chunk hot path." })
+    items.push(DictEntry { term: "Cold start", category: "Perf", replaces: "startup time, slow open, first launch", desc: "Time from launching the binary until the UI is interactive and ready for input.", example: "Keep cold start fast by loading non-visible tabs lazily." })
+    items.push(DictEntry { term: "Lazy-loaded", category: "Perf", replaces: "load later, on demand, skip hidden", desc: "Defers expensive work (rendering, probing, reading files) until the user actually opens that view.", example: "Make analytics charts lazy-loaded when switching to the Stats tab." })
+    items.push(DictEntry { term: "Memoized", category: "Perf", replaces: "remember result, cache it, don't redo", desc: "Caches the result of a pure calculation for the same inputs so repeated calls return instantly.", example: "Keep applyPrefs memoized so unchanged prefs skip DOM writes." })
+    items.push(DictEntry { term: "Frame budget", category: "Perf", replaces: "60fps, smooth scroll, laggy, jank, stutter", desc: "The ~16.6ms window available per frame at 60 fps; work exceeding it causes visible stutter (jank).", example: "Stay well within the 16ms frame budget by avoiding CSS blur filters." })
+    items.push(DictEntry { term: "Non-blocking", category: "Perf", replaces: "don't freeze, responsive ui, async, background", desc: "Runs slow I/O or subprocesses off the UI loop so typing, scrolling, and clicks never freeze.", example: "Keep CLI model probing non-blocking on the background pipe." })
+    items.push(DictEntry { term: "Debounced", category: "Perf", replaces: "wait till stop typing, fewer calls, throttle", desc: "Delays firing a search or save until input pauses briefly (e.g. 80–200ms) to avoid wasted work.", example: "Keep project-wide search debounced while typing." })
+
+    // UX & Accessibility
+    items.push(DictEntry { term: "Affordance", category: "UX", replaces: "obvious, looks clickable, clear control", desc: "Visual cue that instantly communicates how a user can interact with a control without reading docs.", example: "Add a stronger hover affordance on the draggable splitter handle." })
+    items.push(DictEntry { term: "Discoverable", category: "UX", replaces: "easy to find, hidden feature, noticeable", desc: "Features are visible in logical places (command palette, tooltips, labels) without needing to memorize secrets.", example: "Make the Prompt Dictionary discoverable from both the toolbar and Ctrl+P." })
+    items.push(DictEntry { term: "Scannable", category: "UX", replaces: "easy to skim, quick read, clear list", desc: "Structured with short labels, bold anchors, and whitespace so users extract key info in a second.", example: "Format results so the upgraded word and description are scannable." })
+    items.push(DictEntry { term: "Keyboard-first", category: "UX", replaces: "shortcuts, no mouse, fast typing, vim", desc: "Every core workflow works smoothly via keyboard shortcuts, tab order, Enter, and Escape.", example: "Keep the dictionary dialog keyboard-first with instant input focus." })
+    items.push(DictEntry { term: "Progressive disclosure", category: "UX", replaces: "less overwhelming, hide advanced, simple first", desc: "Shows the essentials up front and reveals advanced options only when the user expands or asks for them.", example: "Use progressive disclosure for API headers and advanced model flags." })
+    items.push(DictEntry { term: "Empty state", category: "UX", replaces: "blank screen, nothing here, first open", desc: "Helpful, intentional view shown when there is no data yet, guiding the user toward the next action.", example: "Design a helpful empty state with starter suggestions." })
+    items.push(DictEntry { term: "Cognitive load", category: "UX", replaces: "confusing, too much info, overwhelming, brain fog", desc: "Total mental effort required to read and use a screen; lower it by removing duplicate labels and noise.", example: "Cut cognitive load by grouping controls by task instead of tool." })
+
+    // Prompting & Tone
+    items.push(DictEntry { term: "Concise", category: "Tone", replaces: "short, brief, no fluff, to the point", desc: "Maximum useful information in minimal words, cutting filler intros, disclaimers, and repetition.", example: "Give a concise summary of changes and test results only." })
+    items.push(DictEntry { term: "Actionable", category: "Tone", replaces: "useful, tell me what to do, practical, concrete", desc: "Produces specific next steps, exact commands, or concrete edits rather than vague advice.", example: "Return actionable review findings with file names and line numbers." })
+    items.push(DictEntry { term: "Pragmatic", category: "Tone", replaces: "realistic, simple, gets it done, no overengineering", desc: "Favors simple, maintainable solutions that ship today over theoretical perfection.", example: "Take a pragmatic approach and reuse the existing IPC channel." })
+    items.push(DictEntry { term: "Opinionated", category: "Tone", replaces: "pick one, best choice, decide for me, recommend", desc: "Recommends one clear best option with brief reasoning instead of dumping five uncommitted alternatives.", example: "Give an opinionated recommendation for the layout breakpoint." })
+    items.push(DictEntry { term: "Trade-off analysis", category: "Tone", replaces: "pros and cons, compare options, decide", desc: "Explicitly weighs speed, complexity, reliability, and maintenance cost across competing options.", example: "Do a brief trade-off analysis before committing to a cache design." })
+    items.push(DictEntry { term: "Adversarial review", category: "Tone", replaces: "break it, find flaws, red team, hard critique", desc: "Reviews a plan or diff actively looking for edge cases, security holes, and hidden assumptions.", example: "Perform an adversarial review of the shell quoting in install.sh." })
+    items.push(DictEntry { term: "First-principles", category: "Tone", replaces: "from scratch, why, real math, deep thinking", desc: "Breaks a problem down to fundamental constraints before proposing a solution instead of copying patterns.", example: "Reason from first-principles about the WebKitGTK layout bug." })
+    items.push(DictEntry { term: "Spec-driven", category: "Tone", replaces: "exact rules, clear requirements, no guessing", desc: "Defines exact inputs, outputs, invariants, and edge cases up front before writing implementation code.", example: "Keep the implementation spec-driven and match the JSON schema exactly." })
+
+    // Writing & Docs
+    items.push(DictEntry { term: "Plain-spoken", category: "Writing", replaces: "simple english, no jargon, human, clear", desc: "Direct, everyday language that reads naturally without buzzwords or stiff corporate phrasing.", example: "Write the onboarding copy in a plain-spoken, helpful voice." })
+    items.push(DictEntry { term: "Changelog-style", category: "Writing", replaces: "bullet summary, what changed, release notes", desc: "Terse grouped bullets (Added, Fixed, Changed) optimized for fast post-work scanning.", example: "Summarize the diff in changelog-style bullets." })
+    items.push(DictEntry { term: "Punchy", category: "Writing", replaces: "memorable, catchy, strong, bold copy", desc: "Short, rhythmic phrasing with active verbs that lands immediately and holds attention.", example: "Rewrite the hero tagline to be punchy and under ten words." })
+    items.push(DictEntry { term: "Grounded", category: "Writing", replaces: "honest, verified, real facts, no bs", desc: "Every claim is backed by actual tool output, file contents, or measurements — no guessing.", example: "Keep the final status grounded in verified test output." })
+
+    // Media & Video
+    items.push(DictEntry { term: "Kinetic typography", category: "Media", replaces: "moving text, cool titles, lyric video, text animation", desc: "Animated type where weight, scale, tracking, and position move expressively with rhythm or meaning.", example: "Build a 4-second kinetic typography intro using bloodyframes." })
+    items.push(DictEntry { term: "Beat-synced", category: "Media", replaces: "on beat, music match, rhythm animation", desc: "Locks cuts, pulses, and spring impulses to exact audio timestamps or BPM intervals.", example: "Make the ECG pulse and scene cuts beat-synced at 120 BPM." })
+    items.push(DictEntry { term: "Parallax", category: "Media", replaces: "3d depth, layered scroll, background slower", desc: "Moves foreground, midground, and background layers at different speeds to create depth.", example: "Add subtle horizontal parallax between the grid and halftone sphere." })
+    items.push(DictEntry { term: "Storyboard", category: "Media", replaces: "scene plan, shot list, video outline", desc: "Ordered breakdown of key beats, duration, camera/motion cues, and transitions before coding frames.", example: "Draft a 3-scene storyboard before writing the bloodyframes timeline." })
+    items.push(DictEntry { term: "Procedural", category: "Media", replaces: "generated by code, math art, algorithmic", desc: "Visuals built dynamically from algorithms and parameters rather than static hand-drawn bitmaps.", example: "Generate the halftone droplet procedurally in pure Blood." })
+    items.push(DictEntry { term: "Diegetic", category: "Media", replaces: "in-world ui, fits the theme, authentic graphic", desc: "Graphics and readouts that feel native to the world of the app (e.g., ECG, telemetry, lab monitors).", example: "Style usage metrics as diegetic blood-anatomy telemetry." })
+
+    items
+}
+
+priv fn score_entry(item: DictEntry, query: DictQuery, tokens: Vec<str>) -> u64 {
+    if !query.category.is_empty() && !dict_equals_ci(query.category, "all") {
+        if !dict_equals_ci(item.category, query.category) { return 0 }
+    }
+    let q = query.text
+    if q.is_empty() { return 1 }
+
+    let score: u64 = 0
+    if dict_equals_ci(item.term, q) {
+        score = score + 120
+    } else if dict_contains_ci(item.term, q) {
+        score = score + 70
+    }
+    if dict_contains_ci(item.replaces, q) {
+        score = score + 65
+    }
+    if dict_contains_ci(item.category, q) {
+        score = score + 30
+    }
+    if dict_contains_ci(item.desc, q) {
+        score = score + 20
+    }
+    if dict_contains_ci(item.example, q) {
+        score = score + 10
+    }
+
+    for t in tokens {
+        if dict_contains_ci(item.term, t) {
+            score = score + 25
+        } else if dict_contains_ci(item.replaces, t) {
+            score = score + 22
+        } else if dict_contains_ci(item.category, t) {
+            score = score + 8
+        } else if dict_contains_ci(item.desc, t) {
+            score = score + 6
+        }
+    }
+    score
+}
+
+priv fn search_dictionary(query: DictQuery) -> Vec<DictEntry> {
+    let all = dictionary_catalog()
+    let tokens = dict_split_tokens(query.text)
+    let matches: Vec<DictEntry> = []
+    for item in all {
+        let s = score_entry(item, query, tokens)
+        if s > 0 {
+            let scored = DictEntry {
+                term: item.term,
+                category: item.category,
+                replaces: item.replaces,
+                desc: item.desc,
+                example: item.example,
+                score: s
+            }
+            matches.push(scored)
+        }
+    }
+    // Simple insertion sort descending by score (catalog is small, ~70 entries)
+    let n = matches.len()
+    if n > 1 {
+        for i in 1..n {
+            let key = matches[i].clone()
+            let j = i
+            while j > 0 && matches[j - 1].score < key.score {
+                matches[j] = matches[j - 1].clone()
+                j = j - 1
+            }
+            matches[j] = key
+        }
+    }
+    matches.slice(0, std.num.min(matches.len(), 40))
+}
+
+priv fn dictionary_categories() -> Vec<str> {
+    ["All", "UI", "Motion", "Code", "Debug", "Perf", "UX", "Tone", "Writing", "Media"]
+}

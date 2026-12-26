@@ -1,0 +1,397 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct SkillView {
+    target: str
+    content: str
+    assets: Vec<str>
+}
+
+@derive(Copy)
+priv struct CopyBudget {
+    files: u64 = 0
+    bytes: u64 = 0
+}
+
+priv struct GithubSkill {
+    repo: str
+    ref: str
+    selector: str
+}
+
+priv fn lower_alnum(value: u8) -> bool {
+    (value >= 97 && value <= 122) || (value >= 48 && value <= 57)
+}
+
+priv fn valid_skill_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.ends_with("-") || name.contains("--") {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c != 45 && !lower_alnum(c) { return false }
+    }
+    true
+}
+
+priv fn valid_remote_piece(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.starts_with("-") || name.len() > 200 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !lower_alnum(c) && !(c >= 65 && c <= 90) && c != 45 && c != 95 && c != 46 { return false }
+    }
+    true
+}
+
+priv fn parse_github(url: str) -> Option<GithubSkill> {
+    let prefix = "https://github.com/"
+    if !url.starts_with(prefix) { return .None }
+    let rest = url[prefix.len()..url.len()].clone()
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let parts = rest.split("/")
+    if parts.len() < 2 { return .None }
+    for piece in parts {
+        if !valid_remote_piece(piece) { return .None }
+    }
+    let repo = "https://github.com/${parts[0]}/${parts[1]}"
+    if parts.len() == 2 { return .Some(GithubSkill { repo: move repo, ref: "", selector: "" }) }
+    if parts.len() < 4 || (parts[2] != "tree" && parts[2] != "blob") { return .None }
+    let ref = parts[3].clone()
+    let remaining = parts.slice(4, parts.len())
+    if parts[2] == "blob" {
+        if remaining.is_empty() || remaining[remaining.len() - 1] != "SKILL.md" { return .None }
+        let _file = remaining.pop() ?? ""
+    }
+    .Some(GithubSkill { repo: move repo, ref: move ref, selector: std.text.join(remaining, "/") })
+}
+
+priv fn trim_quotes(value: str) -> str {
+    if value.len() > 1 {
+        if (value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'")) {
+            return value[1..value.len() - 1].clone()
+        }
+    }
+    value.clone()
+}
+
+priv fn skill_name(content: str) -> str {
+    let lines = content.lines()
+    if lines.len() < 4 || lines[0].trim() != "---" { return "" }
+    let name = ""
+    let has_description = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.trim() == "---" {
+            if valid_skill_name(name) && has_description { return move name }
+            return ""
+        }
+        if line.starts_with("name:") { name = trim_quotes(line[5..line.len()].clone().trim()) }
+        if line.starts_with("description:") {
+            let description = line[12..line.len()].clone().trim()
+            has_description = !description.is_empty() && description != "\"\"" && description != "''"
+        }
+    }
+    ""
+}
+
+priv fn provider_skill_root(root: str, provider: str) -> str {
+    let folder = if provider == "claude" { ".claude/skills" } else { ".agents/skills" }
+    std.path.join(root, folder)
+}
+
+priv fn install_parent(root: str, provider: str) -> Option<str> needs { Desktop, std.sys.Fs } {
+    let folder = if provider == "claude" { ".claude" } else { ".agents" }
+    let path = std.path.join(root, folder)
+    let target = provider_skill_root(root, provider)
+    try {
+        if kind(path) == 0 { std.sys.Fs.create_dir_mode(path, 493)? }
+        if kind(path) != 1 { return .None }
+        if kind(target) == 0 { std.sys.Fs.create_dir_mode(target, 493)? }
+        if kind(target) != 1 { return .None }
+        return .Some(move target)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn copy_skill_tree(source: str, target: str, depth: u64, mut budget: CopyBudget) -> bool needs {
+    Desktop, std.sys.Fs
+} {
+    if depth > 12 { return false }
+    try {
+        let entries = std.sys.Fs.list(source)?
+        for item in entries {
+            if item.name == ".git" { continue }
+            let original = std.path.join(source, item.name)
+            let copy = std.path.join(target, item.name)
+            match kind(original) {
+                1 => {
+                    std.sys.Fs.create_dir_mode(copy, 493)?
+                    if !copy_skill_tree(original, copy, depth + 1, mut budget) { return false }
+                }
+                2 => {
+                    let stat = std.sys.Fs.stat(original)?
+                    budget.files += 1
+                    if budget.files > 220 || stat.len > 4000000 || budget.bytes + stat.len > 16000000 { return false }
+                    budget.bytes += stat.len
+                    let _copied = std.sys.Fs.copy_file_with(original, copy, std.sys.CopyOptions {})?
+                }
+                _ => return false
+            }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn clean_stage(path: str) needs { std.sys.Fs, Desktop } {
+    if !path.is_empty() {
+        try { std.sys.Fs.remove_tree(path)? } catch {
+            std.sys.IoError { .. } => notice("Could not remove temporary skill files.")
+        }
+    }
+}
+
+priv fn show_skill(mut app: App, source: str, content: str, staging: str) needs { Desktop, std.sys.Fs } {
+    let .Some(index) = selected(app) else {
+        clean_stage(staging)
+        return
+    }
+    let name = skill_name(content)
+    if name.is_empty() || content.len() > 250000 {
+        notice("A skill needs a valid name and description in SKILL.md.")
+        clean_stage(staging)
+        return
+    }
+    clean_stage(app.skill.stage_root)
+    let project = app.saved.projects[index]
+    let assets: Vec<str> = []
+    if !source.is_empty() {
+        let entries = std.sys.Fs.list(source) ?? []
+        for entry in entries {
+            if entry.name != "SKILL.md" { assets.push(entry.name.clone()) }
+        }
+    }
+    let target = std.path.join(provider_skill_root(project.root, project.provider), name)
+    app.skill = SkillDraft { project: project.root.clone(), provider: project.provider.clone(), source: source.clone(),
+        content: content.clone(), name: move name, stage_root: staging.clone() }
+    emit("skillPreview", project.root, std.json.encode(SkillView { target: move target, content: content.clone(), assets: move assets }))
+    notice("Review the skill before installing it.")
+}
+
+priv fn import_local(mut app: App, path: str, folder: bool) needs { Desktop, std.sys.Fs } {
+    let original = resolve(path)
+    if original.is_empty() || kind(original) != (if folder { 1 } else { 2 }) {
+        notice("The selected skill could not be opened.")
+        return
+    }
+    let file = if folder { std.path.join(original, "SKILL.md") } else { original.clone() }
+    if kind(file) != 2 || !file.ends_with("/SKILL.md") {
+        notice("Choose a SKILL.md file or a folder containing one.")
+        return
+    }
+    let staging = if folder { temp_dir(app.state_root) } else { "" }
+    if folder && staging.is_empty() {
+        notice("Could not stage the skill folder.")
+        return
+    }
+    if folder {
+        let budget = CopyBudget {}
+        if !copy_skill_tree(original, staging, 0, mut budget) {
+            clean_stage(staging)
+            notice("The skill folder contains unsupported entries or exceeds the import limit.")
+            return
+        }
+    }
+    let entry = if folder { std.path.join(staging, "SKILL.md") } else { move file }
+    let metadata = try { std.sys.Fs.stat(entry)? } catch {
+        std.sys.IoError { .. } => {
+            clean_stage(staging)
+            notice("Could not read the skill.")
+            return
+        }
+    }
+    if metadata.len > 250000 {
+        clean_stage(staging)
+        notice("SKILL.md exceeds the import limit.")
+        return
+    }
+    let content = std.sys.Fs.read_text(entry) ?? ""
+    show_skill(mut app, staging, content, staging)
+}
+
+priv fn draft_skill(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let name = property(request, "name").trim()
+    let description = property(request, "description").trim()
+    let body = property(request, "data").trim()
+    if !valid_skill_name(name) || description.is_empty() || description.len() > 1024 || body.is_empty() {
+        notice("Enter a lowercase hyphenated name, a description and instructions.")
+        return
+    }
+    let desc = quote(description)
+    let content = "---\nname: $name\ndescription: $desc\n---\n\n$body\n"
+    show_skill(mut app, "", content, "")
+}
+
+priv fn install_skill(mut app: App) needs { Desktop, std.sys.Fs } {
+    let draft = app.skill
+    if draft.name.is_empty() || draft.project != app.saved.selected { return }
+    let .Some(index) = selected(app) else { return }
+    if app.saved.projects[index].provider != draft.provider {
+        notice("The selected agent changed. Preview the skill again for this agent.")
+        return
+    }
+    let .Some(parent) = install_parent(draft.project, draft.provider) else {
+        notice("The project skill folder could not be opened safely.")
+        return
+    }
+    let target = std.path.join(parent, draft.name)
+    if kind(target) != 0 {
+        notice("A skill with this name already exists in the project.")
+        return
+    }
+    let staging = temp_dir(parent)
+    if staging.is_empty() {
+        notice("Could not prepare the project skill folder.")
+        return
+    }
+    if !draft.source.is_empty() {
+        let budget = CopyBudget {}
+        if !copy_skill_tree(draft.source, staging, 0, mut budget) {
+            clean_stage(staging)
+            notice("Could not copy the staged skill.")
+            return
+        }
+    } else {
+        try { std.sys.write_text(std.path.join(staging, "SKILL.md"), draft.content)? } catch {
+            std.sys.IoError { .. } => {
+                clean_stage(staging)
+                notice("Could not write SKILL.md.")
+                return
+            }
+        }
+    }
+    if Desktop.publish(std.bytes.of_str(staging), std.bytes.of_str(target)) != 1 {
+        clean_stage(staging)
+        notice("The skill could not be installed. Existing files were kept.")
+        return
+    }
+    let stage_root = draft.stage_root.clone()
+    app.skill = SkillDraft {}
+    clean_stage(stage_root)
+    emit("skillInstalled", app.saved.selected, target)
+    notice("Skill installed. Start a new agent session if it has not refreshed project skills.")
+    list_skills(app)
+}
+
+priv fn list_skills(app: App) needs { std.sys.Fs, Desktop } {
+    let .Some(index) = selected(app) else { return }
+    let project = app.saved.projects[index]
+    let folder = provider_skill_root(project.root, project.provider)
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if valid_skill_name(entry.name) && kind(std.path.join(std.path.join(folder, entry.name), "SKILL.md")) == 2 {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    emit("skillList", project.root, std.json.encode(names))
+}
+
+priv fn start_github_import(mut app: App, url: str) needs { Desktop, std.sys.Fs } {
+    if app.saved.selected.is_empty() { return }
+    if !app.import_dir.is_empty() && app.import_selector == "@running" {
+        notice("A GitHub import is already running.")
+        return
+    }
+    let .Some(link) = parse_github(url) else {
+        notice("Enter a GitHub repository, skill folder, or SKILL.md link.")
+        return
+    }
+    clean_stage(app.import_dir)
+    app.import_dir = temp_dir(app.state_root)
+    if app.import_dir.is_empty() {
+        notice("Could not stage the GitHub import.")
+        return
+    }
+    app.import_project = app.saved.selected.clone()
+    app.import_selector = "@running"
+    let args: Vec<str> = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+        "clone", "--depth", "1", "--no-recurse-submodules"]
+    if !link.ref.is_empty() {
+        args.push("--branch")
+        args.push(link.ref.clone())
+    }
+    args.push("--")
+    args.push(link.repo.clone())
+    args.push("repo")
+    let marker = std.path.join(app.import_dir, "selector")
+    try { std.sys.write_text(marker, link.selector)? } catch {
+        std.sys.IoError { .. } => {
+            clean_stage(app.import_dir)
+            app.import_dir = ""
+            notice("Could not save the import path.")
+            return
+        }
+    }
+    if spawn("skillImport", app.import_dir, "log", move args) {
+        notice("Downloading the GitHub skill files…")
+    } else {
+        clean_stage(app.import_dir)
+        app.import_dir = ""
+    }
+}
+
+priv fn discover_skills(repo: str, relative: str, depth: u64, mut candidates: Vec<str>) needs { Desktop, std.sys.Fs } {
+    if depth > 7 || candidates.len() >= 50 { return }
+    let folder = if relative.is_empty() { repo.clone() } else { std.path.join(repo, relative) }
+    if kind(std.path.join(folder, "SKILL.md")) == 2 {
+        candidates.push(if relative.is_empty() { "." } else { relative.clone() })
+        return
+    }
+    for item in std.sys.Fs.list(folder) ?? [] {
+        if item.name != ".git" && item.name != "node_modules" {
+            let path = if relative.is_empty() { item.name.clone() } else { std.path.join(relative, item.name) }
+            if kind(std.path.join(repo, path)) == 1 { discover_skills(repo, path, depth + 1, mut candidates) }
+        }
+    }
+}
+
+priv fn import_candidate(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
+    if app.import_dir.is_empty() || app.saved.selected != app.import_project { return }
+    let repo = std.path.join(app.import_dir, "repo")
+    let candidate = resolve(std.path.join(repo, path))
+    if candidate.is_empty() || (candidate != repo && !candidate.starts_with("$repo/")) {
+        notice("The skill path is outside the downloaded repository.")
+        return
+    }
+    import_local(mut app, candidate, true)
+    clean_stage(app.import_dir)
+    app.import_dir = ""
+    emit("skillCandidates", app.saved.selected, "[]")
+}
+
+priv fn github_import_done(mut app: App, status: str) needs { Desktop, std.sys.Fs } {
+    app.import_selector = ""
+    if status != "0" || app.import_project != app.saved.selected {
+        clean_stage(app.import_dir)
+        app.import_dir = ""
+        if status != "0" { notice("GitHub import failed. Check the link, branch, access or network connection.") }
+        return
+    }
+    let selector = std.sys.Fs.read_text(std.path.join(app.import_dir, "selector")) ?? ""
+    if !selector.is_empty() {
+        import_candidate(mut app, selector)
+        return
+    }
+    let candidates: Vec<str> = []
+    discover_skills(std.path.join(app.import_dir, "repo"), "", 0, mut candidates)
+    if candidates.is_empty() {
+        clean_stage(app.import_dir)
+        app.import_dir = ""
+        notice("No SKILL.md was found in the repository.")
+    } else if candidates.len() == 1 {
+        import_candidate(mut app, candidates[0])
+    } else {
+        candidates.sort()
+        emit("skillCandidates", app.saved.selected, std.json.encode(candidates))
+        notice("Choose the skill folder to import.")
+    }
+}

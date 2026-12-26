@@ -1,0 +1,723 @@
+namespace workbench
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Desktop } {
+        let arguments = std.os.args()
+        let assets = arguments.get_cloned(0).unwrap_or("")
+        if Desktop.init(std.bytes.of_str(assets)) == 0 {
+            std.sys.Stdio.eprintln("Bloodline could not open the desktop window or locate its view files.")
+            return 2
+        }
+        let directory = state_path()
+        if !prepare_state(directory) || Desktop.lock_state(std.bytes.of_str(directory)) == 0 {
+            std.sys.Stdio.eprintln("Could not open the workspace state. Check its permissions or close the other Bloodline window.")
+            Desktop.shutdown()
+            return 2
+        }
+        let app = open_app(directory)
+        for index in 1..arguments.len() { open_project(mut app, arguments[index]) }
+        let buffer = Vec.filled<u8>(4194304, 0)
+        loop {
+            let length = Desktop.next(mut buffer.items.slice_mut(0, 4194304))
+            if length < 0 { break }
+            let request = std.json.Cursor.new(buffer.view_of()[0..length.to_u64()])
+            dispatch(mut app, request)
+        }
+        persist(app)
+        Desktop.shutdown()
+        clean_stage(app.import_dir)
+        clean_stage(app.plugin_import_dir)
+        clean_stage(app.skill.stage_root)
+        clean_stage(app.plugin.stage_root)
+        for run in app.connections { clean_stage(run.explain_dir) }
+        0
+    }
+}
+
+priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let op = property(request, "op")
+    let key = property(request, "key")
+    let data = property(request, "data")
+    match op {
+        "ready" => {
+            render(app)
+            emit_models(app.catalogs, "codex")
+            emit_models(app.catalogs, "claude")
+            emit_models(app.catalogs, "antigravity")
+            emit_models(app.catalogs, "gemini")
+            emit_models(app.catalogs, "opencode")
+            if selected(app) is .Some(index) {
+                let provider = app.saved.projects[index].provider.clone()
+                refresh_models(mut app, provider)
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+            }
+            notice(if app.saved.selected.is_empty() { "Open a folder to start." } else { "" })
+        }
+        "chooseProject" => Desktop.choose(std.bytes.of_str("project"))
+        "createProject" => create_new_project(mut app, request)
+        "chooseSkillFile" => Desktop.choose(std.bytes.of_str("skillFile"))
+        "chooseSkillFolder" => Desktop.choose(std.bytes.of_str("skillFolder"))
+        "choosePluginFolder" => Desktop.choose(std.bytes.of_str("pluginFolder"))
+        "chosen" => {
+            match key {
+                "project" => open_project(mut app, data)
+                "skillFile" => import_local(mut app, data, false)
+                "skillFolder" => import_local(mut app, data, true)
+                "pluginFolder" => import_local_plugin(mut app, data)
+                _ => {}
+            }
+        }
+        "saveBinding" => save_binding(mut app, request)
+        "deleteBinding" => delete_binding(mut app, key)
+        "saveAutomation" => save_automation(mut app, request)
+        "toggleAutomation" => toggle_automation(mut app, key)
+        "deleteAutomation" => delete_automation(mut app, key)
+        "runAutomation" => run_automation(mut app, key)
+        "addRef" => add_reference(mut app, request)
+        "updateRefScope" => update_reference_scope(mut app, request)
+        "deleteRef" => delete_reference(mut app, key)
+        "previewAnimation" => {
+            let spec = parse_animation_spec(request)
+            let out = build_animation(spec, app.saved.prefs.reduce_motion)
+            emit("animationBuilt", app.saved.selected, std.json.encode(out))
+        }
+        "saveAnimation" => save_animation(mut app, request)
+        "deleteAnimation" => delete_animation(mut app, key)
+        "select" => {
+            if project_index(app, key).is_some() {
+                open_project(mut app, key)
+                if selected(app) is .Some(index) {
+                    let provider = app.saved.projects[index].provider.clone()
+                    emit_models(app.catalogs, provider)
+                    emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                }
+            }
+        }
+        "closeProject" => close_project(mut app, key)
+        "uiPrefs" => {
+            update_prefs(mut app, request)
+            persist(app)
+            render_prefs(app)
+        }
+        "vimKey" => {
+            if !app.saved.prefs.vim_mode { return }
+            let ctrl = request.bool_or("ctrl", false) ?? false
+            let cur_tab = property(request, "tab")
+            let plan = vim_step(mut app.motion, key, ctrl, cur_tab, app.saved.prefs.reduce_motion)
+            if !plan.action.is_empty() {
+                emit("motion", app.saved.selected, std.json.encode(plan))
+            }
+        }
+        "vimMode" => {
+            if data == "insert" || data == "command" || data == "normal" {
+                app.motion.mode = data.clone()
+                if data != "normal" { app.motion.pending = "" }
+                emit("motion", app.saved.selected, std.json.encode(MotionPlan { action: "mode", mode: data }))
+            }
+        }
+        "listModels" => {
+            let provider = if is_provider(data) { data.clone() }
+                else if selected(app) is .Some(index) { app.saved.projects[index].provider.clone() }
+                else { "codex" }
+            refresh_models(mut app, provider)
+        }
+        "copy" => Desktop.copy(std.bytes.of_str(excerpt(data, 500000)))
+        "hidePreview" => Desktop.preview([])
+        "quit" => Desktop.quit()
+        "terminalData" => {
+            let target = parse_terminal_rest(strip_prefix(key, "terminal:"))
+            emit_terminal("terminal", target, data)
+        }
+        "terminalInput" => {
+            if project_index(app, key).is_some() {
+                let tab = sanitize_tab_id(property(request, "tab"))
+                let _written = send_bytes(terminal_key(key, tab), data)
+            }
+        }
+        "terminalResize" => {
+            if project_index(app, key).is_some() {
+                let tab = sanitize_tab_id(property(request, "tab"))
+                let rows = request.u64_or("rows", 24) ?? 24
+                let cols = request.u64_or("cols", 80) ?? 80
+                Desktop.resize(std.bytes.of_str(terminal_key(key, tab)), std.num.min(rows, 500).to_i32(), std.num.min(cols, 1000).to_i32())
+            }
+        }
+        "childLine" | "childExit" | "childError" | "childLog" => child_event(mut app, op, key, data)
+        "hostError" => notice(excerpt(data, 500))
+        "webReady" => emit("webReady", app.saved.selected, data)
+        "testResult" => {
+            if std.sys.Env.var("BLOOD_WORKSPACE_SMOKE").unwrap_or("") == "1" {
+                try { std.sys.Stdio.write_out("$data\n")? } catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not write smoke test result.")
+                }
+            }
+        }
+        _ => {
+            if selected(app) is .Some(index) { project_action(mut app, index, op, data, request) }
+        }
+    }
+}
+
+priv fn strip_prefix(value: str, prefix: str) -> str {
+    if !value.starts_with(prefix) { return "" }
+    value[prefix.len()..value.len()].clone()
+}
+
+priv fn project_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs {
+    Desktop, std.sys.Fs, std.sys.Env, std.sys.Process
+} {
+    match op {
+        "provider" => {
+            set_provider(mut app.saved.projects[index], mut app.connections[index], data)
+            let provider = app.saved.projects[index].provider.clone()
+            refresh_models(mut app, provider)
+        }
+        "setModel" => {
+            set_model(
+                mut app.saved.projects[index],
+                mut app.connections[index],
+                property(request, "model"),
+                property(request, "effort")
+            )
+        }
+        "setEnv" => {
+            if !app.saved.projects[index].running {
+                set_project_env(mut app.saved.projects[index], property(request, "mode"), property(request, "host"))
+                reset_agent(mut app.saved.projects[index], mut app.connections[index])
+                notice("Environment set to ${app.saved.projects[index].env_mode}.")
+            }
+        }
+        "newSession" => {
+            if !app.saved.projects[index].running {
+                reset_agent(mut app.saved.projects[index], mut app.connections[index])
+                append_message(mut app.saved.projects[index], "status", "The next prompt will start a new provider session.")
+            }
+        }
+        "fork" => {
+            fork_conversation(mut app, index, property(request, "title"))
+            return
+        }
+        "switchFork" => {
+            switch_fork(mut app, index, property(request, "id"))
+            return
+        }
+        "clearMessages" => {
+            if !app.saved.projects[index].running {
+                app.saved.projects[index].messages.clear()
+                append_message(mut app.saved.projects[index], "status", "Conversation cleared.")
+            }
+        }
+        "subagentStart" => {
+            spawn_subagent(mut app, index, request)
+            return
+        }
+        "swarmTemplates" => {
+            let catalog = swarm_template_catalog(app.saved.selected)
+            emit("swarmTemplates", app.saved.selected, std.json.encode(catalog))
+            return
+        }
+        "swarmLaunch" => {
+            let catalog = swarm_template_catalog(app.saved.selected)
+            let tpl_id = property(request, "template")
+            let squad_id = property(request, "squad")
+            let task = property(request, "task")
+            let chosen_provider = property(request, "provider")
+            if !squad_id.is_empty() {
+                if find_swarm_squad(catalog, squad_id) is .Some(squad) {
+                    let count: u64 = 0
+                    for tid in squad.template_ids {
+                        if find_swarm_template(catalog, tid) is .Some(tpl) {
+                            let use_prov = if !chosen_provider.is_empty() { chosen_provider.clone() } else { tpl.provider.clone() }
+                            let prompt = build_swarm_prompt(app.saved.selected, tpl, task)
+                            spawn_subagent_direct(mut app, index, SubagentLaunch {
+                                role: tpl.role.clone(),
+                                provider: use_prov,
+                                model: "",
+                                prompt: prompt
+                            })
+                            count = count + 1
+                        }
+                    }
+                    persist(app)
+                    render(app)
+                    notice("Launched ${squad.label} ($count agents).")
+                } else {
+                    notice("Unknown swarm squad.")
+                }
+                return
+            }
+            if find_swarm_template(catalog, tpl_id) is .Some(tpl) {
+                let use_prov = if !chosen_provider.is_empty() { chosen_provider } else { tpl.provider.clone() }
+                let prompt = build_swarm_prompt(app.saved.selected, tpl, task)
+                spawn_subagent_direct(mut app, index, SubagentLaunch {
+                    role: tpl.role.clone(),
+                    provider: use_prov,
+                    model: "",
+                    prompt: prompt
+                })
+                persist(app)
+                render(app)
+                notice("Launched ${tpl.role} sub-agent.")
+            } else {
+                notice("Unknown swarm template.")
+            }
+            return
+        }
+        "subagentStop" => {
+            let sid = sanitize_tab_id(property(request, "id"))
+            Desktop.stop(std.bytes.of_str("sub:$sid:${app.saved.projects[index].root}"))
+            subagent_finish(mut app.saved.projects[index], sid, "stopped")
+        }
+        "subagentClear" => {
+            let kept: Vec<SubAgent> = []
+            for sub in app.saved.projects[index].subagents {
+                if sub.status == "running" { kept.push(sub.clone()) }
+            }
+            app.saved.projects[index].subagents = move kept
+        }
+        "resetStats" => {
+            app.saved.projects[index].stats = ProjectStats {
+                context_limit: default_context_limit(app.saved.projects[index].provider)
+            }
+            notice("Project analytics reset.")
+        }
+        "regenAssets" => {
+            if regenerate_assets(app.saved.selected) {
+                notice("Regenerated Blood SVG assets in assets/.")
+            } else {
+                notice("Could not write SVG assets.")
+            }
+            return
+        }
+        "voiceStart" => {
+            start_voice(mut app)
+            return
+        }
+        "voiceStop" => {
+            stop_voice(mut app)
+            return
+        }
+        "accessMode" => {
+            let mode = property(request, "mode")
+            set_access_mode(mut app.saved.projects[index], mode)
+            let label = match app.saved.projects[index].access_mode {
+                "full" => "Full access"
+                "ask-all" => "Ask for everything"
+                _ => "Ask for sensitive actions"
+            }
+            notice("Environment access set to $label.")
+        }
+        "dictSearch" => {
+            let category = property(request, "category")
+            let hits = search_dictionary(DictQuery { text: data.clone(), category: category })
+            emit("dictResults", app.saved.selected, std.json.encode(hits))
+            return
+        }
+        "prompt" => {
+            let prompt_text = excerpt(data, 60000)
+            if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
+                if !prompt_text.is_empty() && !app.saved.projects[index].running && !app.saved.projects[index].explaining {
+                    append_message(mut app.saved.projects[index], "you", prompt_text)
+                    app.saved.projects[index].running = true
+                    app.api_buffers.insert(app.saved.projects[index].root.clone(), "")
+                    start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, prompt_text)
+                }
+            } else {
+                if app.saved.prefs.auto_route && !app.saved.projects[index].running {
+                    let hint = recommend_model(app.saved.projects[index].provider, prompt_text)
+                    if !hint.model.is_empty() && app.saved.projects[index].model.is_empty() {
+                        set_model(mut app.saved.projects[index], mut app.connections[index], hint.model, hint.effort)
+                        notice("Auto-routed to ${hint.model} (${hint.effort} · ${hint.reason})")
+                    }
+                }
+                start_prompt(mut app.saved.projects[index], mut app.connections[index], prompt_text)
+            }
+        }
+        "exportMarkdown" => {
+            let md = export_conversation_markdown(app.saved.projects[index])
+            Desktop.copy(std.bytes.of_str(md))
+            notice("Conversation copied as Markdown.")
+            return
+        }
+        "gitStatus" => {
+            emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+            return
+        }
+        "bloodTool" => {
+            let verb = data.trim()
+            if app.saved.projects[index].blood_running {
+                notice("A Blood command is already running for this project.")
+                return
+            }
+            let root = app.saved.projects[index].root.clone()
+            let cmd = match verb {
+                "check" => "blood check"
+                "lint" => "blood lint"
+                "map" => "blood map --outline --limit 60"
+                "test" => if kind(std.path.join(root, "gtk-cc")) == 2 { "BLOOD_CC=\"$$PWD/gtk-cc\" blood test" } else { "blood test" }
+                "build" => if kind(std.path.join(root, "build.sh")) == 2 { "./build.sh" } else { "blood build" }
+                _ => return
+            }
+            if spawn("blood:$root", root, "log", ["/bin/sh", "-lc", cmd.clone()]) {
+                app.saved.projects[index].blood_running = true
+                emit("bloodLog", root, "$ $cmd\n")
+                notice("Running $cmd…")
+            } else {
+                notice("Could not start $cmd.")
+            }
+        }
+        "gitDiff" => {
+            let scope = property(request, "scope")
+            if load_git_changes(mut app.saved.projects[index], scope) {
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                notice("Refreshed Git diff.")
+            } else {
+                notice("This folder is not a Git repository.")
+            }
+        }
+        "gitCommit" => {
+            let msg = property(request, "message")
+            if git_commit_all(app.saved.selected, msg) {
+                let _ok = load_git_changes(mut app.saved.projects[index], "head")
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                notice("Committed changes to Git.")
+            } else {
+                notice("Git commit failed. Check the message and whether there are changes to commit.")
+            }
+        }
+        "createWorktree" => {
+            let branch = property(request, "branch")
+            if create_git_worktree(app.saved.selected, branch) is .Some(wt_path) {
+                open_project(mut app, wt_path)
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                notice("Opened new Git worktree.")
+                return
+            } else {
+                notice("Could not create Git worktree. Check branch name and Git repo status.")
+                return
+            }
+        }
+        "checkpointInspect" => {
+            let cp_id = property(request, "id")
+            for cp in app.connections[index].checkpoints {
+                if cp.id == cp_id {
+                    app.saved.projects[index].diff = cp.diff.clone()
+                    app.saved.projects[index].files = cp.files.clone()
+                    app.saved.projects[index].summary = "Inspecting checkpoint: ${cp.label} (${cp.files.len()} files)."
+                    break
+                }
+            }
+        }
+        "checkpointRevert" => {
+            let cp_id = property(request, "id")
+            if revert_checkpoint(mut app.saved.projects[index], app.connections[index], cp_id) {
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                notice("Reverted files to checkpoint.")
+            } else {
+                notice("Could not revert checkpoint.")
+            }
+        }
+        "stop" => stop_agent(app.saved.projects[index], mut app.connections[index])
+        "approvalDecision" => answer_approval(app.saved.projects[index], mut app.connections[index], data)
+        "terminalOpen" => {
+            start_terminal(app.saved.projects[index], mut app.connections[index], property(request, "tab"))
+            return
+        }
+        "terminalClose" => {
+            let tab = sanitize_tab_id(property(request, "tab"))
+            Desktop.stop(std.bytes.of_str(terminal_key(app.saved.projects[index].root, tab)))
+            forget_terminal(mut app.connections[index], tab)
+            return
+        }
+        "files" => {
+            let files = paths_for(app.saved.selected)
+            let capped = files.slice(0, std.num.min(files.len(), 1200))
+            app.cached_files_root = app.saved.selected.clone()
+            app.cached_files = capped.clone()
+            emit("files", app.saved.selected, std.json.encode(capped))
+            return
+        }
+        "filterFiles" => {
+            if app.cached_files_root != app.saved.selected {
+                let files = paths_for(app.saved.selected)
+                app.cached_files_root = app.saved.selected.clone()
+                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
+            }
+            let filtered = filter_files(app.cached_files, data, 200)
+            emit("filesFiltered", app.saved.selected, std.json.encode(filtered))
+            return
+        }
+        "mentionFiles" => {
+            if app.cached_files_root != app.saved.selected {
+                let files = paths_for(app.saved.selected)
+                app.cached_files_root = app.saved.selected.clone()
+                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
+            }
+            let filtered = filter_files(app.cached_files, data, 12)
+            emit("mentionResults", app.saved.selected, std.json.encode(filtered))
+            return
+        }
+        "analytics" => {
+            emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
+            return
+        }
+        "analyticsRefresh" => {
+            emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, true)))
+            notice("Refreshed live provider usage.")
+            return
+        }
+        "usagePlan" => {
+            let limit = request.u64_or("window_limit_tokens", app.saved.usage_plan.window_limit_tokens) ?? app.saved.usage_plan.window_limit_tokens
+            let hours = request.u64_or("window_hours", app.saved.usage_plan.window_hours) ?? app.saved.usage_plan.window_hours
+            let pace = request.u64_or("turns_per_hour", app.saved.usage_plan.turns_per_hour) ?? app.saved.usage_plan.turns_per_hour
+            let elapsed = request.u64_or("elapsed_minutes", app.saved.usage_plan.elapsed_minutes) ?? app.saved.usage_plan.elapsed_minutes
+            app.saved.usage_plan = UsagePlan {
+                window_limit_tokens: std.num.clamp(limit, 10000, 100000000),
+                window_hours: std.num.clamp(hours, 1, 720),
+                turns_per_hour: std.num.clamp(pace, 1, 240),
+                elapsed_minutes: elapsed
+            }
+            persist(app)
+            emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
+            return
+        }
+        "searchCode" => {
+            if app.cached_files_root != app.saved.selected {
+                let files = paths_for(app.saved.selected)
+                app.cached_files_root = app.saved.selected.clone()
+                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
+            }
+            let hits = search_project(app.saved.selected, app.cached_files, data, 150)
+            emit("searchResults", app.saved.selected, std.json.encode(hits))
+            return
+        }
+        "readCode" => {
+            app.code_path = property(request, "path")
+            send_code(mut app, false)
+            return
+        }
+        "writeCode" => {
+            let target_path = property(request, "path")
+            let content = property(request, "content")
+            if write_source(app.saved.selected, target_path, content) {
+                app.code_path = target_path
+                send_code(mut app, true)
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+                notice("Saved ${app.code_path}.")
+            } else {
+                notice("Could not save file. Only existing text files inside the project can be edited.")
+            }
+            return
+        }
+        "explain" => describe_changes(mut app.saved.projects[index], mut app.connections[index], app.state_root)
+        "reviewChanges" => review_changes(mut app.saved.projects[index], mut app.connections[index], app.state_root, property(request, "provider"))
+        "previewStart" => run_preview(mut app.saved.projects[index], request)
+        "previewShow" => {
+            preview_settings(mut app.saved.projects[index], request)
+            open_web_preview(app.saved.projects[index])
+        }
+        "previewStop" => {
+            Desktop.stop(std.bytes.of_str("preview:${app.saved.selected}"))
+            Desktop.preview([])
+        }
+        "skills" => {
+            list_skills(app)
+            return
+        }
+        "skillDraft" => {
+            draft_skill(mut app, request)
+            return
+        }
+        "skillGithub" => {
+            start_github_import(mut app, property(request, "url"))
+            return
+        }
+        "skillCandidate" => {
+            import_candidate(mut app, property(request, "path"))
+            return
+        }
+        "skillInstall" => {
+            install_skill(mut app)
+            return
+        }
+        "plugins" => {
+            list_plugins(app)
+            return
+        }
+        "pluginDraft" => {
+            draft_plugin(mut app, request)
+            return
+        }
+        "pluginGithub" => {
+            start_plugin_github_import(mut app, property(request, "url"))
+            return
+        }
+        "pluginInstall" => {
+            install_plugin(mut app)
+            return
+        }
+        "pluginToggle" => {
+            toggle_plugin(app, property(request, "name"))
+            return
+        }
+        "pluginRemove" => {
+            remove_plugin(app, property(request, "name"))
+            return
+        }
+        _ => return
+    }
+    persist(app)
+    render(app)
+}
+
+priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    if key == "skillImport" {
+        if op == "childExit" { github_import_done(mut app, data) }
+        return
+    }
+    if key == "pluginImport" {
+        if op == "childExit" { plugin_github_import_done(mut app, data) }
+        return
+    }
+    let parts = try { std.text.split_once(key, ":")? } catch { std.NotFound { .. } => return }
+    let kind = parts.before
+    let path = parts.after
+    if kind == "probe" {
+        probe_event(mut app, path, op, data)
+        return
+    }
+    if kind == "voice" {
+        voice_event(mut app, path, op, data)
+        return
+    }
+    if kind == "terminal" {
+        let target = parse_terminal_rest(path)
+        if project_index(app, target.root) is .Some(index) {
+            if op == "childExit" {
+                forget_terminal(mut app.connections[index], target.tab)
+                emit_terminal("terminalExit", target, data)
+            }
+        }
+        return
+    }
+    if kind == "auto" {
+        let target = parse_terminal_rest(path)
+        for item in mut app.saved.automations {
+            if item.id == target.tab {
+                if op == "childLog" {
+                    if item.last_output.len() < 16000 { item.last_output.push(data) }
+                    emit_terminal("autoLog", target, data)
+                    return
+                }
+                if op == "childExit" {
+                    item.last_status = if data == "0" { "done" } else { "failed" }
+                    persist(app)
+                    render(app)
+                }
+                break
+            }
+        }
+        return
+    }
+    if kind == "sub" {
+        let target = parse_terminal_rest(path)
+        if project_index(app, target.root) is .Some(index) {
+            if op == "childLog" {
+                subagent_append(mut app.saved.projects[index], target.tab, data)
+                emit_terminal("subLog", target, data)
+                return
+            }
+            if op == "childExit" {
+                subagent_finish(mut app.saved.projects[index], target.tab, if data == "0" { "done" } else { "failed" })
+                persist(app)
+                render(app)
+            }
+        }
+        return
+    }
+    let .Some(index) = project_index(app, path) else { return }
+    match kind {
+        "blood" => {
+            if op == "childExit" {
+                app.saved.projects[index].blood_running = false
+                let ok_msg = if data == "0" { "\n✓ Done (exit 0)\n" } else { "\n✗ Exited ($data)\n" }
+                emit("bloodLog", path, ok_msg)
+                notice(if data == "0" { "Blood command succeeded." } else { "Blood command failed (exit $data)." })
+            } else {
+                emit("bloodLog", path, data)
+                return
+            }
+        }
+        "preview" => {
+            if op == "childExit" {
+                app.saved.projects[index].preview_running = false
+                emit("previewLog", path, "\nPreview exited ($data).\n")
+            } else { emit("previewLog", path, data) }
+        }
+        "explain" => {
+            if op == "childLine" { explanation_line(mut app.connections[index], data) }
+            if op == "childExit" { explanation_done(mut app.saved.projects[index], mut app.connections[index], data) }
+        }
+        "api" => {
+            if op == "childLog" {
+                let prev = app.api_buffers.lookup(path).unwrap_or("")
+                if prev.len() < 120000 {
+                    app.api_buffers.insert(path.clone(), "$prev$data")
+                }
+                return
+            }
+            if op == "childExit" {
+                let raw = app.api_buffers.remove(path).unwrap_or("")
+                app.saved.projects[index].running = false
+                app.connections[index].stage = "ready"
+                if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
+                    let reply = extract_api_reply(binding.protocol, raw)
+                    if !reply.is_empty() { append_message(mut app.saved.projects[index], "agent", reply) }
+                    else if data != "0" { append_message(mut app.saved.projects[index], "status", "API request exited ($data).") }
+                }
+            }
+        }
+        "agent" => {
+            app.connections[index].streaming_only = false
+            match op {
+                "childLog" => {
+                    if app.saved.projects[index].provider == "gemini" {
+                        agent_chunk(mut app.saved.projects[index], data)
+                        emit_agent_chunk(app.saved.projects[index], data)
+                        app.connections[index].streaming_only = true
+                    }
+                }
+                "childLine" => {
+                    on_agent_line(mut app.saved.projects[index], mut app.connections[index], mut app.catalogs, data)
+                    maybe_auto_approve(app.saved.projects[index], mut app.connections[index])
+                }
+                "childError" => {
+                    let message = excerpt(data.trim(), 1400)
+                    if !message.is_empty() { append_message(mut app.saved.projects[index], "status", message) }
+                }
+                "childExit" => {
+                    let was_running = app.saved.projects[index].running
+                    finish_turn(mut app.saved.projects[index], mut app.connections[index])
+                    app.connections[index].started = false
+                    app.connections[index].stage = ""
+                    if data != "0" && was_running {
+                        append_message(mut app.saved.projects[index], "status", "Agent exited ($data). Check its CLI login or start a new session.")
+                    }
+                }
+                _ => {}
+            }
+            if app.saved.selected == path && !app.saved.projects[index].running {
+                send_code(mut app, false)
+                emit("gitBadge", app.saved.selected, std.json.encode(git_status_badge(app.saved.selected)))
+            }
+            if app.connections[index].streaming_only { return }
+        }
+        _ => {}
+    }
+    if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
+    render(app)
+}

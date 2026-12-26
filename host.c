@@ -1,0 +1,559 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <glib-unix.h>
+#include <gtk/gtk.h>
+#include <json-glib/json-glib.h>
+#include <limits.h>
+#include <pty.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <webkit2/webkit2.h>
+
+#define MAX_EVENT (4u * 1024u * 1024u)
+#define MAX_TX (4u * 1024u * 1024u)
+
+typedef struct {
+    GPid pid;
+    char *key;
+    int input, output, error;
+    guint input_id, output_id, error_id, child_id, stop_id;
+    bool terminal, lines, close_input;
+    GString *line;
+    GByteArray *pending;
+} Child;
+
+static GQueue events = G_QUEUE_INIT;
+static GHashTable *children;
+static GtkWidget *window, *layout, *preview_box;
+static WebKitWebView *shell_view, *preview_view;
+static char *shell_uri, *preview_origin, *preview_address;
+static guint preview_retry;
+static unsigned preview_attempts;
+static bool preview_load_failed;
+static bool closed;
+static int state_lock = -1;
+
+static char *copy_text(const char *text, size_t length) {
+    return g_strndup(text, length);
+}
+
+static void event(const char *op, const char *key, const char *data, size_t length) {
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "op");
+    json_builder_add_string_value(builder, op);
+    json_builder_set_member_name(builder, "key");
+    json_builder_add_string_value(builder, key ? key : "");
+    json_builder_set_member_name(builder, "data");
+    g_autofree char *value = g_utf8_make_valid(data ? data : "", length);
+    json_builder_add_string_value(builder, value);
+    json_builder_end_object(builder);
+    g_autoptr(JsonNode) root = json_builder_get_root(builder);
+    g_queue_push_tail(&events, json_to_string(root, FALSE));
+}
+
+static void browser_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer unused) {
+    (void)manager;
+    (void)unused;
+    char *json = jsc_value_to_json(webkit_javascript_result_get_js_value(result), 0);
+    if (json && strlen(json) < MAX_EVENT) g_queue_push_tail(&events, json);
+    else g_free(json);
+}
+
+static char *origin_of(const char *address) {
+    g_autoptr(GUri) uri = g_uri_parse(address, G_URI_FLAGS_NONE, NULL);
+    if (!uri || !g_uri_get_scheme(uri) || !g_uri_get_host(uri) || g_uri_get_userinfo(uri)) return NULL;
+    const char *scheme = g_uri_get_scheme(uri);
+    const char *host = g_uri_get_host(uri);
+    if (strcmp(scheme, "http") && strcmp(scheme, "https")) return NULL;
+    if (strcmp(host, "127.0.0.1") && strcmp(host, "localhost") && strcmp(host, "::1")) return NULL;
+    return g_strdup_printf("%s|%s|%d", scheme, host, g_uri_get_port(uri));
+}
+
+static gboolean navigation(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer unused) {
+    (void)unused;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) return FALSE;
+    WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+    g_autofree char *origin = origin_of(uri);
+    bool allowed = view == shell_view ? !g_strcmp0(uri, shell_uri) :
+        origin && preview_origin && !strcmp(origin, preview_origin);
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && allowed) return FALSE;
+    webkit_policy_decision_ignore(decision);
+    return TRUE;
+}
+
+static gboolean permission(WebKitWebView *view, WebKitPermissionRequest *request, gpointer unused) {
+    (void)view;
+    (void)unused;
+    webkit_permission_request_deny(request);
+    return TRUE;
+}
+
+static gboolean closing(GtkWidget *widget, GdkEvent *unused, gpointer data) {
+    (void)widget;
+    (void)unused;
+    (void)data;
+    closed = true;
+    return TRUE;
+}
+
+static gboolean close_on_signal(gpointer unused) {
+    (void)unused;
+    closed = true;
+    return G_SOURCE_REMOVE;
+}
+
+int32_t bw_init(const char *directory, size_t length) {
+    g_set_prgname("bloodline");
+    if (!gtk_init_check(NULL, NULL)) return 0;
+    signal(SIGPIPE, SIG_IGN);
+    g_unix_signal_add(SIGTERM, close_on_signal, NULL);
+    g_unix_signal_add(SIGINT, close_on_signal, NULL);
+    children = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autofree char *base = copy_text(directory, length);
+    g_autofree char *page = g_build_filename(base, "index.html", NULL);
+    shell_uri = g_filename_to_uri(page, NULL, NULL);
+    if (!shell_uri || !g_file_test(page, G_FILE_TEST_IS_REGULAR)) return 0;
+    window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(window), "Bloodline");
+    gtk_window_set_default_size(GTK_WINDOW(window), 1440, 900);
+    gtk_widget_set_name(window, "bloodline");
+    g_signal_connect(window, "delete-event", G_CALLBACK(closing), NULL);
+    layout = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_container_add(GTK_CONTAINER(window), layout);
+    shell_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "is-ephemeral", TRUE, NULL));
+    WebKitUserContentManager *bridge = webkit_web_view_get_user_content_manager(shell_view);
+    g_signal_connect(bridge, "script-message-received::blood", G_CALLBACK(browser_message), NULL);
+    webkit_user_content_manager_register_script_message_handler(bridge, "blood");
+    webkit_settings_set_enable_developer_extras(webkit_web_view_get_settings(shell_view), FALSE);
+    GdkRGBA black = {0.039, 0.039, 0.039, 1};
+    webkit_web_view_set_background_color(shell_view, &black);
+    g_signal_connect(shell_view, "decide-policy", G_CALLBACK(navigation), NULL);
+    gtk_paned_pack1(GTK_PANED(layout), GTK_WIDGET(shell_view), TRUE, FALSE);
+    preview_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_no_show_all(preview_box, TRUE);
+    gtk_paned_pack2(GTK_PANED(layout), preview_box, TRUE, FALSE);
+    gtk_widget_show_all(window);
+    webkit_web_view_load_uri(shell_view, shell_uri);
+    return 1;
+}
+
+int64_t bw_next(char *buffer, size_t capacity) {
+    while (!closed && g_queue_is_empty(&events)) g_main_context_iteration(NULL, TRUE);
+    if (closed) return -1;
+    g_autofree char *json = g_queue_pop_head(&events);
+    size_t length = strlen(json);
+    if (length > capacity) return 0;
+    memcpy(buffer, json, length);
+    return length;
+}
+
+void bw_display(const char *json, size_t length) {
+    if (closed) return;
+    g_autofree char *value = copy_text(json, length);
+    g_autofree char *script = g_strdup_printf("window.receive?.(%s)", value);
+    webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static gboolean reload_preview(gpointer unused) {
+    (void)unused;
+    preview_retry = 0;
+    if (preview_view && preview_address) webkit_web_view_load_uri(preview_view, preview_address);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean preview_failed(WebKitWebView *view, WebKitLoadEvent phase, const char *uri, GError *reason, gpointer unused) {
+    (void)view;
+    (void)phase;
+    (void)unused;
+    preview_load_failed = true;
+    g_autofree char *origin = origin_of(uri);
+    if (!origin || g_strcmp0(origin, preview_origin) || !preview_address ||
+        g_error_matches(reason, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)) return FALSE;
+    if (preview_attempts++ < 15) {
+        if (!preview_retry) preview_retry = g_timeout_add(700, reload_preview, NULL);
+        return TRUE;
+    }
+    const char *message = "The preview did not respond. Check the launch command and local URL.";
+    event("hostError", "", message, strlen(message));
+    return FALSE;
+}
+
+static void preview_progress(WebKitWebView *view, WebKitLoadEvent stage, gpointer unused) {
+    (void)unused;
+    if (stage == WEBKIT_LOAD_STARTED) preview_load_failed = false;
+    if (stage == WEBKIT_LOAD_FINISHED && !preview_load_failed && view == preview_view && preview_address)
+        event("webReady", "", preview_address, strlen(preview_address));
+}
+
+void bw_preview(const char *url, size_t length) {
+    if (preview_retry) g_source_remove(preview_retry);
+    preview_retry = 0;
+    preview_attempts = 0;
+    g_clear_pointer(&preview_origin, g_free);
+    g_clear_pointer(&preview_address, g_free);
+    if (preview_view) {
+        gtk_widget_destroy(GTK_WIDGET(preview_view));
+        preview_view = NULL;
+    }
+    gtk_widget_hide(preview_box);
+    if (!length) return;
+    g_autofree char *address = copy_text(url, length);
+    preview_origin = origin_of(address);
+    if (!preview_origin) {
+        const char *message = "Enter an HTTP URL on localhost.";
+        event("hostError", "", message, strlen(message));
+        return;
+    }
+    preview_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "is-ephemeral", TRUE, NULL));
+    preview_address = g_strdup(address);
+    g_signal_connect(preview_view, "decide-policy", G_CALLBACK(navigation), NULL);
+    g_signal_connect(preview_view, "load-failed", G_CALLBACK(preview_failed), NULL);
+    g_signal_connect(preview_view, "load-changed", G_CALLBACK(preview_progress), NULL);
+    g_signal_connect(preview_view, "permission-request", G_CALLBACK(permission), NULL);
+    gtk_container_add(GTK_CONTAINER(preview_box), GTK_WIDGET(preview_view));
+    gtk_widget_show(GTK_WIDGET(preview_view));
+    gtk_widget_show(preview_box);
+    gtk_paned_set_position(GTK_PANED(layout), gtk_widget_get_allocated_width(layout) * 55 / 100);
+    webkit_web_view_load_uri(preview_view, address);
+}
+
+void bw_choose(const char *purpose, size_t length) {
+    g_autofree char *key = copy_text(purpose, length);
+    bool folder = strcmp(key, "skillFile") != 0;
+    GtkWidget *picker = gtk_file_chooser_dialog_new(
+        folder ? "Choose a folder" : "Choose SKILL.md",
+        GTK_WINDOW(window), folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN,
+        "Cancel", GTK_RESPONSE_CANCEL, "Choose", GTK_RESPONSE_ACCEPT, NULL);
+    if (gtk_dialog_run(GTK_DIALOG(picker)) == GTK_RESPONSE_ACCEPT) {
+        g_autofree char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(picker));
+        if (path) event("chosen", key, path, strlen(path));
+    }
+    gtk_widget_destroy(picker);
+}
+
+static void deliver(Child *child, int fd, const char *data, size_t length) {
+    if (child->terminal) {
+        g_autofree char *encoded = g_base64_encode((const guchar *)data, length);
+        event("terminalData", child->key, encoded, strlen(encoded));
+    } else if (child->lines && fd == child->output) {
+        g_string_append_len(child->line, data, length);
+        char *end;
+        while ((end = memchr(child->line->str, '\n', child->line->len))) {
+            size_t size = end - child->line->str;
+            event("childLine", child->key, child->line->str, size);
+            g_string_erase(child->line, 0, size + 1);
+        }
+        if (child->line->len > MAX_EVENT / 2) {
+            g_string_truncate(child->line, 0);
+            event("childError", child->key, "Provider message exceeded the limit.", 36);
+            kill(-child->pid, SIGTERM);
+        }
+    } else {
+        const char *op = child->lines ? "childError" : "childLog";
+        event(op, child->key, data, length);
+    }
+}
+
+static gboolean read_child(gint fd, GIOCondition condition, gpointer data) {
+    Child *child = data;
+    char buffer[8192];
+    for (unsigned i = 0; i < 32; ++i) {
+        ssize_t size = read(fd, buffer, sizeof buffer);
+        if (size > 0) {
+            deliver(child, fd, buffer, size);
+            continue;
+        }
+        if (size < 0 && errno == EINTR) continue;
+        if (size < 0 && errno == EAGAIN && !(condition & (G_IO_HUP | G_IO_ERR))) return TRUE;
+        if (child->lines && fd == child->output && child->line->len) {
+            event("childLine", child->key, child->line->str, child->line->len);
+            g_string_truncate(child->line, 0);
+        }
+        if (fd == child->output) child->output_id = 0;
+        else child->error_id = 0;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean flush_child(gint fd, GIOCondition condition, gpointer data) {
+    Child *child = data;
+    while (child->pending->len && !(condition & (G_IO_HUP | G_IO_ERR))) {
+        ssize_t size = write(fd, child->pending->data, child->pending->len);
+        if (size > 0) g_byte_array_remove_range(child->pending, 0, size);
+        else if (errno == EAGAIN) return TRUE;
+        else if (errno != EINTR) break;
+    }
+    child->input_id = 0;
+    if (child->close_input && child->input >= 0) { close(child->input); child->input = -1; }
+    return FALSE;
+}
+
+static void free_child(Child *child) {
+    if (child->input_id) g_source_remove(child->input_id);
+    if (child->output_id) g_source_remove(child->output_id);
+    if (child->error_id) g_source_remove(child->error_id);
+    if (child->child_id) g_source_remove(child->child_id);
+    if (child->stop_id) g_source_remove(child->stop_id);
+    if (child->input >= 0) close(child->input);
+    if (child->output >= 0 && child->output != child->input) close(child->output);
+    if (child->error >= 0) close(child->error);
+    g_string_free(child->line, TRUE);
+    g_byte_array_unref(child->pending);
+    g_free(child->key);
+    g_free(child);
+}
+
+static void child_ended(GPid pid, gint status, gpointer data) {
+    Child *child = data;
+    if (child->output_id) {
+        g_source_remove(child->output_id);
+        child->output_id = 0;
+        read_child(child->output, G_IO_HUP, child);
+    }
+    if (child->error_id) {
+        g_source_remove(child->error_id);
+        child->error_id = 0;
+        read_child(child->error, G_IO_HUP, child);
+    }
+    g_autofree char *code = g_strdup_printf("%d", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+    event("childExit", child->key, code, strlen(code));
+    g_hash_table_remove(children, child->key);
+    child->child_id = 0;
+    free_child(child);
+    g_spawn_close_pid(pid);
+}
+
+static void child_setup(gpointer unused) {
+    (void)unused;
+    setsid();
+}
+
+static void nonblocking(int fd) {
+    if (fd < 0) return;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+int32_t bw_start(const char *payload, size_t length) {
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, payload, length, NULL)) return 0;
+    JsonObject *spec = json_node_get_object(json_parser_get_root(parser));
+    const char *key = json_object_get_string_member(spec, "key");
+    const char *cwd = json_object_get_string_member(spec, "cwd");
+    const char *mode = json_object_get_string_member(spec, "mode");
+    JsonArray *args = json_object_get_array_member(spec, "args");
+    if (!key || !cwd || !mode || !args || !json_array_get_length(args) || g_hash_table_contains(children, key)) return 0;
+    g_auto(GStrv) argv = g_new0(char *, json_array_get_length(args) + 1);
+    for (guint i = 0; i < json_array_get_length(args); ++i) argv[i] = g_strdup(json_array_get_string_element(args, i));
+    Child *child = g_new0(Child, 1);
+    child->key = g_strdup(key);
+    child->input = child->output = child->error = -1;
+    child->terminal = !strcmp(mode, "pty");
+    child->lines = !strcmp(mode, "lines");
+    child->line = g_string_new(NULL);
+    child->pending = g_byte_array_new();
+    g_autoptr(GError) error = NULL;
+    if (child->terminal) {
+        struct winsize size = {.ws_row = 24, .ws_col = 80};
+        g_auto(GStrv) environment = g_get_environ();
+        environment = g_environ_setenv(g_steal_pointer(&environment), "TERM", "xterm-256color", TRUE);
+        child->pid = forkpty(&child->output, NULL, NULL, &size);
+        if (!child->pid) {
+            if (chdir(cwd) != 0) _exit(126);
+            execve(argv[0], argv, environment);
+            _exit(127);
+        }
+        if (child->pid > 0) child->input = child->output;
+    } else {
+        if (!g_spawn_async_with_pipes(cwd, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+                                     child_setup, NULL, &child->pid, &child->input, &child->output, &child->error, &error))
+            child->pid = 0;
+    }
+    if (child->pid <= 0) {
+        const char *message = error ? error->message : strerror(errno);
+        event("hostError", key, message, strlen(message));
+        free_child(child);
+        return 0;
+    }
+    nonblocking(child->input);
+    nonblocking(child->output);
+    nonblocking(child->error);
+    child->output_id = g_unix_fd_add(child->output, G_IO_IN | G_IO_HUP | G_IO_ERR, read_child, child);
+    if (child->error >= 0) child->error_id = g_unix_fd_add(child->error, G_IO_IN | G_IO_HUP | G_IO_ERR, read_child, child);
+    child->child_id = g_child_watch_add(child->pid, child_ended, child);
+    g_hash_table_insert(children, child->key, child);
+    return 1;
+}
+
+int32_t bw_write(const char *key, size_t key_length, const char *data, size_t length) {
+    g_autofree char *name = copy_text(key, key_length);
+    Child *child = g_hash_table_lookup(children, name);
+    if (!child || child->input < 0 || length > MAX_TX - child->pending->len) return 0;
+    g_byte_array_append(child->pending, (const guchar *)data, length);
+    if (!child->input_id && flush_child(child->input, 0, child))
+        child->input_id = g_unix_fd_add(child->input, G_IO_OUT | G_IO_HUP | G_IO_ERR, flush_child, child);
+    return 1;
+}
+
+void bw_resize(const char *key, size_t length, int32_t rows, int32_t cols) {
+    g_autofree char *name = copy_text(key, length);
+    Child *child = g_hash_table_lookup(children, name);
+    if (child && child->terminal && rows > 0 && rows <= 500 && cols > 0 && cols <= 1000) {
+        struct winsize size = {.ws_row = rows, .ws_col = cols};
+        ioctl(child->input, TIOCSWINSZ, &size);
+    }
+}
+
+static gboolean force_stop(gpointer data) {
+    Child *child = data;
+    child->stop_id = 0;
+    kill(-child->pid, SIGKILL);
+    return FALSE;
+}
+
+void bw_stop(const char *key, size_t length) {
+    g_autofree char *name = copy_text(key, length);
+    Child *child = g_hash_table_lookup(children, name);
+    if (child && !child->stop_id) {
+        kill(-child->pid, SIGTERM);
+        child->stop_id = g_timeout_add(1500, force_stop, child);
+    }
+}
+
+int64_t bw_resolve(const char *path, size_t length, char *out, size_t capacity) {
+    g_autofree char *name = copy_text(path, length);
+    if (strlen(name) != length) return -1;
+    char *resolved = realpath(name, NULL);
+    if (!resolved) return -1;
+    size_t size = strlen(resolved);
+    if (size <= capacity) memcpy(out, resolved, size);
+    free(resolved);
+    return size <= capacity ? (int64_t)size : -1;
+}
+
+int32_t bw_kind(const char *path, size_t length) {
+    g_autofree char *name = copy_text(path, length);
+    struct stat status;
+    if (strlen(name) != length || lstat(name, &status)) return 0;
+    if (S_ISDIR(status.st_mode)) return 1;
+    if (S_ISREG(status.st_mode)) return 2;
+    return 3;
+}
+
+void bw_shutdown(void) {
+    if (!children) return;
+    GHashTableIter iterator;
+    gpointer value;
+    g_hash_table_iter_init(&iterator, children);
+    while (g_hash_table_iter_next(&iterator, NULL, &value)) {
+        Child *child = value;
+        kill(-child->pid, SIGKILL);
+        kill(child->pid, SIGKILL);
+        int status;
+        while (waitpid(child->pid, &status, 0) < 0 && errno == EINTR) {}
+        g_hash_table_iter_remove(&iterator);
+        free_child(child);
+    }
+    g_hash_table_unref(children);
+    if (state_lock >= 0) close(state_lock);
+    g_queue_clear_full(&events, g_free);
+    gtk_widget_destroy(window);
+    g_free(shell_uri);
+    if (preview_retry) g_source_remove(preview_retry);
+    g_free(preview_address);
+    g_free(preview_origin);
+}
+
+int64_t bw_temp(const char *parent, size_t length, char *out, size_t capacity) {
+    g_autofree char *folder = copy_text(parent, length);
+    g_autofree char *stage = g_build_filename(folder, ".workbench-XXXXXX", NULL);
+    if (!g_mkdtemp(stage)) return -1;
+    size_t size = strlen(stage);
+    if (size > capacity) {
+        rmdir(stage);
+        return -1;
+    }
+    memcpy(out, stage, size);
+    return size;
+}
+
+int32_t bw_publish(const char *stage, size_t stage_length, const char *target, size_t target_length) {
+    g_autofree char *source_name = copy_text(stage, stage_length);
+    g_autofree char *target_name = copy_text(target, target_length);
+    return renameat2(AT_FDCWD, source_name, AT_FDCWD, target_name, RENAME_NOREPLACE) == 0;
+}
+
+void bw_end_input(const char *key, size_t length) {
+    g_autofree char *name = copy_text(key, length);
+    Child *child = g_hash_table_lookup(children, name);
+    if (!child || child->terminal || child->input < 0) return;
+    if (child->input_id) child->close_input = true;
+    else {
+        close(child->input);
+        child->input = -1;
+    }
+}
+
+void bw_quit(void) { closed = true; }
+
+void bw_copy(const char *text, size_t length) {
+    if (closed) return;
+    g_autofree char *value = g_utf8_make_valid(text ? text : "", length);
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (clipboard) gtk_clipboard_set_text(clipboard, value, -1);
+}
+
+
+int32_t bw_lock_state(const char *path, size_t length) {
+    g_autofree char *folder = copy_text(path, length);
+    g_autofree char *lock = g_build_filename(folder, "workspace.lock", NULL);
+    state_lock = open(lock, O_NOFOLLOW | O_CLOEXEC | O_CREAT | O_RDWR, 0600);
+    return state_lock >= 0 && flock(state_lock, LOCK_EX | LOCK_NB) == 0;
+}
+
+int64_t bw_read_tail(const char *path, size_t length, char *out, size_t capacity) {
+    if (!path || !out || capacity == 0) return -1;
+    g_autofree char *target = copy_text(path, length);
+    int fd = open(target, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    off_t size = st.st_size;
+    off_t start = (size > (off_t)capacity) ? (size - (off_t)capacity) : 0;
+    if (start > 0 && lseek(fd, start, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    size_t want = (size > (off_t)capacity) ? capacity : (size_t)size;
+    size_t got = 0;
+    while (got < want) {
+        ssize_t n = read(fd, out + got, want - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (start > 0 && got > 0) {
+        char *nl = memchr(out, '\n', got);
+        if (nl) {
+            size_t skip = (size_t)(nl - out) + 1;
+            got -= skip;
+            memmove(out, nl + 1, got);
+        }
+    }
+    return (int64_t)got;
+}

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Local protocol fixture, invoked through a symlink named after each provider."""
+import json
+from pathlib import Path
+import sys
+
+
+def send(**event):
+    print(json.dumps(event), flush=True)
+
+
+def result(request, **data):
+    send(jsonrpc="2.0", id=request["id"], result=data)
+
+
+def update():
+    folder = Path.cwd()
+    (folder / "main.txt").write_text("Drafts now stay open after a save fails.\n")
+    (folder / "added.txt").write_text("New file.\n")
+    (folder / "removed.txt").unlink(missing_ok=True)
+
+
+def codex():
+    queue = []
+    last_model = "fixture-codex-fast"
+    last_effort = ""
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request.get("method")
+        if method == "initialize":
+            result(request, userAgent="fixture")
+        elif method == "model/list":
+            result(request, data=[
+                {
+                    "id": "fixture-codex-fast",
+                    "model": "fixture-codex-fast",
+                    "displayName": "Fixture Codex Fast",
+                    "isDefault": True,
+                    "hidden": False,
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low", "description": "Fast"},
+                        {"reasoningEffort": "medium", "description": "Balanced"}
+                    ]
+                },
+                {
+                    "id": "fixture-codex-deep",
+                    "model": "fixture-codex-deep",
+                    "displayName": "Fixture Codex Deep",
+                    "isDefault": False,
+                    "hidden": False,
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "medium", "description": "Balanced"},
+                        {"reasoningEffort": "high", "description": "Deep"}
+                    ]
+                },
+                {
+                    "id": "fixture-hidden",
+                    "model": "fixture-hidden",
+                    "displayName": "Hidden",
+                    "isDefault": False,
+                    "hidden": True
+                }
+            ], nextCursor=None)
+        elif method in ("thread/start", "thread/resume"):
+            params = request.get("params") or {}
+            if params.get("model"):
+                last_model = params["model"]
+            result(request, thread={"id": params.get("threadId", "thread-workspace")}, model=last_model)
+        elif method == "turn/start":
+            params = request.get("params") or {}
+            if params.get("model"):
+                last_model = params["model"]
+            last_effort = params.get("effort", "")
+            result(request, turn={"id": "turn-workspace"})
+            queue = [101, 102]
+            for identifier in queue:
+                send(jsonrpc="2.0", id=identifier, method="item/commandExecution/requestApproval",
+                     params={"command": f"Fixture command {identifier}"})
+        elif method == "turn/interrupt":
+            result(request)
+            send(method="turn/completed", params={"turn": {"status": "interrupted"}})
+        elif request.get("id") in queue:
+            queue.remove(request["id"])
+            if not queue:
+                update()
+                tag = f" [{last_model}{('/' + last_effort) if last_effort else ''}]"
+                send(method="item/agentMessage/delta", params={"delta": "Codex completed." + tag})
+                send(method="turn/completed", params={"turn": {"status": "completed"}})
+
+
+def claude():
+    waiting = False
+    active_model = "sonnet"
+    for i, arg in enumerate(sys.argv[1:]):
+        if arg == "--model" and i + 2 < len(sys.argv):
+            active_model = sys.argv[i + 2]
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("type") == "control_request":
+            req = request.get("request") or {}
+            if req.get("subtype") == "set_model" and req.get("model"):
+                active_model = req["model"]
+            send(type="control_response", response={
+                "subtype": "success",
+                "request_id": request.get("request_id", ""),
+                "response": {"model": active_model}
+            })
+        elif request.get("type") == "user":
+            send(type="system", subtype="init", session_id="claude-workspace", model=active_model)
+            send(type="control_request", request_id="allow-cl", request={
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo fixture"}
+            })
+            waiting = True
+        elif request.get("type") == "control_response" and waiting:
+            update()
+            send(type="stream_event", event={"type": "content_block_delta", "delta": {"text": f"Claude completed. [{active_model}]"}})
+            send(type="result", is_error=False, result=f"Claude completed. [{active_model}]", session_id="claude-workspace")
+            waiting = False
+
+
+def antigravity():
+    pending = None
+    active_model = "fixture-agy-default"
+    active_effort = "medium"
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request.get("method")
+        if method == "initialize":
+            result(request, protocolVersion=1, agentCapabilities={"loadSession": True})
+        elif method in ("session/new", "session/load"):
+            result(request, sessionId="agy-workspace", configOptions=[
+                {
+                    "id": "model",
+                    "category": "model",
+                    "name": "Model",
+                    "type": "select",
+                    "currentValue": active_model,
+                    "options": [
+                        {"value": "fixture-agy-default", "name": "Fixture Agy Default"},
+                        {"value": "fixture-agy-pro", "name": "Fixture Agy Pro"}
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "category": "thought_level",
+                    "name": "Thinking",
+                    "type": "select",
+                    "currentValue": active_effort,
+                    "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "medium", "name": "Medium"},
+                        {"value": "high", "name": "High"}
+                    ]
+                }
+            ])
+        elif method == "session/set_config_option":
+            params = request.get("params") or {}
+            if params.get("configId") == "model":
+                active_model = params.get("value", active_model)
+            elif params.get("configId") == "thought_level":
+                active_effort = params.get("value", active_effort)
+            result(request, configOptions=[])
+        elif method == "session/prompt":
+            pending = request
+            if request["params"]["prompt"][0]["text"] != "Wait for cancellation.":
+                send(jsonrpc="2.0", id=201, method="session/request_permission", params={
+                    "toolCall": {"title": "Antigravity fixture permission"},
+                    "options": [{"name": "Allow once", "optionId": "allow", "kind": "allow_once"}]
+                })
+        elif method == "session/cancel" and pending:
+            result(pending, stopReason="cancelled")
+            pending = None
+        elif request.get("id") == 201 and pending:
+            update()
+            send(method="session/update", params={"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"Antigravity completed. [{active_model}/{active_effort}]"}
+            }})
+            result(pending, stopReason="end_turn")
+            pending = None
+
+
+if "exec" in sys.argv[1:]:
+    sys.stdin.read()
+    send(type="item.completed", item={"type": "agent_message", "text": "If saving fails, the draft stays open."})
+elif Path(sys.argv[0]).name == "agy" and len(sys.argv) > 1 and sys.argv[1] == "models":
+    print("Available models:")
+    print("* fixture-agy-default  Default fixture model (default)")
+    print("  fixture-agy-pro      Pro fixture model")
+elif Path(sys.argv[0]).name == "codex":
+    codex()
+elif Path(sys.argv[0]).name == "claude":
+    claude()
+else:
+    antigravity()

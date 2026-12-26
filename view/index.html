@@ -1,0 +1,781 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+  <title>Bloodline</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/xterm.js"></script>
+  <script defer src="vendor/addon-fit.js"></script>
+  <script defer src="workspace.js"></script>
+</head>
+<body>
+  <nav class="skip-links" aria-label="Skip links">
+    <a href="#prompt-text">Skip to prompt</a>
+    <a href="#inspection-tabs">Skip to inspection</a>
+    <a href="#terminal-panel">Skip to terminal</a>
+  </nav>
+  <header class="top" role="banner">
+    <button type="button" id="sidebar-toggle" class="icon-btn" aria-expanded="true" aria-controls="projects-sidebar" title="Toggle projects sidebar (Ctrl+B)" aria-label="Toggle projects sidebar">☰</button>
+    <div class="brand"><svg class="pixel-drop" aria-hidden="true" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="2" fill="#ff4057"/><rect x="6" y="3" width="4" height="2" fill="#dc1f3a"/><rect x="7" y="3" width="1" height="2" fill="#ff4057"/><rect x="5" y="5" width="6" height="2" fill="#dc1f3a"/><rect x="5" y="5" width="1" height="2" fill="#ff4057"/><rect x="4" y="7" width="8" height="2" fill="#dc1f3a"/><rect x="5" y="7" width="1" height="2" fill="#f2f0eb"/><rect x="10" y="7" width="2" height="2" fill="#8f1226"/><rect x="3" y="9" width="10" height="3" fill="#dc1f3a"/><rect x="4" y="9" width="1" height="2" fill="#f2f0eb"/><rect x="11" y="9" width="2" height="3" fill="#8f1226"/><rect x="10" y="11" width="1" height="1" fill="#8f1226"/><rect x="4" y="12" width="8" height="2" fill="#dc1f3a"/><rect x="9" y="12" width="3" height="2" fill="#8f1226"/><rect x="6" y="14" width="4" height="1" fill="#8f1226"/></svg><span>BLOODLINE</span></div>
+    <div id="top-project" class="location" aria-label="Active project path"></div>
+    <span id="git-badge" class="badge git-badge tabular" hidden title="Active Git branch and uncommitted files"></span>
+    <button type="button" id="cmd-palette-open" class="ghost" title="Command Palette (Ctrl+P)" aria-label="Open command palette">⌘P</button>
+    <button type="button" id="new-project-open" title="Create a new project">+ New</button>
+    <button type="button" id="open-project" title="Open existing project folder (Ctrl+O)">Open</button>
+    <button type="button" id="skills">Skills</button>
+    <button type="button" id="plugins">Plugins</button>
+    <button type="button" id="bindings">API</button>
+    <button type="button" id="a11y-open" title="View &amp; accessibility settings (Ctrl+,)">View</button>
+    <button type="button" id="shortcuts-open" title="Keyboard shortcuts (Ctrl+/)" aria-label="Keyboard shortcuts">?</button>
+  </header>
+  <main>
+    <aside id="projects-sidebar" class="projects" aria-label="Projects">
+      <h2>Projects</h2>
+      <div id="projects"></div>
+    </aside>
+    <div id="split-sidebar" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize projects sidebar" aria-valuemin="140" aria-valuemax="420" aria-valuenow="200"></div>
+    <section class="empty" id="empty" aria-label="Welcome">
+      <div class="hero-art" aria-hidden="true">
+        <svg viewBox="0 0 560 220" width="560" height="220" role="img">
+          <defs>
+            <pattern id="ht-red" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="2" height="2" fill="#dc1f3a"/>
+              <rect x="2" y="2" width="1" height="1" fill="#8f1226"/>
+            </pattern>
+            <pattern id="ht-paper" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="1" height="1" fill="#f2f0eb" opacity="0.55"/>
+              <rect x="2" y="2" width="1" height="1" fill="#f2f0eb" opacity="0.2"/>
+            </pattern>
+          </defs>
+          <!-- Outer technical reticle -->
+          <circle cx="280" cy="112" r="76" fill="none" stroke="#2a2826" stroke-dasharray="3 4"/>
+          <circle cx="280" cy="112" r="56" fill="none" stroke="#dc1f3a" opacity="0.45"/>
+          <!-- Halftone erythrocyte / blood cell body -->
+          <circle cx="280" cy="112" r="46" fill="url(#ht-red)" stroke="#f2f0eb" stroke-opacity="0.35"/>
+          <ellipse cx="280" cy="112" rx="22" ry="18" fill="#0a0a0a" stroke="#8f1226"/>
+          <ellipse cx="276" cy="108" rx="14" ry="10" fill="url(#ht-paper)"/>
+          <!-- Target crosshair on active node -->
+          <circle cx="308" cy="134" r="10" fill="none" stroke="#ff4057" stroke-width="1.4"/>
+          <circle cx="308" cy="134" r="2.5" fill="#ff4057"/>
+          <line x1="292" y1="134" x2="324" y2="134" stroke="#ff4057" stroke-width="1"/>
+          <line x1="308" y1="118" x2="308" y2="150" stroke="#ff4057" stroke-width="1"/>
+          <!-- Precision callout leader lines (blood-lang.org style) -->
+          <polyline points="244,82 204,50 142,50" fill="none" stroke="#9e9a94" stroke-width="1"/>
+          <circle cx="244" cy="82" r="2.2" fill="#f2f0eb"/>
+          <text x="134" y="54" fill="#f2f0eb" font-size="11" text-anchor="end">agents: .Ready</text>
+
+          <polyline points="236,128 190,158 142,158" fill="none" stroke="#dc1f3a" stroke-width="1"/>
+          <circle cx="236" cy="128" r="2.2" fill="#ff4057"/>
+          <text x="134" y="162" fill="#ff4057" font-size="11" text-anchor="end">terminal: .RightDock</text>
+
+          <polyline points="322,92 362,62 418,62" fill="none" stroke="#9e9a94" stroke-width="1"/>
+          <circle cx="322" cy="92" r="2.2" fill="#f2f0eb"/>
+          <text x="426" y="66" fill="#f2f0eb" font-size="11">checkpoints: .Armed</text>
+
+          <polyline points="318,136 368,166 418,166" fill="none" stroke="#dc1f3a" stroke-width="1"/>
+          <text x="426" y="170" fill="#9e9a94" font-size="11">blood: 0.0.23 · native</text>
+        </svg>
+      </div>
+      <h1>Open a project</h1>
+      <p>Pick an existing folder or scaffold a fresh Bloodline project.</p>
+      <div class="inline">
+        <button type="button" id="first-new-project" class="primary">+ New project</button>
+        <button type="button" id="first-project">Choose folder</button>
+      </div>
+    </section>
+    <section id="workspace" class="workspace" hidden aria-label="Project workspace">
+      <div class="workbar" role="toolbar" aria-label="Agent and model controls">
+        <div class="control-group">
+          <label for="provider">Agent</label>
+          <select id="provider">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude Code</option>
+            <option value="antigravity">Antigravity</option>
+            <option value="gemini">Gemini CLI</option>
+            <option value="opencode">OpenCode</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label for="model-select">Model</label>
+          <select id="model-select" aria-label="Model"></select>
+          <form id="model-custom-form" class="inline compact" hidden>
+            <input id="model-custom" aria-label="Custom model ID" placeholder="model-id" maxlength="128">
+            <button type="submit">Set</button>
+          </form>
+          <button type="button" id="model-refresh" class="icon-btn" title="Refresh available models" aria-label="Refresh available models">↻</button>
+        </div>
+        <div class="control-group" id="effort-group">
+          <label for="effort-select">Effort</label>
+          <select id="effort-select" aria-label="Reasoning effort">
+            <option value="">Default</option>
+          </select>
+        </div>
+        <div class="control-group" id="env-group">
+          <label for="env-mode">Env</label>
+          <select id="env-mode" aria-label="Execution environment">
+            <option value="local">Local</option>
+            <option value="cloud">Cloud</option>
+          </select>
+          <input id="cloud-host" aria-label="Optional SSH host for Cloud terminal" placeholder="user@host (SSH)" maxlength="128" hidden>
+        </div>
+        <div class="control-group" id="access-group">
+          <label for="access-mode">Access</label>
+          <select id="access-mode" aria-label="Environment access permission mode" title="Choose when agents pause for approval">
+            <option value="ask-all">Ask all</option>
+            <option value="ask-vulnerable">Ask sensitive</option>
+            <option value="full">Full access</option>
+          </select>
+        </div>
+        <span id="run-status" role="status" aria-live="polite"></span>
+        <button type="button" id="ctx-pill" class="ghost ctx-pill tabular" title="Context window usage — click to open Stats (/stats)" hidden>ctx 0%</button>
+        <div class="workbar-actions">
+          <button type="button" id="workbar-terminal" aria-expanded="false" aria-controls="terminal-panel" title="Toggle terminal (Ctrl+`)">Terminal</button>
+          <button type="button" id="fork-session" title="Fork conversation into a new branch (/fork)">Fork</button>
+          <button type="button" id="new-session">New session</button>
+          <button type="button" id="stop" disabled>Stop</button>
+        </div>
+      </div>
+      <div id="workspace-body" class="workspace-body" data-terminal-dock="right">
+        <div id="workgrid" class="workgrid">
+          <section class="conversation" aria-label="Conversation">
+            <div class="section-head">
+              <h2>Conversation</h2>
+              <span id="active-model-badge" class="badge" hidden></span>
+              <select id="fork-select" class="fork-select" aria-label="Switch conversation branch" hidden></select>
+              <button type="button" id="toggle-thinking" class="ghost" aria-pressed="true" title="Show or hide agent thinking (/thinking)">Thinking</button>
+              <button type="button" id="dict-open" class="ghost" title="Prompt Dictionary — find better words (Ctrl+Shift+D)" aria-label="Open prompt dictionary">Words</button>
+              <button type="button" id="export-md" class="ghost" title="Copy conversation as Markdown (/export)">Export MD</button>
+              <button type="button" id="toggle-tools" class="ghost" hidden>Expand tools</button>
+            </div>
+            <div class="scroll" id="conversation" role="log" aria-live="polite"></div>
+            <div id="approval" hidden role="region" aria-label="Agent approval request"></div>
+            <div class="prompt-wrap">
+              <div id="active-refs-bar" class="active-refs-bar" hidden aria-label="Active reference images for this project"></div>
+              <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
+              <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
+              <form id="prompt">
+                <label class="sr-only" for="prompt-text">Message your agent</label>
+                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? Type / for commands, @ for files · Ctrl+Enter to send"></textarea>
+                <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
+                <button type="submit" class="primary" id="send">Send <span aria-hidden="true">▸</span></button>
+              </form>
+            </div>
+          </section>
+          <div id="split-work" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize conversation and inspection panes" aria-valuemin="25" aria-valuemax="75" aria-valuenow="52"></div>
+          <section class="inspection" aria-label="Project inspection">
+            <div id="inspection-tabs" class="tabs" role="tablist" aria-label="Project output">
+              <button type="button" id="tab-changes" class="tab selected" role="tab" aria-selected="true" aria-controls="pane-changes" tabindex="0" data-tab="changes">Changes</button>
+              <button type="button" id="tab-code" class="tab" role="tab" aria-selected="false" aria-controls="pane-code" tabindex="-1" data-tab="code">Code</button>
+              <button type="button" id="tab-swarm" class="tab" role="tab" aria-selected="false" aria-controls="pane-swarm" tabindex="-1" data-tab="swarm">Swarm</button>
+              <button type="button" id="tab-automations" class="tab" role="tab" aria-selected="false" aria-controls="pane-automations" tabindex="-1" data-tab="automations">Automations</button>
+              <button type="button" id="tab-refs" class="tab" role="tab" aria-selected="false" aria-controls="pane-refs" tabindex="-1" data-tab="refs">Refs</button>
+              <button type="button" id="tab-media" class="tab" role="tab" aria-selected="false" aria-controls="pane-media" tabindex="-1" data-tab="media">Media</button>
+              <button type="button" id="tab-motion" class="tab" role="tab" aria-selected="false" aria-controls="pane-motion" tabindex="-1" data-tab="motion">Motion</button>
+              <button type="button" id="tab-stats" class="tab" role="tab" aria-selected="false" aria-controls="pane-stats" tabindex="-1" data-tab="stats">Stats</button>
+              <button type="button" id="tab-live" class="tab" role="tab" aria-selected="false" aria-controls="pane-live" tabindex="-1" data-tab="live">Live</button>
+            </div>
+            <div id="pane-changes" class="pane scroll" role="tabpanel" aria-labelledby="tab-changes">
+              <div class="git-bar">
+                <select id="diff-scope" aria-label="Diff scope">
+                  <option value="head">Git: All uncommitted</option>
+                  <option value="unstaged">Git: Unstaged only</option>
+                </select>
+                <button type="button" id="git-diff-btn" class="ghost" title="Load Git diff for selected scope">Refresh diff</button>
+                <form id="git-commit-form" class="inline git-commit-form">
+                  <input id="git-commit-msg" aria-label="Git commit message" placeholder="Commit message…" maxlength="200">
+                  <button type="submit">Commit</button>
+                </form>
+                <form id="worktree-form" class="inline worktree-form">
+                  <input id="worktree-branch" aria-label="New Git worktree branch" placeholder="New worktree branch…" maxlength="48">
+                  <button type="submit" class="ghost">+ Worktree</button>
+                </form>
+              </div>
+              <div id="blood-bar" class="blood-bar" hidden aria-label="Blood language toolchain">
+                <span class="blood-tag">BLOOD</span>
+                <button type="button" class="ghost" data-blood="check">check</button>
+                <button type="button" class="ghost" data-blood="lint">lint</button>
+                <button type="button" class="ghost" data-blood="test">test</button>
+                <button type="button" class="ghost" data-blood="build">build</button>
+                <button type="button" class="ghost" data-blood="map">map</button>
+              </div>
+              <pre id="blood-log" class="blood-log" hidden></pre>
+              <p class="muted" id="changes-placeholder">The latest agent changes will appear here.</p>
+              <div id="change-summary" class="prose"></div>
+              <div id="change-files"></div>
+              <div id="checkpoint-bar" class="checkpoint-bar" hidden aria-label="Turn checkpoints"></div>
+              <div id="review-bar" class="review-bar" hidden>
+                <button type="button" id="explain">Explain in plain language</button>
+                <select id="review-provider" aria-label="Cross-model review provider">
+                  <option value="claude">Review with Claude Code</option>
+                  <option value="codex">Review with Codex</option>
+                  <option value="antigravity">Review with Antigravity</option>
+                  <option value="gemini">Review with Gemini CLI</option>
+                </select>
+                <button type="button" id="review-diff" class="primary">Review diff</button>
+              </div>
+              <details id="diff" hidden><summary>Raw diff</summary><pre id="diff-text" class="diff-view"></pre></details>
+            </div>
+            <div id="pane-code" class="pane code-pane" role="tabpanel" aria-labelledby="tab-code" hidden>
+              <div class="code-controls">
+                <div class="inline">
+                  <input id="file-filter" type="search" aria-label="Filter project files" placeholder="Filter files… (Ctrl+K)">
+                  <form id="code-search-form" class="inline"><input id="code-search" type="search" aria-label="Search in project files" placeholder="Search in files… (Ctrl+Shift+F)"><button type="submit">Find</button></form>
+                </div>
+                <form id="file-path" class="inline"><input aria-label="Project file path" id="code-path" placeholder="Open exact path…"><button type="submit">Read</button></form>
+              </div>
+              <div id="search-results" class="search-results" hidden aria-label="Search results"></div>
+              <div id="files" class="file-tree" role="tree" aria-label="Project files"></div>
+              <div class="code-toolbar">
+                <span id="code-current-path" class="muted">No file selected</span>
+                <span id="code-meta" class="muted tabular"></span>
+                <button type="button" id="code-edit" class="ghost" disabled>Edit</button>
+                <button type="button" id="code-save" class="primary" hidden title="Save file (Ctrl+S)">Save</button>
+                <button type="button" id="code-cancel" class="ghost" hidden>Cancel</button>
+                <button type="button" id="code-wrap" class="ghost" aria-pressed="false">Wrap</button>
+                <button type="button" id="code-copy" class="ghost" disabled>Copy</button>
+              </div>
+              <div id="source" class="code-view" tabindex="0" role="region" aria-label="File contents"></div>
+              <textarea id="source-editor" class="source-editor" spellcheck="false" aria-label="Edit file contents" hidden></textarea>
+            </div>
+            <div id="pane-swarm" class="pane scroll" role="tabpanel" aria-labelledby="tab-swarm" hidden>
+              <div class="swarm-head">
+                <span class="muted">Coordinator &amp; parallel sub-agents</span>
+                <button type="button" id="subagent-clear" class="ghost">Clear finished</button>
+              </div>
+              <div id="swarm-graph" class="swarm-graph" aria-label="Swarm topology visualization"></div>
+              <section class="swarm-presets" aria-label="Prebuilt swarm templates and squads">
+                <div class="swarm-presets-head">
+                  <span class="swarm-presets-title">Prebuilt Squads &amp; Roles</span>
+                  <input id="swarm-task" type="text" placeholder="Optional task focus for template launch…" aria-label="Optional task focus for swarm template">
+                </div>
+                <div id="swarm-squads" class="swarm-squads"></div>
+                <div id="swarm-templates" class="swarm-templates"></div>
+              </section>
+              <form id="subagent-form" class="subagent-form stack">
+                <div class="inline">
+                  <input id="sub-role" aria-label="Sub-agent role" placeholder="Role (e.g. Reviewer, Tester)" maxlength="48">
+                  <select id="sub-provider" aria-label="Sub-agent provider">
+                    <option value="codex">Codex</option>
+                    <option value="claude">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="gemini">Gemini CLI</option>
+                    <option value="opencode">OpenCode</option>
+                  </select>
+                </div>
+                <div class="inline">
+                  <input id="sub-prompt" aria-label="Sub-agent task prompt" placeholder="Task for this sub-agent…" required>
+                  <button type="submit" class="primary">Spawn</button>
+                </div>
+              </form>
+              <div id="subagent-list" class="subagent-list"></div>
+            </div>
+            <div id="pane-automations" class="pane scroll" role="tabpanel" aria-labelledby="tab-automations" hidden>
+              <form id="auto-form" class="card-form stack">
+                <div class="inline">
+                  <input id="auto-name" aria-label="Automation name" placeholder="Automation name (e.g. Daily test check)" required maxlength="64">
+                  <input id="auto-schedule" aria-label="Schedule" placeholder="manual / daily / 09:00" value="manual" maxlength="48">
+                </div>
+                <div class="inline">
+                  <select id="auto-provider" aria-label="Automation provider">
+                    <option value="codex">Codex</option>
+                    <option value="claude">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="gemini">Gemini CLI</option>
+                    <option value="opencode">OpenCode</option>
+                  </select>
+                  <input id="auto-model" aria-label="Automation model override" placeholder="Model (optional)" maxlength="128">
+                </div>
+                <textarea id="auto-prompt" rows="2" aria-label="Automation prompt" placeholder="Prompt to run when triggered…" required></textarea>
+                <div class="inline">
+                  <button type="submit" class="primary">Save automation</button>
+                  <span class="muted">Runs in active project folder</span>
+                </div>
+              </form>
+              <div id="auto-list" class="card-list"></div>
+            </div>
+            <div id="pane-refs" class="pane scroll" role="tabpanel" aria-labelledby="tab-refs" hidden>
+              <div class="ref-controls">
+                <label class="inline">Default scope
+                  <select id="ref-default-scope" aria-label="Default reference image scope">
+                    <option value="global">Global (all projects)</option>
+                    <option value="project">Only this project</option>
+                    <option value="exclude">Every project excluding…</option>
+                  </select>
+                </label>
+              </div>
+              <div id="ref-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop reference images here or press Enter to browse">
+                <strong>Drop reference images here</strong>
+                <span class="muted">PNG, JPG, WebP, SVG · or click / press Enter to pick files</span>
+                <input id="ref-file-input" type="file" accept="image/*" multiple hidden>
+              </div>
+              <div id="ref-list" class="ref-grid"></div>
+            </div>
+            <div id="pane-media" class="pane media-pane" role="tabpanel" aria-labelledby="tab-media" hidden>
+              <div class="media-toolbar">
+                <select id="media-preset" aria-label="Visual preset">
+                  <option value="pulse">Preset: Bloodline Pulse</option>
+                  <option value="drop">Preset: Halftone Drop</option>
+                  <option value="matrix">Preset: Stream Matrix</option>
+                  <option value="waves">Preset: Wave Grid</option>
+                </select>
+                <button type="button" id="media-run" class="primary">Play</button>
+                <button type="button" id="media-pause">Pause</button>
+                <button type="button" id="media-snap" class="ghost">Export PNG</button>
+                <label class="ghost media-upload-btn" for="media-file-input">Preview file</label>
+                <input id="media-file-input" type="file" accept="image/*,video/*" hidden>
+                <span id="media-stats" class="muted tabular">frame 0 · 0 fps</span>
+              </div>
+              <div class="media-split">
+                <div class="media-editor">
+                  <label class="sr-only" for="media-code">Visualizer draw code</label>
+                  <textarea id="media-code" spellcheck="false" aria-label="Procedural canvas draw code"></textarea>
+                </div>
+                <div class="media-stage">
+                  <canvas id="media-canvas" width="480" height="300" aria-label="Live visual preview canvas"></canvas>
+                  <img id="media-img" alt="Previewed image asset" hidden>
+                  <video id="media-video" controls hidden></video>
+                </div>
+              </div>
+            </div>
+            <div id="pane-motion" class="pane scroll" role="tabpanel" aria-labelledby="tab-motion" hidden>
+              <form id="anim-form" class="card-form stack">
+                <div class="inline">
+                  <input id="anim-name" aria-label="Animation name" value="panel_snap" placeholder="panel_snap" maxlength="48">
+                  <select id="anim-prop" aria-label="Animated property">
+                    <option value="slide_x">Slide X (px)</option>
+                    <option value="slide_y">Slide Y (px)</option>
+                    <option value="scale">Scale (%)</option>
+                    <option value="fade">Opacity (%)</option>
+                    <option value="scroll">Scroll delta (px)</option>
+                  </select>
+                  <select id="anim-easing" aria-label="Easing curve">
+                    <option value="ease_out_cubic">Ease Out Cubic (Vim snap)</option>
+                    <option value="spring">Blood Spring Physics</option>
+                    <option value="ease_out_back">Ease Out Back (overshoot)</option>
+                    <option value="ease_out_expo">Ease Out Expo</option>
+                    <option value="ease_in_out_cubic">Ease In-Out Cubic</option>
+                    <option value="linear">Linear</option>
+                  </select>
+                </div>
+                <div class="inline anim-numbers">
+                  <label class="inline">From <input id="anim-from" type="number" value="28"></label>
+                  <label class="inline">To <input id="anim-to" type="number" value="0"></label>
+                  <label class="inline">Duration <input id="anim-duration" type="range" min="60" max="1200" step="20" value="180"><span id="anim-duration-val" class="tabular">180ms</span></label>
+                </div>
+                <div id="anim-spring-row" class="inline anim-numbers" hidden>
+                  <label class="inline">Stiffness <input id="anim-stiffness" type="range" min="60" max="500" step="10" value="240"><span id="anim-stiffness-val" class="tabular">240</span></label>
+                  <label class="inline">Damping <input id="anim-damping" type="range" min="6" max="50" step="1" value="22"><span id="anim-damping-val" class="tabular">22</span></label>
+                </div>
+                <div class="inline">
+                  <button type="button" id="anim-play" class="primary">Play in Blood</button>
+                  <button type="button" id="anim-save">Save preset</button>
+                  <button type="button" id="anim-copy-blood" class="ghost">Copy Blood</button>
+                  <button type="button" id="anim-copy-css" class="ghost">Copy CSS</button>
+                  <span id="anim-frame-readout" class="muted tabular"></span>
+                </div>
+              </form>
+              <div class="motion-grid">
+                <div class="motion-stage" aria-label="Live Blood animation preview stage">
+                  <div id="anim-preview-box" class="anim-preview-box">
+                    <strong>BLOODLINE</strong>
+                    <span class="muted">60fps Blood frames</span>
+                  </div>
+                </div>
+                <div id="anim-curve-box" class="motion-curve" aria-label="Blood easing curve graph"></div>
+              </div>
+              <div class="motion-code-head">
+                <button type="button" id="anim-lang-blood" class="ghost" aria-pressed="true">Blood (.blood)</button>
+                <button type="button" id="anim-lang-css" class="ghost" aria-pressed="false">CSS (@keyframes)</button>
+              </div>
+              <pre id="anim-code" class="motion-code" tabindex="0"></pre>
+              <div id="anim-saved-list" class="card-list"></div>
+            </div>
+            <div id="pane-stats" class="pane scroll" role="tabpanel" aria-labelledby="tab-stats" hidden>
+              <div class="stats-head">
+                <span class="muted">Vitals · blood reservoir, context pressure &amp; pulse</span>
+                <div class="stats-head-actions">
+                  <select id="stats-provider-select" aria-label="Show usage for provider" title="Switch which provider's usage is shown (defaults to selected Agent)">
+                    <option value="selected">Selected provider</option>
+                    <option value="codex">Codex</option>
+                    <option value="claude">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="all">All providers</option>
+                  </select>
+                  <button type="button" id="stats-refresh" class="ghost" title="Rescan local provider usage logs">↻</button>
+                  <button type="button" id="stats-reset" class="ghost">Reset vitals</button>
+                </div>
+              </div>
+              <section class="ctx-card" aria-label="Blood Reservoir Context Monitor">
+                <div class="ctx-row">
+                  <strong>Blood Reservoir (Context Window)</strong>
+                  <span id="ctx-readout" class="tabular muted">0 / 200k tokens (0%)</span>
+                </div>
+                <div id="ctx-reservoir" class="ctx-reservoir" aria-hidden="true"></div>
+                <div class="ctx-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="ctx-bar">
+                  <div class="ctx-fill" id="ctx-fill"></div>
+                </div>
+                <p id="ctx-hint" class="muted" hidden>Pressure critical — run <strong>/fork</strong> or <strong>/new</strong> to flush context before clotting.</p>
+              </section>
+              <section class="forecast-card" id="forecast-card" aria-label="Usage and refill forecast calculator">
+                <div class="forecast-head">
+                  <strong>Usage &amp; Refill Calculator</strong>
+                  <span id="forecast-risk" class="forecast-risk" data-risk="nominal">Nominal</span>
+                </div>
+                <div class="forecast-controls">
+                  <label>Quota limit (tokens)
+                    <input id="plan-limit" type="number" min="10000" max="100000000" step="50000" value="500000">
+                  </label>
+                  <label>Refill window
+                    <select id="plan-hours">
+                      <option value="1">1 hour</option>
+                      <option value="5" selected>5 hours</option>
+                      <option value="24">24 hours</option>
+                      <option value="168">7 days</option>
+                    </select>
+                  </label>
+                  <label>Pace (turns/hr)
+                    <input id="plan-pace" type="number" min="1" max="240" step="1" value="12">
+                  </label>
+                </div>
+                <div id="forecast-grid" class="forecast-grid"></div>
+                <div class="forecast-bar"><div id="forecast-fill" class="forecast-fill"></div></div>
+                <p id="forecast-advice" class="forecast-advice muted">Open a turn to compute live burn rate and refill timing.</p>
+              </section>
+              <div id="kpi-grid" class="kpi-grid" aria-label="Usage metrics"></div>
+              <section class="stats-section">
+                <h3>Pulse / ECG Token Waveform</h3>
+                <div id="usage-sparkline" class="sparkline-box" aria-label="ECG token usage waveform across turns"></div>
+              </section>
+              <section class="stats-section">
+                <h3>Already Used on Providers (Live Local Logs)</h3>
+                <div id="live-provider-usage" class="live-usage-list" aria-label="Real provider usage from local CLI session logs"></div>
+              </section>
+              <section class="stats-section">
+                <h3>Circulatory Load (by Provider)</h3>
+                <div id="provider-breakdown" class="breakdown-list"></div>
+              </section>
+            </div>
+            <div id="pane-live" class="pane scroll" role="tabpanel" aria-labelledby="tab-live" hidden>
+              <form id="preview-config" class="stack">
+                <label>Preview type<select id="preview-kind"><option value="web">Website</option><option value="desktop">Desktop app</option></select></label>
+                <label>Launch command<input id="preview-command" placeholder="e.g. npm run dev"></label>
+                <label id="url-label">Local URL<input id="preview-url" placeholder="http://localhost:5173"></label>
+                <div class="inline"><button type="submit" class="primary" id="preview-start">Run preview</button><button type="button" id="preview-show">Show website</button><button type="button" id="preview-stop">Stop</button></div>
+              </form>
+              <pre id="preview-log" class="log"></pre>
+            </div>
+          </section>
+        </div>
+        <div id="split-terminal" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize terminal panel" aria-valuemin="240" aria-valuemax="960" aria-valuenow="420" hidden></div>
+        <aside id="terminal-panel" class="terminal-panel" aria-label="Terminal" hidden>
+          <div class="terminal-title">
+            <h2>Terminal</h2>
+            <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="Terminal sessions"></div>
+            <button type="button" id="terminal-new" class="icon-btn" title="New terminal tab (Ctrl+Shift+`)" aria-label="New terminal tab">+</button>
+            <button type="button" id="terminal-open" hidden>Open shell</button>
+            <button type="button" id="terminal-clear" class="ghost" title="Clear terminal output">Clear</button>
+            <button type="button" id="terminal-restart" class="ghost" title="Restart active shell">Restart</button>
+            <button type="button" id="terminal-dock" class="ghost" title="Switch terminal between right and bottom">Bottom</button>
+            <button type="button" id="terminal-toggle" class="ghost" aria-expanded="false" title="Hide terminal (Ctrl+`)">Hide</button>
+          </div>
+          <div id="terminal-host"></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer class="statusbar">
+    <span id="vim-mode" class="vim-mode" data-mode="normal" title="Vim keyboard mode (Esc = Normal, i = Insert, /vim to toggle)">NORMAL</span>
+    <span id="notice" role="status" aria-live="polite"></span>
+    <span id="vim-keys" class="vim-keys tabular" aria-hidden="true"></span>
+  </footer>
+  <div id="vim-hud" class="vim-hud" aria-hidden="true" hidden></div>
+  <div id="too-small" class="too-small" role="alertdialog" aria-labelledby="too-small-title" aria-describedby="too-small-desc" hidden>
+    <div class="too-small-card">
+      <div class="too-small-icon" aria-hidden="true"><svg class="pixel-drop" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="2" fill="#ff4057"/><rect x="6" y="3" width="4" height="2" fill="#dc1f3a"/><rect x="5" y="5" width="6" height="2" fill="#dc1f3a"/><rect x="4" y="7" width="8" height="2" fill="#dc1f3a"/><rect x="5" y="7" width="1" height="2" fill="#f2f0eb"/><rect x="3" y="9" width="10" height="3" fill="#dc1f3a"/><rect x="4" y="9" width="1" height="2" fill="#f2f0eb"/><rect x="11" y="9" width="2" height="3" fill="#8f1226"/><rect x="4" y="12" width="8" height="2" fill="#dc1f3a"/><rect x="9" y="12" width="3" height="2" fill="#8f1226"/><rect x="6" y="14" width="4" height="1" fill="#8f1226"/></svg></div>
+      <h2 id="too-small-title">Window too small</h2>
+      <p id="too-small-desc" class="muted">Enlarge the Bloodline window to at least <strong>720 × 480</strong> for full IDE visibility.</p>
+      <p id="too-small-size" class="too-small-size tabular"></p>
+      <button type="button" id="too-small-dismiss" class="ghost">Continue anyway</button>
+    </div>
+  </div>
+  <div id="sr-announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <dialog id="new-project-dialog" aria-labelledby="new-project-title">
+    <form method="dialog" class="dialog-header"><h2 id="new-project-title">New Project</h2><button aria-label="Close new project window">Close</button></form>
+    <form id="new-project-form" class="stack" style="margin-top:12px">
+      <label>Project name <input id="np-name" required pattern="[a-zA-Z0-9][a-zA-Z0-9 _-]*" maxlength="48" placeholder="my-blood-app"></label>
+      <label>Starter template
+        <select id="np-template">
+          <option value="blood">Blood App (blood new)</option>
+          <option value="bloodyframes">Bloodyframes Video (bf new)</option>
+          <option value="git">Blank Git Repository (git init)</option>
+        </select>
+      </label>
+      <label>Parent folder (blank = ~/Projects) <input id="np-parent" placeholder="~/Projects"></label>
+      <label>Environment
+        <select id="np-env">
+          <option value="local">Local machine</option>
+          <option value="cloud">Cloud / Remote (Antigravity --remote-agent / SSH)</option>
+        </select>
+      </label>
+      <label id="np-host-wrap" hidden>Remote SSH host (optional, for Cloud terminal) <input id="np-host" placeholder="user@devbox.example.com"></label>
+      <button type="submit" class="primary">Create &amp; open</button>
+    </form>
+  </dialog>
+
+  <dialog id="skill-dialog" aria-labelledby="skill-dialog-title">
+    <form method="dialog" class="dialog-header"><h2 id="skill-dialog-title">Project skills</h2><button aria-label="Close skill window">Close</button></form>
+    <section class="skill-actions">
+      <div class="skill-buttons">
+        <button type="button" id="skill-create">+ Create</button>
+        <button type="button" id="skill-file">Import file</button>
+        <button type="button" id="skill-folder">Import folder</button>
+      </div>
+      <form id="skill-github" class="skill-github">
+        <label class="sr-only" for="skill-url">GitHub skill URL</label>
+        <input id="skill-url" type="url" aria-label="GitHub skill URL" placeholder="https://github.com/owner/repo/tree/main/skills/…">
+        <button type="submit">Import link</button>
+      </form>
+    </section>
+    <div id="skill-list"></div>
+    <div id="skill-candidates"></div>
+    <form id="skill-draft" class="stack" hidden>
+      <label>Name <input id="skill-name" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="review-changes"></label>
+      <label>When to use it <input id="skill-description" required maxlength="1024"></label>
+      <label>Instructions <textarea id="skill-body" rows="6" required></textarea></label>
+      <button type="submit">Preview skill</button>
+    </form>
+    <section id="skill-preview" hidden>
+      <p id="skill-target"></p><pre id="skill-content"></pre><div id="skill-assets"></div>
+      <button type="button" class="primary" id="skill-install">Install skill</button>
+    </section>
+  </dialog>
+
+  <dialog id="plugin-dialog" aria-labelledby="plugin-dialog-title">
+    <form method="dialog" class="dialog-header"><h2 id="plugin-dialog-title">Project plugins</h2><button aria-label="Close plugin window">Close</button></form>
+    <section class="skill-actions">
+      <div class="skill-buttons">
+        <button type="button" id="plugin-create">+ Create</button>
+        <button type="button" id="plugin-folder">Import folder</button>
+      </div>
+      <form id="plugin-github" class="skill-github">
+        <label class="sr-only" for="plugin-url">GitHub plugin URL</label>
+        <input id="plugin-url" type="url" aria-label="GitHub plugin URL" placeholder="https://github.com/owner/repo/tree/main/plugins/…">
+        <button type="submit">Import link</button>
+      </form>
+    </section>
+    <div id="plugin-list" class="plugin-list"></div>
+    <form id="plugin-draft" class="stack" hidden>
+      <label>Name <input id="plugin-name" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="my-plugin"></label>
+      <label>Version <input id="plugin-version" value="0.1.0" maxlength="32"></label>
+      <label>Description <input id="plugin-description" maxlength="512"></label>
+      <button type="submit">Preview plugin</button>
+    </form>
+    <section id="plugin-preview" hidden>
+      <p id="plugin-target"></p>
+      <pre id="plugin-manifest"></pre>
+      <div id="plugin-assets" class="muted"></div>
+      <button type="button" class="primary" id="plugin-install">Install plugin</button>
+    </section>
+  </dialog>
+
+  <dialog id="binding-dialog" aria-labelledby="binding-dialog-title">
+    <form method="dialog" class="dialog-header"><h2 id="binding-dialog-title">API Bindings</h2><button aria-label="Close API bindings">Close</button></form>
+    <p class="muted dialog-note">Bind OpenAI-compatible, Anthropic, or Gemini endpoints directly. Prefer an environment variable name over pasting a raw key.</p>
+    <div class="skill-buttons" id="binding-presets">
+      <button type="button" data-preset="openai">+ OpenAI</button>
+      <button type="button" data-preset="anthropic">+ Anthropic</button>
+      <button type="button" data-preset="gemini">+ Gemini</button>
+      <button type="button" data-preset="openrouter">+ OpenRouter</button>
+      <button type="button" data-preset="ollama">+ Ollama (local)</button>
+    </div>
+    <div id="binding-list" class="binding-list"></div>
+    <form id="binding-form" class="stack">
+      <input type="hidden" id="binding-id">
+      <label>Label <input id="binding-label" required maxlength="64" placeholder="OpenAI Direct"></label>
+      <label>Protocol
+        <select id="binding-protocol">
+          <option value="openai">OpenAI-compatible (/chat/completions)</option>
+          <option value="anthropic">Anthropic Messages (/v1/messages)</option>
+          <option value="gemini">Google Gemini (/v1beta/models/…)</option>
+        </select>
+      </label>
+      <label>Base URL <input id="binding-url" required type="url" placeholder="https://api.openai.com/v1"></label>
+      <label>Default model <input id="binding-model" maxlength="128" placeholder="gpt-4o-mini"></label>
+      <label>API key env var (recommended) <input id="binding-env" maxlength="64" placeholder="OPENAI_API_KEY"></label>
+      <label>API key (optional, stored locally) <input id="binding-key" type="password" autocomplete="off" placeholder="Leave blank if using env var"></label>
+      <div class="inline">
+        <button type="submit" class="primary">Save binding</button>
+        <button type="button" id="binding-reset" class="ghost">Clear form</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="a11y-dialog" aria-labelledby="a11y-dialog-title">
+    <form method="dialog" class="dialog-header"><h2 id="a11y-dialog-title">View &amp; Accessibility</h2><button aria-label="Close view settings">Close</button></form>
+    <div class="settings-grid">
+      <div class="setting-row">
+        <div>
+          <strong>Font size</strong>
+          <p class="muted">Scales interface text, code, and terminal (Ctrl+= / Ctrl+- / Ctrl+0)</p>
+        </div>
+        <div class="inline">
+          <button type="button" id="font-dec" aria-label="Decrease font size">−</button>
+          <span id="font-scale-value" class="scale-readout">100%</span>
+          <button type="button" id="font-inc" aria-label="Increase font size">+</button>
+          <button type="button" id="font-reset">Reset</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <strong>Terminal position</strong>
+          <p class="muted">Dock the terminal on the right side or along the bottom</p>
+        </div>
+        <select id="pref-terminal-dock" aria-label="Terminal position">
+          <option value="right">Right side</option>
+          <option value="bottom">Bottom</option>
+        </select>
+      </div>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-high-contrast">
+        <span><strong>High contrast</strong><small class="muted">Stronger borders, brighter secondary text, and high-visibility focus outlines</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-reduce-motion">
+        <span><strong>Reduce motion</strong><small class="muted">Disables terminal cursor blink and UI transitions</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-wrap-code">
+        <span><strong>Wrap long code lines</strong><small class="muted">Wraps lines in the Code viewer instead of scrolling horizontally</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-show-thinking">
+        <span><strong>Show thinking process</strong><small class="muted">Displays live agent reasoning blocks in Conversation</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-nerd-font">
+        <span><strong>Prefer Nerd Font</strong><small class="muted">Uses installed Nerd Font (JetBrainsMono, FiraCode, Hack, CaskaydiaCove, MesloLGS) with OpenMono fallback</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-auto-route">
+        <span><strong>Auto-route model by task</strong><small class="muted">Picks fast models for quick edits and deep models for architecture/debug tasks when Model is set to default</small></span>
+      </label>
+      <label class="setting-toggle">
+        <input type="checkbox" id="pref-vim-mode">
+        <span><strong>Vim keyboard motions</strong><small class="muted">Normal-mode j/k scroll, gg/G jump, h/l tabs, i prompt, : palette, t terminal, b sidebar, Esc from prompt</small></span>
+      </label>
+      <div class="inline">
+        <button type="button" id="replay-onboarding" class="ghost">Open welcome guide</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="onboarding-dialog" class="onboarding-dialog" aria-labelledby="ob-title">
+    <div class="ob-header">
+      <div class="brand"><svg class="pixel-drop" aria-hidden="true" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="2" fill="#ff4057"/><rect x="6" y="3" width="4" height="2" fill="#dc1f3a"/><rect x="5" y="5" width="6" height="2" fill="#dc1f3a"/><rect x="4" y="7" width="8" height="2" fill="#dc1f3a"/><rect x="5" y="7" width="1" height="2" fill="#f2f0eb"/><rect x="3" y="9" width="10" height="3" fill="#dc1f3a"/><rect x="4" y="9" width="1" height="2" fill="#f2f0eb"/><rect x="11" y="9" width="2" height="3" fill="#8f1226"/><rect x="4" y="12" width="8" height="2" fill="#dc1f3a"/><rect x="9" y="12" width="3" height="2" fill="#8f1226"/><rect x="6" y="14" width="4" height="1" fill="#8f1226"/></svg><span id="ob-title">WELCOME TO BLOODLINE</span></div>
+      <div class="ob-steps" aria-label="Onboarding progress">
+        <span class="ob-dot active" data-ob-dot="0">1 · Agents</span>
+        <span class="ob-dot" data-ob-dot="1">2 · Feel</span>
+        <span class="ob-dot" data-ob-dot="2">3 · Launch</span>
+      </div>
+    </div>
+
+    <section class="ob-step" data-ob-step="0">
+      <p class="ob-lead">One sharp, Blood-powered desktop workbench for every coding agent — with live model switching, right-side terminals, Git worktrees, turn checkpoints, and built-in Blood tooling.</p>
+      <div class="ob-cards">
+        <div class="ob-card"><strong>CLI Agents</strong><span class="muted">Codex, Claude Code, Antigravity, Gemini CLI, and OpenCode. Sign in with any CLI and pick models &amp; effort live.</span></div>
+        <div class="ob-card"><strong>Direct API Bindings</strong><span class="muted">Connect OpenAI, Anthropic, Gemini, OpenRouter, or local Ollama directly from the <strong>API</strong> dialog.</span></div>
+        <div class="ob-card"><strong>Skills &amp; Plugins</strong><span class="muted">Bundled Blood skills (coding, animations, bloodyframes video, UI/a11y) load automatically.</span></div>
+      </div>
+    </section>
+
+    <section class="ob-step" data-ob-step="1" hidden>
+      <p class="ob-lead">Tune your workspace feel — every setting applies live and can be changed anytime in <strong>View</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</p>
+      <div class="settings-grid">
+        <div class="setting-row">
+          <div><strong>Terminal position</strong><p class="muted">Right-side column on wide windows, auto-stacks on narrow screens</p></div>
+          <select id="ob-dock" aria-label="Onboarding terminal dock">
+            <option value="right">Right side</option>
+            <option value="bottom">Bottom</option>
+          </select>
+        </div>
+        <label class="setting-toggle"><input type="checkbox" id="ob-vim"><span><strong>Vim keyboard motions</strong><small class="muted">Esc to Normal mode, j/k scroll, h/l tabs, i prompt, : command palette</small></span></label>
+        <label class="setting-toggle"><input type="checkbox" id="ob-nerd"><span><strong>Prefer Nerd Font</strong><small class="muted">Auto-uses JetBrainsMono / FiraCode / Hack Nerd Font with OpenMono fallback</small></span></label>
+        <label class="setting-toggle"><input type="checkbox" id="ob-autoroute"><span><strong>Auto-route model by task</strong><small class="muted">Uses fast models for quick edits and deep models for architecture/debug tasks</small></span></label>
+      </div>
+    </section>
+
+    <section class="ob-step" data-ob-step="2" hidden>
+      <p class="ob-lead">Essential shortcuts to move at full speed:</p>
+      <div class="ob-shortcuts">
+        <div><kbd>Ctrl</kbd>+<kbd>P</kbd><span>Command Palette &amp; templates</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>`</kbd><span>Toggle right-side Terminal</span></div>
+        <div><kbd>/</kbd> · <kbd>@</kbd><span>Slash commands &amp; file mentions</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd><span>Full-text Blood search</span></div>
+        <div><kbd>Esc</kbd> · <kbd>j</kbd><kbd>k</kbd><kbd>h</kbd><kbd>l</kbd><span>Vim scroll &amp; tab motion</span></div>
+        <div><kbd>Ctrl</kbd>+<kbd>/</kbd><span>Full shortcuts reference</span></div>
+      </div>
+    </section>
+
+    <div class="ob-footer">
+      <button type="button" id="ob-skip" class="ghost">Skip</button>
+      <div class="inline">
+        <button type="button" id="ob-back" hidden>Back</button>
+        <button type="button" id="ob-next" class="primary">Next ▸</button>
+        <button type="button" id="ob-open-folder" class="primary" hidden>Choose project folder</button>
+        <button type="button" id="ob-finish" hidden>Start exploring</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dict-dialog" class="dict-dialog" aria-labelledby="dict-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="dict-title">Prompt Dictionary</h2>
+      <button aria-label="Close prompt dictionary">Close</button>
+    </form>
+    <p class="muted dict-sub">Type a vague word or feeling (e.g. <em>smooth</em>, <em>less cluttered</em>, <em>fast</em>, <em>safe</em>) to get sharper prompt words with descriptions and drop-in examples.</p>
+    <input id="dict-input" type="search" placeholder="Describe what you want better (e.g. clean, fast, snappy, real fix)…" autocomplete="off" aria-label="Search prompt dictionary">
+    <div id="dict-cats" class="dict-cats" role="tablist" aria-label="Filter dictionary by category"></div>
+    <div id="dict-list" class="dict-list" role="list" aria-label="Recommended prompt words"></div>
+  </dialog>
+
+  <dialog id="palette-dialog" class="palette-dialog" aria-labelledby="palette-title">
+    <h2 id="palette-title" class="sr-only">Command Palette</h2>
+    <input id="palette-input" type="search" placeholder="Type a command, template, or project…" autocomplete="off" aria-label="Search commands">
+    <div id="palette-list" class="palette-list" role="listbox" aria-label="Available commands"></div>
+  </dialog>
+
+  <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-dialog-title">
+    <form method="dialog" class="dialog-header"><h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2><button aria-label="Close keyboard shortcuts">Close</button></form>
+    <table class="shortcuts-table">
+      <tbody>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>Enter</kbd></th><td>Send prompt</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>`</kbd></th><td>Toggle &amp; focus Terminal</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>`</kbd></th><td>New terminal tab</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>M</kbd></th><td>Toggle voice-to-text dictation</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd></th><td>Open Prompt Dictionary (better words)</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>B</kbd></th><td>Toggle Projects sidebar</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>L</kbd></th><td>Focus prompt box</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>P</kbd></th><td>Open Command Palette &amp; Prompt Templates</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>K</kbd></th><td>Filter project files in Code tab</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></th><td>Search text across project files</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>S</kbd></th><td>Save file when editing in Code tab</td></tr>
+        <tr><th><kbd>Esc</kbd> / <kbd>i</kbd></th><td>Vim Normal / Insert mode (when Vim motions enabled)</td></tr>
+        <tr><th><kbd>j</kbd> <kbd>k</kbd> / <kbd>gg</kbd> <kbd>G</kbd></th><td>Vim scroll &amp; top/bottom jump in Normal mode</td></tr>
+        <tr><th><kbd>h</kbd> <kbd>l</kbd> / <kbd>:</kbd> / <kbd>t</kbd> / <kbd>b</kbd></th><td>Vim prev/next tab, palette, terminal, sidebar</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>O</kbd></th><td>Open project folder</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></th><td>Switch to Changes / Code / Live tab</td></tr>
+        <tr><th><kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>9</kbd></th><td>Switch open project</td></tr>
+        <tr><th><kbd>Alt</kbd> + <kbd>Y</kbd> / <kbd>N</kbd></th><td>Allow / Deny active agent permission request</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd></th><td>Increase / Decrease / Reset font size</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>,</kbd></th><td>Open View &amp; Accessibility settings</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>/</kbd></th><td>Open Keyboard Shortcuts</td></tr>
+        <tr><th><kbd>Ctrl</kbd> + <kbd>Q</kbd></th><td>Quit Bloodline</td></tr>
+      </tbody>
+    </table>
+  </dialog>
+</body>
+</html>

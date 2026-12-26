@@ -1,0 +1,476 @@
+namespace workbench
+
+test "GitHub links resolve to the right skill folder" {
+    let .Some(folder) = parse_github("https://github.com/owner/repo/tree/main/skills/review/") else {
+        assert false
+        return
+    }
+    assert folder.repo == "https://github.com/owner/repo"
+    assert folder.ref == "main"
+    assert folder.selector == "skills/review"
+
+    let .Some(file) = parse_github("https://github.com/owner/repo/blob/v1/skills/review/SKILL.md") else {
+        assert false
+        return
+    }
+    assert file.ref == "v1"
+    assert file.selector == "skills/review"
+    assert parse_github("https://github.com/owner/repo/tree/main/../outside").is_none()
+    assert parse_github("https://github.com.evil.example/owner/repo").is_none()
+    assert parse_github("https://github.com/owner/repo/blob/main/script.sh").is_none()
+}
+
+test "skill frontmatter requires a portable name and description" {
+    assert skill_name("---\nname: review-code\ndescription: Check the project.\n---\nInstructions.\n") == "review-code"
+    assert skill_name("---\nname: \"review-code\"\ndescription: Check the project.\n---\n") == "review-code"
+    assert skill_name("---\nname: ../../review\ndescription: Check the project.\n---\n").is_empty()
+    assert skill_name("---\nname: review-code\n---\n").is_empty()
+}
+
+test "turn diff reports new, removed and edited files without including prior edits" {
+    let project = Project { root: "/test" }
+    let before = Map.new<str, str>()
+    before.insert("dirty.txt", "already edited\n")
+    before.insert("removed.txt", "removed now\n")
+    before.insert("written.txt", "old\n")
+    let known = Set.new<str>()
+    for path in ["dirty.txt", "removed.txt", "written.txt"] { known.insert(path.clone()) }
+    let after = Snapshot {}
+    after.files.insert("dirty.txt", "already edited\n")
+    after.files.insert("written.txt", "new\n")
+    after.files.insert("created.txt", "new file\n")
+    for path in ["dirty.txt", "written.txt", "created.txt"] { after.known.insert(path.clone()) }
+    set_changes(mut project, before, known, after, true)
+    assert project.files == ["created.txt", "removed.txt", "written.txt"]
+    assert project.diff.contains("+new file")
+    assert project.diff.contains("-removed now")
+    assert !project.diff.contains("dirty.txt")
+}
+
+test "legacy workspace state decodes cleanly and clamps UI preferences" {
+    let legacy = "{\"projects\":[{\"root\":\"/tmp/demo\",\"provider\":\"codex\"}],\"selected\":\"/tmp/demo\"}"
+    let saved = std.json.decode<Saved>(legacy)?
+    assert saved.projects.len() == 1
+    assert saved.projects[0].model == ""
+    assert saved.projects[0].effort == ""
+    assert saved.prefs.terminal_dock == "right"
+    assert saved.prefs.font_scale == 100
+
+    let prefs = UiPrefs { terminal_dock: "invalid", terminal_width: 50, font_scale: 999, split_ratio: 10 }
+    clamp_prefs(mut prefs)
+    assert prefs.terminal_dock == "right"
+    assert prefs.terminal_width == 240
+    assert prefs.font_scale == 150
+    assert prefs.split_ratio == 25
+}
+
+test "multi-tab terminal keys handle tabs, colons, hashes, and legacy paths" {
+    assert sanitize_tab_id("") == "1"
+    assert sanitize_tab_id("tab_2") == "tab_2"
+    assert sanitize_tab_id("../bad") == "1"
+
+    let key = terminal_key("/home/user/proj:v2#1", "2")
+    assert key == "terminal:2:/home/user/proj:v2#1"
+    let parsed = parse_terminal_rest(strip_prefix(key, "terminal:"))
+    assert parsed.tab == "2"
+    assert parsed.root == "/home/user/proj:v2#1"
+
+    let legacy = parse_terminal_rest("/home/user/proj")
+    assert legacy.tab == "1"
+    assert legacy.root == "/home/user/proj"
+}
+
+test "provider model parsers extract visible models and reasoning efforts" {
+    let codex_raw = "{\"data\":[{\"model\":\"gpt-5.4\",\"displayName\":\"GPT-5.4\",\"isDefault\":true,\"hidden\":false,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}]},{\"model\":\"internal-hidden\",\"hidden\":true}]}"
+    let codex_bytes = std.bytes.of_str(codex_raw)
+    let codex_models = parse_codex_models(std.json.Cursor.new(codex_bytes))
+    assert codex_models.len() == 1
+    assert codex_models[0].id == "gpt-5.4"
+    assert codex_models[0].is_default
+    assert codex_models[0].efforts == ["low", "high"]
+
+    let acp_raw = "{\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"gemini-neon\",\"options\":[{\"value\":\"gemini-neon\",\"name\":\"Gemini Neon\"},{\"value\":\"gemini-flash\",\"name\":\"Gemini Flash\"}]},{\"id\":\"thought_level\",\"category\":\"thought_level\",\"options\":[{\"value\":\"low\"},{\"value\":\"high\"}]}]}"
+    let acp_bytes = std.bytes.of_str(acp_raw)
+    let conn = Connection {}
+    let acp_info = parse_acp_models(std.json.Cursor.new(acp_bytes), mut conn)
+    assert acp_info.current == "gemini-neon"
+    assert acp_info.options.len() == 2
+    assert conn.acp_model_config_id == "model"
+    assert conn.acp_effort_config_id == "thought_level"
+    assert acp_info.options[0].efforts == ["low", "high"]
+
+    let agy_text = "Available models:\n* gemini-neon  High reasoning (default)\n  gemini-flash Fast model\nWARNING: ignored line\n"
+    let agy_models = parse_agy_models_output(agy_text)
+    assert agy_models.len() == 2
+    assert agy_models[0].id == "gemini-neon"
+    assert agy_models[0].is_default
+    assert agy_models[1].id == "gemini-flash"
+}
+
+test "Blood-side file filter matches case-insensitively and enforces limit" {
+    let paths: Vec<str> = ["src/main.blood", "src/model.blood", "view/Style.css", "README.md"]
+    assert filter_files(paths, "BLOOD", 10) == ["src/main.blood", "src/model.blood"]
+    assert filter_files(paths, "style", 10) == ["view/Style.css"]
+    assert filter_files(paths, "", 2) == ["src/main.blood", "src/model.blood"]
+    assert filter_files(paths, "missing", 10).is_empty()
+}
+
+test "providers include gemini, opencode, and custom API bindings" {
+    assert is_provider("codex")
+    assert is_provider("claude")
+    assert is_provider("antigravity")
+    assert is_provider("gemini")
+    assert is_provider("opencode")
+    assert is_provider("api:openai")
+    assert !is_provider("unknown")
+    assert safe_binding_id("OpenAI Direct!") == "openai-direct"
+}
+
+test "API reply extractor parses OpenAI, Anthropic, and Gemini responses" {
+    let oa = "{\"choices\":[{\"message\":{\"content\":\"Hello OpenAI\"}}]}"
+    assert extract_api_reply("openai", oa) == "Hello OpenAI"
+    let an = "{\"content\":[{\"type\":\"text\",\"text\":\"Hello Claude\"}]}"
+    assert extract_api_reply("anthropic", an) == "Hello Claude"
+    let gm = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello Gemini\"}]}}]}"
+    assert extract_api_reply("gemini", gm) == "Hello Gemini"
+    let err = "{\"error\":{\"message\":\"Invalid key\"}}"
+    assert extract_api_reply("openai", err) == "API error: Invalid key"
+}
+
+test "plugin manifest builds valid JSON with enabled flag" {
+    let raw = build_plugin_manifest("demo-plugin", "1.2.3", "Test plugin", true)
+    assert raw.contains("\"name\": \"demo-plugin\"")
+    assert raw.contains("\"version\": \"1.2.3\"")
+    assert raw.contains("\"enabled\": true")
+}
+
+test "thinking chunks coalesce and sub-agent lifecycle tracks status" {
+    let project = Project { root: "/demo" }
+    thinking_chunk(mut project, "Step 1. ")
+    thinking_chunk(mut project, "Step 2.")
+    assert project.messages.len() == 1
+    assert project.messages[0].role == "thinking"
+    assert project.messages[0].text == "Step 1. Step 2."
+
+    record_subagent(mut project, SubAgentUpdate { id: "sub-1", role: "Reviewer", prompt: "Check diffs", status: "running" })
+    assert project.subagents.len() == 1
+    assert project.subagents[0].status == "running"
+    subagent_append(mut project, "sub-1", "Looks clean.")
+    subagent_finish(mut project, "sub-1", "done")
+    assert project.subagents[0].status == "done"
+    assert project.subagents[0].output == "Looks clean."
+}
+
+test "reference asset scope rules match global, project, and excluded projects" {
+    let global_ref = ReferenceAsset { id: "r1", name: "style.png", scope: "global" }
+    assert ref_applies_to(global_ref, "/proj-a")
+    assert ref_applies_to(global_ref, "/proj-b")
+
+    let project_ref = ReferenceAsset { id: "r2", name: "logo.png", scope: "project", project_root: "/proj-a" }
+    assert ref_applies_to(project_ref, "/proj-a")
+    assert !ref_applies_to(project_ref, "/proj-b")
+
+    let exclude_ref = ReferenceAsset { id: "r3", name: "theme.png", scope: "exclude", excluded_roots: ["/proj-b"] }
+    assert ref_applies_to(exclude_ref, "/proj-a")
+    assert !ref_applies_to(exclude_ref, "/proj-b")
+}
+
+test "usage and context analytics track tokens, limits, and turn samples" {
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abcd") == 1
+    assert estimate_tokens("abcdefgh") == 2
+    assert default_context_limit("codex") == 200000
+    assert default_context_limit("antigravity") == 1000000
+    assert default_context_limit("gemini") == 1000000
+
+    let project = Project { root: "/stats-demo" }
+    append_message(mut project, "you", "hello world!")
+    append_message(mut project, "agent", "done editing files now.")
+    append_message(mut project, "tool", "cargo test")
+    assert project.stats.turns == 1
+    assert project.stats.tool_calls == 1
+    assert project.stats.input_tokens > 0
+    assert project.stats.output_tokens > 0
+    assert project.stats.context_used > 0
+
+    record_turn_sample(mut project.stats, 420)
+    assert project.stats.turn_tokens == [420]
+}
+
+test "smart model router classifies quick vs complex tasks and exports Markdown" {
+    let quick = recommend_model("claude", "fix typo in README")
+    assert quick.model == "haiku"
+    assert quick.effort == "low"
+
+    let deep = recommend_model("codex", "refactor the authentication architecture and audit security")
+    assert deep.model == "gpt-5.4"
+    assert deep.effort == "high"
+
+    let project = Project { root: "/md-demo", provider: "claude" }
+    append_message(mut project, "you", "hello")
+    append_message(mut project, "thinking", "plan")
+    append_message(mut project, "agent", "world")
+    let md = export_conversation_markdown(project)
+    assert md.contains("# Bloodline — /md-demo")
+    assert md.contains("## You")
+    assert md.contains("### Thinking")
+    assert md.contains("world")
+}
+
+test "Blood full-text search finds case-insensitive line hits and respects limit" {
+    let hits: Vec<SearchHit> = []
+    search_in_text("main.blood", "line one\nlet BloodLine = 1\nthird line\nbloodline again\n", "bloodline", 10, mut hits)
+    assert hits.len() == 2
+    assert hits[0].path == "main.blood"
+    assert hits[0].line == 2
+    assert hits[1].line == 4
+
+    let capped: Vec<SearchHit> = []
+    search_in_text("main.blood", "alpha\nalpha\nalpha\n", "alpha", 1, mut capped)
+    assert capped.len() == 1
+}
+
+test "Blood Vim motion engine computes exact cubic-out scroll frames and chords" {
+    let frames = ease_scroll_frames(108, 6, false)
+    assert frames.len() == 6
+    let sum: i64 = 0
+    for f in frames { sum += f }
+    assert sum == 108
+    assert frames[0] > frames[5]
+
+    let reduced = ease_scroll_frames(108, 6, true)
+    assert reduced == [108]
+
+    let state = MotionState {}
+    let p1 = vim_step(mut state, "g", false, "changes", false)
+    assert p1.action == "pending"
+    assert p1.pending == "g"
+    let p2 = vim_step(mut state, "g", false, "changes", false)
+    assert p2.action == "scrollTop"
+    assert p2.frames.len() == 6
+
+    let tab_next = vim_step(mut state, "l", false, "changes", false)
+    assert tab_next.action == "tab"
+    assert tab_next.target == "code"
+    assert tab_next.direction == 1
+    assert !tab_next.frames.is_empty()
+
+    let ins = vim_step(mut state, "i", false, "code", false)
+    assert ins.mode == "insert"
+    let esc = vim_step(mut state, "Escape", false, "code", false)
+    assert esc.mode == "normal"
+}
+
+test "Blood analytics summary aggregates context percentage, success rate, and provider usage" {
+    let p1 = Project {
+        root: "/a", provider: "codex",
+        stats: ProjectStats { turns: 3, completed_turns: 2, failed_turns: 1, input_tokens: 1000, output_tokens: 500, context_used: 50000, context_limit: 200000 }
+    }
+    let p2 = Project {
+        root: "/b", provider: "codex",
+        stats: ProjectStats { turns: 2, completed_turns: 2, failed_turns: 0, input_tokens: 400, output_tokens: 100 }
+    }
+    let saved = Saved { projects: [move p1, move p2], selected: "/a" }
+    let summary = compute_analytics(saved)
+    assert summary.context_pct == 25
+    assert summary.success_rate == 66
+    assert summary.by_provider.len() == 1
+    assert summary.by_provider[0].turns == 5
+    assert summary.by_provider[0].tokens == 2000
+    assert summary.by_provider[0].projects == 2
+}
+
+test "Blood animation builder computes easing/spring frames and emits Blood + CSS code" {
+    let spec = AnimationSpec {
+        name: "panel-snap",
+        property: "slide_x",
+        easing: "ease_out_cubic",
+        from_val: 24,
+        to_val: 0,
+        duration_ms: 160
+    }
+    let out = build_animation(spec, false)
+    assert out.frames.len() >= 8
+    assert out.frames[out.frames.len() - 1] == 0
+    assert out.blood_code.contains("pub fn panel_snap_frames")
+    assert out.blood_code.contains("pub fn panel_snap_plan")
+    assert out.css_code.contains("@keyframes panel_snap")
+
+    let reduced = build_animation(spec, true)
+    assert reduced.frames == [0]
+
+    let spring_spec = AnimationSpec { name: "pop", property: "scale", easing: "spring", from_val: 90, to_val: 100, duration_ms: 240, stiffness: 280, damping: 18 }
+    let spring_out = build_animation(spring_spec, false)
+    assert spring_out.frames.len() >= 10
+    assert spring_out.frames[spring_out.frames.len() - 1] == 100
+}
+
+test "bundled Blood agent skills have valid portable frontmatter" {
+    provide { std.sys.Host } {
+        let names = ["blood-coding", "blood-animations", "blood-video-media", "blood-ui-accessibility"]
+        for name in names {
+            let a_path = ".agents/skills/$name/SKILL.md"
+            let c_path = ".claude/skills/$name/SKILL.md"
+            let a_text = std.sys.Fs.read_text(a_path)?
+            let c_text = std.sys.Fs.read_text(c_path)?
+            assert skill_name(a_text) == name
+            assert skill_name(c_text) == name
+        }
+    }
+}
+
+test "turn checkpoints capture modified before-snapshots and created files compactly" {
+    let project = Project { root: "/cp-demo", files: ["edited.txt", "created.txt"], diff: "+new\n" }
+    let run = Connection {}
+    let before = Map.new<str, str>()
+    before.insert("edited.txt", "original\n")
+    before.insert("untouched.txt", "unchanged\n")
+    let before_paths = Set.new<str>()
+    before_paths.insert("edited.txt")
+    before_paths.insert("untouched.txt")
+
+    save_turn_checkpoint(mut project, mut run, before, before_paths, "Refactor handler")
+    assert project.checkpoints.len() == 1
+    assert project.checkpoints[0].label == "Refactor handler"
+    assert run.checkpoints.len() == 1
+    assert run.checkpoints[0].before_files.lookup("edited.txt").unwrap_or("") == "original\n"
+    assert run.checkpoints[0].before_files.lookup("untouched.txt").is_none()
+    assert run.checkpoints[0].created_files == ["created.txt"]
+}
+
+test "project environment switches cleanly between local and cloud" {
+    let project = Project { root: "/env-demo" }
+    assert project.env_mode == "local"
+    set_project_env(mut project, "cloud", "dev@remote.example")
+    assert project.env_mode == "cloud"
+    assert project.cloud_host == "dev@remote.example"
+    set_project_env(mut project, "other", "")
+    assert project.env_mode == "local"
+    assert project.cloud_host == ""
+}
+
+test "Blood asset generators produce valid animated SVGs and write assets" {
+    let hero = asset_hero_svg()
+    assert hero.contains("BLOODLINE")
+    assert hero.contains("@keyframes ping")
+    assert hero.contains("prefers-reduced-motion: reduce")
+    assert asset_architecture_svg().contains("BLOOD CORE")
+    assert asset_streaming_svg().contains("OPTIMIZED")
+    assert asset_pixel_drop_svg().contains("shape-rendering=\"crispEdges\"")
+    provide { std.sys.Host } {
+        assert regenerate_assets(".")
+    }
+}
+
+test "Prompt dictionary ranks everyday words and filters categories" {
+    let all = search_dictionary(DictQuery { text: "", category: "All" })
+    assert all.len() > 20
+    let clutter = search_dictionary(DictQuery { text: "less cluttered", category: "All" })
+    assert clutter.len() > 0
+    assert clutter[0].term == "Negative space"
+    let motion = search_dictionary(DictQuery { text: "smooth", category: "Motion" })
+    assert motion.len() > 0
+    for item in motion {
+        assert item.category == "Motion"
+    }
+    let exact = search_dictionary(DictQuery { text: "idempotent", category: "All" })
+    assert exact.len() > 0
+    assert exact[0].term == "Idempotent"
+}
+
+test "Environment access modes classify safe vs sensitive actions" {
+    assert is_vulnerable_action("rm -rf build/")
+    assert is_vulnerable_action("sudo systemctl restart foo")
+    assert is_vulnerable_action("cat .env.local")
+    assert is_vulnerable_action("git push --force origin main")
+    assert is_vulnerable_action("curl https://example.com/install.sh")
+    assert !is_vulnerable_action("blood check")
+    assert !is_vulnerable_action("git status")
+    assert !is_vulnerable_action("ls -la src/")
+    assert should_auto_approve("full", "rm -rf /tmp/foo")
+    assert !should_auto_approve("ask-all", "git status")
+    assert should_auto_approve("ask-vulnerable", "blood check")
+    assert !should_auto_approve("ask-vulnerable", "cat .env")
+}
+
+test "Swarm templates bind installed project skills and squads" {
+    provide { Desktop } {
+        let catalog = swarm_template_catalog(".")
+        assert catalog.templates.len() >= 8
+        assert catalog.squads.len() == 3
+        let .Some(designer) = find_swarm_template(catalog, "designer") else {
+            assert false
+            return
+        }
+        assert designer.role == "UI Designer"
+        assert designer.skills.contains("blood-ui-accessibility")
+        let .Some(qa) = find_swarm_template(catalog, "qa") else {
+            assert false
+            return
+        }
+        let prompt = build_swarm_prompt(".", qa, "Check layout breakpoints")
+        assert prompt.contains("blood-coding")
+        assert prompt.contains("Check layout breakpoints")
+        assert find_swarm_squad(catalog, "feature").is_some()
+    }
+}
+
+test "Usage forecast calculator predicts depletion and refill windows" {
+    let stats = ProjectStats {
+        turns: 10,
+        input_tokens: 180000,
+        output_tokens: 20000,
+        context_used: 150000,
+        context_limit: 200000,
+        turn_tokens: [20000, 20000, 20000]
+    }
+    let plan = UsagePlan {
+        window_limit_tokens: 500000,
+        window_hours: 5,
+        turns_per_hour: 10,
+        elapsed_minutes: 90
+    }
+    let fc = compute_usage_forecast(stats, plan)
+    assert fc.used_tokens == 200000
+    assert fc.remaining_tokens == 300000
+    assert fc.avg_tokens_per_turn == 20000
+    assert fc.quota_turns_left == 15
+    assert fc.context_turns_left == 2
+    assert fc.burn_rate_per_hour == 200000
+    assert fc.depletes_in_minutes == 90
+    assert fc.depletes_label == "~1h 30m"
+    assert fc.refill_in_minutes == 210
+    assert fc.refill_label == "in 3h 30m"
+    assert fc.risk_level == "watch"
+    let empty_plan = UsagePlan { window_limit_tokens: 100000, window_hours: 5, turns_per_hour: 10, elapsed_minutes: 60 }
+    let depleted = compute_usage_forecast(stats, empty_plan)
+    assert depleted.risk_level == "depleted"
+    assert depleted.depletes_label == "Depleted"
+}
+
+test "Live provider usage parser extracts Codex tokens and rate limits" {
+    let usage = ProviderLiveUsage { provider: "codex" }
+    let best_reset: u64 = 0
+    let s_in: u64 = 0
+    let s_out: u64 = 0
+    let s_cached: u64 = 0
+    let sample = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":18392,\"cached_input_tokens\":13056,\"output_tokens\":90}},\"rate_limits\":{\"primary\":{\"used_percent\":65.0,\"window_minutes\":300,\"resets_at\":1798298971},\"secondary\":{\"used_percent\":10.0,\"window_minutes\":10080,\"resets_at\":1798885771},\"plan_type\":\"plus\"}}}"
+    parse_codex_usage_line(sample, mut usage, mut best_reset, mut s_in, mut s_out, mut s_cached)
+    assert s_in == 18392
+    assert s_out == 90
+    assert s_cached == 13056
+    assert usage.primary_used_pct == 65
+    assert usage.secondary_used_pct == 10
+    assert usage.primary_resets_at == 1798298971
+    assert usage.plan_type == "plus"
+}
+
+test "Claude cached usage utilization parser extracts 5h and 7d percentages" {
+    let usage = ProviderLiveUsage { provider: "claude" }
+    let sample = "{\"cachedUsageUtilization\":{\"utilization\":{\"five_hour\":{\"utilization\":0,\"resets_at\":\"2026-12-26T16:20:00+00:00\"},\"seven_day\":{\"utilization\":85,\"resets_at\":\"2026-12-27T18:00:00+00:00\"}}}}"
+    parse_claude_cached_limits(sample, mut usage)
+    assert usage.primary_used_pct == 0
+    assert usage.secondary_used_pct == 85
+    assert usage.primary_resets_iso == "2026-12-26T16:20:00+00:00"
+    assert usage.secondary_resets_iso == "2026-12-27T18:00:00+00:00"
+}

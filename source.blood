@@ -1,0 +1,395 @@
+namespace workbench
+
+priv const MAX_FILES: u64 = 1200
+priv const MAX_FILE: u64 = 384000
+priv const MAX_SNAPSHOT: u64 = 24000000
+
+priv struct Snapshot {
+    files: Map<str, str> = Map.new()
+    known: Set<str> = Set.new()
+    skipped: bool = false
+    complete: bool = true
+}
+
+priv fn source_path(root: str, path: str) -> str needs { Desktop } {
+    if path.is_empty() || path.starts_with("/") { return "" }
+    let full = resolve(std.path.join(root, path))
+    if full.starts_with("$root/") && kind(full) == 2 { return move full }
+    ""
+}
+
+priv fn read_resolved(full: str) -> Option<str> needs { std.sys.Fs } {
+    let stat = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => return .None }
+    if stat.len > MAX_FILE { return .None }
+    let value = try { std.sys.Fs.read_text(full)? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    if value.contains("\u{0}") { return .None }
+    .Some(move value)
+}
+
+priv fn read_source(root: str, path: str) -> Option<str> needs { Desktop, std.sys.Fs } {
+    let full = source_path(root, path)
+    if full.is_empty() { return .None }
+    read_resolved(full)
+}
+
+priv fn capture(cwd: str, program: str, move args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = move args
+    command.cwd = cwd.clone()
+    command.timeout_ns = 2500000000
+    try { .Some(std.sys.Process.run(command)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+}
+
+priv fn ignore_directory(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "build" || name == "target" ||
+        name == "dist" || name == "__pycache__" || name == "vendor"
+}
+
+priv fn find_files(root: str, relative: str, depth: u64, mut paths: Vec<str>) needs { std.sys.Fs, Desktop } {
+    if depth > 7 || paths.len() > MAX_FILES { return }
+    let folder = if relative.is_empty() { root.clone() } else { std.path.join(root, relative) }
+    let entries = std.sys.Fs.list(folder) ?? []
+    for entry in entries {
+        if paths.len() > MAX_FILES { return }
+        let next = if relative.is_empty() { entry.name.clone() } else { std.path.join(relative, entry.name) }
+        match kind(std.path.join(root, next)) {
+            1 => { if !ignore_directory(entry.name) { find_files(root, next, depth + 1, mut paths) } }
+            2 => { if !entry.name.starts_with(".") { paths.push(move next) } }
+            _ => {}
+        }
+    }
+}
+
+priv fn paths_for(root: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, Desktop } {
+    if capture(root, "git", ["ls-files", "-c", "-o", "--exclude-standard", "-z"]) is .Some(out) {
+        let paths = [path.clone() for path in out.stdout.split("\u{0}") if !path.is_empty() && !path.starts_with(".git/")]
+        paths.sort()
+        return move paths
+    }
+    let paths: Vec<str> = []
+    find_files(root, "", 0, mut paths)
+    paths.sort()
+    move paths
+}
+
+priv fn take_snapshot(root: str) -> Snapshot needs { std.sys.Process, std.sys.Fs, Desktop } {
+    let snapshot = Snapshot {}
+    let paths = paths_for(root)
+    let available = std.num.min(paths.len(), MAX_FILES)
+    snapshot.complete = paths.len() <= MAX_FILES
+    let size: u64 = 0
+    for index in 0..available {
+        let path = paths[index]
+        let full = source_path(root, path)
+        if full.is_empty() { continue }
+        snapshot.known.insert(path.clone())
+        if read_resolved(full) is .Some(content) {
+            if size + content.len() > MAX_SNAPSHOT {
+                snapshot.complete = false
+                break
+            }
+            size += content.len()
+            snapshot.files.insert(path.clone(), move content)
+        } else {
+            snapshot.skipped = true
+        }
+    }
+    move snapshot
+}
+
+priv fn excerpt(value: str, limit: u64) -> str {
+    if value.len() <= limit { return value.clone() }
+    let end = value.floor_char_boundary(limit)
+    "${value[0..end]}\n[truncated]"
+}
+
+priv fn patch_file(path: str, before: str, after: str) -> str {
+    let old = before.lines()
+    let new = after.lines()
+    let prefix: u64 = 0
+    let shared = std.num.min(old.len(), new.len())
+    while prefix < shared && old[prefix] == new[prefix] { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < shared - prefix && old[old.len() - suffix - 1] == new[new.len() - suffix - 1] {
+        suffix += 1
+    }
+    let patch = "--- $path (before)\n+++ $path (after)\n@@ line ${prefix + 1} @@\n"
+    if prefix == old.len() && prefix == new.len() && before != after {
+        patch.push("Line endings or final newline changed.\n")
+    }
+    for i in prefix..old.len() - suffix { patch.push("-${old[i]}\n") }
+    for i in prefix..new.len() - suffix { patch.push("+${new[i]}\n") }
+    excerpt(patch, 12000)
+}
+
+priv fn set_changes(mut project: Project, before: Map<str, str>, before_paths: Set<str>, after: Snapshot, fully_read: bool) {
+    let touched: Vec<str> = []
+    for path in before.keys_view() {
+        let previous = before.lookup(path).unwrap_or("")
+        if after.files.get_view(path) is .Some(current) {
+            if previous != current { touched.push(path.clone()) }
+        } else {
+            if after.complete && !after.known.contains(path) { touched.push(path.clone()) }
+        }
+    }
+    for path in after.files.keys_view() {
+        if !before_paths.contains(path) && fully_read { touched.push(path.clone()) }
+    }
+    touched.sort()
+    let diff = ""
+    for path in touched {
+        if diff.len() >= 76000 { break }
+        let previous = before.lookup(path).unwrap_or("")
+        let current = after.files.lookup(path).unwrap_or("")
+        diff.push(patch_file(path, previous, current))
+        diff.push("\n")
+    }
+    project.diff = excerpt(diff, 80000)
+    project.files = move touched
+    project.summary = ""
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn contains_ascii_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    if needle.len() > haystack.len() { return false }
+    let limit = haystack.len() - needle.len() + 1
+    for i in 0..limit {
+        let matched = for j in 0..needle.len() {
+            if ascii_lower_byte(haystack.byte(i + j)) != ascii_lower_byte(needle.byte(j)) {
+                break false
+            }
+        } else { true }
+        if matched { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct GitBadge {
+    branch: str = ""
+    dirty: u64 = 0
+}
+
+@derive(std.Json)
+priv struct SearchHit {
+    path: str
+    line: u64
+    text: str
+}
+
+priv fn search_in_text(path: str, content: str, query: str, limit: u64, mut hits: Vec<SearchHit>) {
+    let line_no: u64 = 0
+    for line in content.lines() {
+        line_no += 1
+        if hits.len() >= limit { return }
+        if contains_ascii_ci(line, query) {
+            hits.push(SearchHit {
+                path: path.clone(),
+                line: line_no,
+                text: excerpt(line.trim(), 180)
+            })
+        }
+    }
+}
+
+priv fn search_project(root: str, paths: Vec<str>, raw_query: str, limit: u64) -> Vec<SearchHit> needs {
+    Desktop, std.sys.Fs
+} {
+    let query = raw_query.trim()
+    let hits: Vec<SearchHit> = []
+    if query.len() < 2 { return move hits }
+    let scanned: u64 = 0
+    for path in paths {
+        if hits.len() >= limit || scanned >= 400 { break }
+        if read_source(root, path) is .Some(content) {
+            scanned += 1
+            search_in_text(path, content, query, limit, mut hits)
+        }
+    }
+    move hits
+}
+
+priv fn write_source(root: str, path: str, content: str) -> bool needs { Desktop, std.sys.Fs } {
+    if content.len() > MAX_FILE || content.contains("\u{0}") { return false }
+    let full = source_path(root, path)
+    if full.is_empty() { return false }
+    try {
+        std.sys.write_text(full, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn git_status_badge(root: str) -> GitBadge needs { std.sys.Process } {
+    let badge = GitBadge {}
+    if capture(root, "git", ["rev-parse", "--abbrev-ref", "HEAD"]) is .Some(out) {
+        badge.branch = out.stdout.trim()
+    }
+    if !badge.branch.is_empty() {
+        if capture(root, "git", ["status", "--porcelain"]) is .Some(st) {
+            let count: u64 = 0
+            for line in st.stdout.lines() {
+                if !line.trim().is_empty() { count += 1 }
+            }
+            badge.dirty = count
+        }
+    }
+    move badge
+}
+
+priv fn load_git_changes(mut project: Project, scope: str) -> bool needs { std.sys.Process } {
+    let diff = if scope == "unstaged" {
+        if capture(project.root, "git", ["diff"]) is .Some(out) { out.stdout } else { return false }
+    } else if capture(project.root, "git", ["diff", "HEAD"]) is .Some(out) {
+        out.stdout
+    } else if capture(project.root, "git", ["diff"]) is .Some(out) {
+        out.stdout
+    } else {
+        return false
+    }
+    let files: Vec<str> = []
+    if capture(project.root, "git", ["status", "--porcelain"]) is .Some(st) {
+        for line in st.stdout.lines() {
+            if line.len() > 3 {
+                let p = line[3..line.len()].clone().trim()
+                if !p.is_empty() && !files.contains(p) { files.push(move p) }
+            }
+        }
+    }
+    files.sort()
+    project.diff = excerpt(diff, 80000)
+    project.files = move files
+    if project.files.is_empty() {
+        project.summary = "Working tree is clean."
+    } else {
+        let tag = if scope == "unstaged" { "unstaged" } else { "uncommitted" }
+        project.summary = "${project.files.len()} $tag files in Git."
+    }
+    true
+}
+
+priv fn create_git_worktree(root: str, raw_branch: str) -> Option<str> needs { std.sys.Process, Desktop } {
+    let branch = safe_binding_id(raw_branch)
+    if branch.is_empty() { return .None }
+    let parent = std.path.parent(root) ?? root
+    let base = std.path.file_name(root) ?? "repo"
+    let target = std.path.join(parent, "${base}-wt-$branch")
+    if kind(target) != 0 { return .None }
+    if capture(root, "git", ["worktree", "add", "-b", branch, target.clone()]).is_some() {
+        return .Some(move target)
+    }
+    .None
+}
+
+priv fn save_turn_checkpoint(
+    mut project: Project,
+    mut run: Connection,
+    before: Map<str, str>,
+    before_paths: Set<str>,
+    label: str
+) {
+    if project.files.is_empty() { return }
+    let saved_before: Map<str, str> = Map.new()
+    let created: Vec<str> = []
+    for path in project.files {
+        if before.lookup(path) is .Some(old_text) {
+            saved_before.insert(path.clone(), move old_text)
+        } else if !before_paths.contains(path) {
+            created.push(path.clone())
+        }
+    }
+    run.checkpoint_seq += 1
+    let id = "cp-${run.checkpoint_seq}"
+    let title = excerpt(label.trim(), 48)
+    if title.is_empty() { title = "Turn ${run.checkpoint_seq}" }
+    if run.checkpoints.len() >= 10 {
+        let _old = run.checkpoints.try_remove(0)
+        if !project.checkpoints.is_empty() { let _old_meta = project.checkpoints.try_remove(0) }
+    }
+    run.checkpoints.push(SavedCheckpoint {
+        id: id.clone(),
+        label: title.clone(),
+        diff: project.diff.clone(),
+        files: project.files.clone(),
+        before_files: move saved_before,
+        created_files: move created
+    })
+    project.checkpoints.push(CheckpointMeta {
+        id: move id,
+        label: move title,
+        files: project.files.clone()
+    })
+}
+
+priv fn revert_checkpoint(mut project: Project, run: Connection, cp_id: str) -> bool needs { Desktop, std.sys.Fs } {
+    let found: Option<u64> = .None
+    for i in 0..run.checkpoints.len() {
+        if run.checkpoints[i].id == cp_id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else { return false }
+    let cp = run.checkpoints[idx]
+    for path in cp.before_files.keys_view() {
+        if cp.before_files.get_view(path) is .Some(content) {
+            let full = std.path.join(project.root, path)
+            let parent_dir = std.path.parent(full) ?? project.root
+            try {
+                std.sys.Fs.make_dir_all(parent_dir)?
+                std.sys.write_text(full, content)?
+            } catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    for path in cp.created_files {
+        let full = source_path(project.root, path)
+        if !full.is_empty() {
+            try { std.sys.Fs.remove(full)? } catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    project.summary = "Reverted checkpoint: ${cp.label}."
+    true
+}
+
+priv fn git_commit_all(root: str, raw_message: str) -> bool needs { std.sys.Process } {
+    let message = raw_message.trim()
+    if message.is_empty() || message.len() > 200 || message.contains("\n") { return false }
+    if capture(root, "git", ["add", "-A"]).is_none() { return false }
+    capture(root, "git", ["commit", "-m", message]).is_some()
+}
+
+priv fn filter_files(paths: Vec<str>, raw_query: str, limit: u64) -> Vec<str> {
+    let query = raw_query.trim()
+    if query.is_empty() {
+        return paths.slice(0, std.num.min(paths.len(), limit))
+    }
+    let matches: Vec<str> = []
+    for path in paths {
+        if matches.len() >= limit { break }
+        if contains_ascii_ci(path, query) {
+            matches.push(path.clone())
+        }
+    }
+    move matches
+}
+
+priv fn send_code(mut app: App, force: bool) needs { Desktop, std.sys.Fs } {
+    if app.code_path.is_empty() || app.saved.selected.is_empty() { return }
+    let content = read_source(app.saved.selected, app.code_path).unwrap_or("This file is unavailable, binary, or too large to open here.")
+    if !force && app.last_code_root == app.saved.selected && app.last_code_path == app.code_path && app.last_code_text == content {
+        return
+    }
+    app.last_code_root = app.saved.selected.clone()
+    app.last_code_path = app.code_path.clone()
+    app.last_code_text = content.clone()
+    emit("code", app.saved.selected, content)
+}

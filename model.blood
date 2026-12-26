@@ -1,0 +1,1318 @@
+namespace workbench
+
+@derive(std.Json)
+priv struct Message {
+    role: str
+    text: str
+    agent: str = ""
+    model: str = ""
+}
+
+@derive(std.Json)
+priv struct UiPrefs {
+    terminal_dock: str = "right"
+    terminal_visible: bool = false
+    terminal_width: u64 = 420
+    terminal_height: u64 = 240
+    sidebar_collapsed: bool = false
+    sidebar_width: u64 = 200
+    split_ratio: u64 = 52
+    font_scale: u64 = 100
+    high_contrast: bool = false
+    reduce_motion: bool = false
+    wrap_code: bool = false
+    show_thinking: bool = true
+    nerd_font: bool = true
+    auto_route: bool = false
+    vim_mode: bool = true
+    onboarded: bool = false
+}
+
+@derive(std.Json)
+priv struct ConversationFork {
+    id: str
+    title: str
+    provider: str = "codex"
+    model: str = ""
+    session: str = ""
+    messages: Vec<Message> = []
+}
+
+@derive(std.Json)
+priv struct SubAgent {
+    id: str
+    role: str
+    provider: str = "codex"
+    model: str = ""
+    prompt: str = ""
+    status: str = "running"
+    output: str = ""
+    kind: str = "subagent"
+}
+
+@derive(std.Json)
+priv struct ModelOption {
+    id: str
+    label: str
+    efforts: Vec<str> = []
+    is_default: bool = false
+}
+
+@derive(std.Json)
+priv struct ProviderModels {
+    provider: str
+    source: str = "preset"
+    options: Vec<ModelOption> = []
+}
+
+@derive(std.Json)
+priv struct ProjectStats {
+    turns: u64 = 0
+    completed_turns: u64 = 0
+    failed_turns: u64 = 0
+    input_tokens: u64 = 0
+    output_tokens: u64 = 0
+    thinking_tokens: u64 = 0
+    cached_tokens: u64 = 0
+    context_used: u64 = 0
+    context_limit: u64 = 200000
+    tool_calls: u64 = 0
+    total_files_changed: u64 = 0
+    turn_tokens: Vec<u64> = []
+}
+
+@derive(std.Json)
+priv struct CheckpointMeta {
+    id: str
+    label: str
+    files: Vec<str> = []
+}
+
+priv struct SavedCheckpoint {
+    id: str
+    label: str
+    diff: str
+    files: Vec<str>
+    before_files: Map<str, str>
+    created_files: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Project {
+    root: str
+    provider: str = "codex"
+    model: str = ""
+    effort: str = ""
+    active_model: str = ""
+    session: str = ""
+    messages: Vec<Message> = []
+    preview_kind: str = "web"
+    preview_command: str = ""
+    preview_url: str = ""
+    diff: str = ""
+    files: Vec<str> = []
+    summary: str = ""
+    running: bool = false
+    explaining: bool = false
+    preview_running: bool = false
+    access_mode: str = "ask-all"
+    forks: Vec<ConversationFork> = []
+    subagents: Vec<SubAgent> = []
+    stats: ProjectStats = ProjectStats {}
+    is_blood: bool = false
+    blood_running: bool = false
+    checkpoints: Vec<CheckpointMeta> = []
+    env_mode: str = "local"
+    cloud_host: str = ""
+}
+
+@derive(std.Json)
+priv struct ApiBinding {
+    id: str
+    label: str
+    protocol: str = "openai"
+    base_url: str
+    model: str = ""
+    api_key_env: str = ""
+    api_key: str = ""
+}
+
+@derive(std.Json)
+priv struct PluginInfo {
+    name: str
+    version: str = ""
+    description: str = ""
+    source: str = ""
+    enabled: bool = true
+    path: str = ""
+}
+
+@derive(std.Json)
+priv struct Automation {
+    id: str
+    name: str
+    schedule: str = "manual"
+    provider: str = "codex"
+    model: str = ""
+    prompt: str
+    enabled: bool = true
+    project_root: str = ""
+    last_status: str = "idle"
+    last_output: str = ""
+}
+
+@derive(std.Json)
+priv struct ReferenceAsset {
+    id: str
+    name: str
+    mime: str = "image/png"
+    size: u64 = 0
+    scope: str = "global"
+    project_root: str = ""
+    excluded_roots: Vec<str> = []
+    data_url: str = ""
+}
+
+@derive(std.Json)
+priv struct Saved {
+    projects: Vec<Project> = []
+    selected: str = ""
+    prefs: UiPrefs = UiPrefs {}
+    bindings: Vec<ApiBinding> = []
+    automations: Vec<Automation> = []
+    refs: Vec<ReferenceAsset> = []
+    animations: Vec<AnimationSpec> = []
+    usage_plan: UsagePlan = UsagePlan {}
+}
+
+@derive(std.Json)
+priv struct Choice {
+    label: str
+    value: str
+}
+
+@derive(std.Json)
+priv struct ApprovalView {
+    title: str = ""
+    options: Vec<Choice> = []
+}
+
+priv struct PendingApproval {
+    id: str
+    method: str
+    input: str
+    view: ApprovalView
+}
+
+priv struct TerminalTarget {
+    tab: str
+    root: str
+}
+
+priv struct Connection {
+    started: bool = false
+    stage: str = ""
+    prompt: str = ""
+    turn: str = ""
+    approvals: Vec<PendingApproval> = []
+    streamed: bool = false
+    streaming_only: bool = false
+    before: Map<str, str> = Map.new()
+    before_paths: Set<str> = Set.new()
+    skipped_source: bool = false
+    complete_snapshot: bool = false
+    explain_text: str = ""
+    explain_dir: str = ""
+    checks: str = ""
+    commands: Map<str, str> = Map.new()
+    active_terminals: Vec<str> = []
+    needs_restart: bool = false
+    acp_model_config_id: str = "model"
+    acp_effort_config_id: str = ""
+    acp_uses_legacy_model: bool = false
+    pending_model_sync: bool = false
+    pending_effort_sync: bool = false
+    control_seq: u64 = 0
+    checkpoints: Vec<SavedCheckpoint> = []
+    checkpoint_seq: u64 = 0
+}
+
+priv struct SkillDraft {
+    project: str = ""
+    provider: str = ""
+    source: str = ""
+    content: str = ""
+    name: str = ""
+    stage_root: str = ""
+}
+
+priv struct PluginDraft {
+    project: str = ""
+    source: str = ""
+    manifest: str = ""
+    name: str = ""
+    version: str = "0.1.0"
+    description: str = ""
+    stage_root: str = ""
+}
+
+priv struct App {
+    saved: Saved
+    connections: Vec<Connection>
+    state_file: str
+    state_root: str
+    import_dir: str = ""
+    import_project: str = ""
+    import_selector: str = ""
+    plugin_import_dir: str = ""
+    plugin_import_project: str = ""
+    plugin_import_selector: str = ""
+    skill: SkillDraft = SkillDraft {}
+    plugin: PluginDraft = PluginDraft {}
+    code_path: str = ""
+    last_code_root: str = ""
+    last_code_path: str = ""
+    last_code_text: str = ""
+    voice_recording: bool = false
+    voice_pending_stt: bool = false
+    voice_buffer: str = ""
+    cached_live_usage: Vec<ProviderLiveUsage> = []
+    cached_live_usage_loaded: bool = false
+    cached_files_root: str = ""
+    cached_files: Vec<str> = []
+    catalogs: Vec<ProviderModels> = []
+    agy_probe_log: str = ""
+    codex_probe_active: bool = false
+    agy_probe_active: bool = false
+    api_buffers: Map<str, str> = Map.new()
+    fork_seq: u64 = 0
+    sub_seq: u64 = 0
+    auto_seq: u64 = 0
+    ref_seq: u64 = 0
+    anim_seq: u64 = 0
+    motion: MotionState = MotionState {}
+}
+
+priv fn clamp_u64(value: u64, lo: u64, hi: u64) -> u64 {
+    if value < lo { return lo }
+    if value > hi { return hi }
+    value
+}
+
+priv fn clamp_prefs(mut prefs: UiPrefs) {
+    if prefs.terminal_dock != "bottom" { prefs.terminal_dock = "right" }
+    prefs.terminal_width = clamp_u64(prefs.terminal_width, 240, 960)
+    prefs.terminal_height = clamp_u64(prefs.terminal_height, 120, 640)
+    prefs.sidebar_width = clamp_u64(prefs.sidebar_width, 140, 420)
+    prefs.split_ratio = clamp_u64(prefs.split_ratio, 25, 75)
+    prefs.font_scale = clamp_u64(prefs.font_scale, 80, 150)
+}
+
+priv fn update_prefs(mut app: App, request: std.json.Cursor) {
+    if (request.get_field("terminal_dock") ?? .None) is .Some(_) {
+        app.saved.prefs.terminal_dock = property(request, "terminal_dock")
+    }
+    if (request.get_field("terminal_visible") ?? .None) is .Some(_) {
+        app.saved.prefs.terminal_visible = request.bool_or("terminal_visible", app.saved.prefs.terminal_visible) ?? app.saved.prefs.terminal_visible
+    }
+    if (request.get_field("terminal_width") ?? .None) is .Some(_) {
+        app.saved.prefs.terminal_width = request.u64_or("terminal_width", app.saved.prefs.terminal_width) ?? app.saved.prefs.terminal_width
+    }
+    if (request.get_field("terminal_height") ?? .None) is .Some(_) {
+        app.saved.prefs.terminal_height = request.u64_or("terminal_height", app.saved.prefs.terminal_height) ?? app.saved.prefs.terminal_height
+    }
+    if (request.get_field("sidebar_collapsed") ?? .None) is .Some(_) {
+        app.saved.prefs.sidebar_collapsed = request.bool_or("sidebar_collapsed", app.saved.prefs.sidebar_collapsed) ?? app.saved.prefs.sidebar_collapsed
+    }
+    if (request.get_field("sidebar_width") ?? .None) is .Some(_) {
+        app.saved.prefs.sidebar_width = request.u64_or("sidebar_width", app.saved.prefs.sidebar_width) ?? app.saved.prefs.sidebar_width
+    }
+    if (request.get_field("split_ratio") ?? .None) is .Some(_) {
+        app.saved.prefs.split_ratio = request.u64_or("split_ratio", app.saved.prefs.split_ratio) ?? app.saved.prefs.split_ratio
+    }
+    if (request.get_field("font_scale") ?? .None) is .Some(_) {
+        app.saved.prefs.font_scale = request.u64_or("font_scale", app.saved.prefs.font_scale) ?? app.saved.prefs.font_scale
+    }
+    if (request.get_field("high_contrast") ?? .None) is .Some(_) {
+        app.saved.prefs.high_contrast = request.bool_or("high_contrast", app.saved.prefs.high_contrast) ?? app.saved.prefs.high_contrast
+    }
+    if (request.get_field("reduce_motion") ?? .None) is .Some(_) {
+        app.saved.prefs.reduce_motion = request.bool_or("reduce_motion", app.saved.prefs.reduce_motion) ?? app.saved.prefs.reduce_motion
+    }
+    if (request.get_field("wrap_code") ?? .None) is .Some(_) {
+        app.saved.prefs.wrap_code = request.bool_or("wrap_code", app.saved.prefs.wrap_code) ?? app.saved.prefs.wrap_code
+    }
+    if (request.get_field("show_thinking") ?? .None) is .Some(_) {
+        app.saved.prefs.show_thinking = request.bool_or("show_thinking", app.saved.prefs.show_thinking) ?? app.saved.prefs.show_thinking
+    }
+    if (request.get_field("nerd_font") ?? .None) is .Some(_) {
+        app.saved.prefs.nerd_font = request.bool_or("nerd_font", app.saved.prefs.nerd_font) ?? app.saved.prefs.nerd_font
+    }
+    if (request.get_field("auto_route") ?? .None) is .Some(_) {
+        app.saved.prefs.auto_route = request.bool_or("auto_route", app.saved.prefs.auto_route) ?? app.saved.prefs.auto_route
+    }
+    if (request.get_field("vim_mode") ?? .None) is .Some(_) {
+        app.saved.prefs.vim_mode = request.bool_or("vim_mode", app.saved.prefs.vim_mode) ?? app.saved.prefs.vim_mode
+    }
+    if (request.get_field("onboarded") ?? .None) is .Some(_) {
+        app.saved.prefs.onboarded = request.bool_or("onboarded", app.saved.prefs.onboarded) ?? app.saved.prefs.onboarded
+    }
+    clamp_prefs(mut app.saved.prefs)
+}
+
+priv fn project_index(app: App, root: str) -> Option<u64> {
+    for index in 0..app.saved.projects.len() {
+        if app.saved.projects[index].root == root { return .Some(index) }
+    }
+    .None
+}
+
+priv fn active_model_label(project: Project) -> str {
+    if !project.active_model.is_empty() { return project.active_model.clone() }
+    project.model.clone()
+}
+
+@derive(std.Json)
+priv struct ProviderUsage {
+    provider: str
+    turns: u64 = 0
+    tokens: u64 = 0
+    projects: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AnalyticsSummary {
+    context_pct: u64 = 0
+    success_rate: i64 = -1
+    by_provider: Vec<ProviderUsage> = []
+    live_usage: Vec<ProviderLiveUsage> = []
+    forecast: UsageForecast = UsageForecast {}
+}
+
+priv fn compute_analytics(saved: Saved) -> AnalyticsSummary {
+    let summary = AnalyticsSummary {}
+    let active_stats = ProjectStats {}
+    for proj in saved.projects {
+        if proj.root == saved.selected {
+            active_stats = proj.stats.clone()
+            let limit = if proj.stats.context_limit > 0 { proj.stats.context_limit } else { default_context_limit(proj.provider) }
+            let pct = (proj.stats.context_used * 100) / limit
+            summary.context_pct = std.num.min(pct, 100)
+            let finished = proj.stats.completed_turns + proj.stats.failed_turns
+            if finished > 0 {
+                summary.success_rate = ((proj.stats.completed_turns * 100) / finished).to_i64()
+            }
+        }
+        let tokens = proj.stats.input_tokens + proj.stats.output_tokens
+        let found = for row in mut summary.by_provider {
+            if row.provider == proj.provider {
+                row.turns += proj.stats.turns
+                row.tokens += tokens
+                row.projects += 1
+                break true
+            }
+        } else { false }
+        if !found {
+            summary.by_provider.push(ProviderUsage {
+                provider: proj.provider.clone(),
+                turns: proj.stats.turns,
+                tokens: tokens,
+                projects: 1
+            })
+        }
+    }
+    summary.forecast = compute_usage_forecast(active_stats, saved.usage_plan)
+    move summary
+}
+
+priv fn compute_full_analytics(mut app: App, force_refresh: bool) -> AnalyticsSummary needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if force_refresh || !app.cached_live_usage_loaded {
+        app.cached_live_usage = scan_all_provider_usage()
+        app.cached_live_usage_loaded = true
+    }
+    let summary = compute_analytics(app.saved)
+    summary.live_usage = app.cached_live_usage.clone()
+    move summary
+}
+
+priv fn estimate_tokens(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    (text.len() + 3) / 4
+}
+
+priv fn default_context_limit(provider: str) -> u64 {
+    if provider == "antigravity" || provider == "gemini" { return 1000000 }
+    200000
+}
+
+priv fn record_turn_sample(mut stats: ProjectStats, tokens: u64) {
+    if stats.turn_tokens.len() >= 20 { let _old = stats.turn_tokens.try_remove(0) }
+    stats.turn_tokens.push(tokens)
+}
+
+priv fn update_context_estimate(mut project: Project) {
+    let total: u64 = 0
+    for msg in project.messages {
+        total += estimate_tokens(msg.text)
+    }
+    project.stats.context_limit = default_context_limit(project.provider)
+    if total > project.stats.context_used || project.session.is_empty() {
+        project.stats.context_used = total
+    }
+}
+
+priv fn append_message(mut project: Project, role: str, data: str) {
+    if data.is_empty() { return }
+    if project.messages.len() >= 260 { let _old = project.messages.try_remove(0) }
+    let used_model = if role == "agent" { active_model_label(project) } else { "" }
+    let toks = estimate_tokens(data)
+    if role == "you" {
+        project.stats.turns += 1
+        project.stats.input_tokens += toks
+        project.stats.context_used += toks
+    } else if role == "agent" {
+        project.stats.output_tokens += toks
+        project.stats.context_used += toks
+    } else if role == "thinking" {
+        project.stats.thinking_tokens += toks
+        project.stats.context_used += toks
+    } else if role == "tool" {
+        project.stats.tool_calls += 1
+    }
+    project.messages.push(Message {
+        role: role.clone(),
+        text: excerpt(data, 24000),
+        agent: project.provider.clone(),
+        model: move used_model
+    })
+}
+
+priv fn agent_chunk(mut project: Project, text: str) {
+    if text.is_empty() { return }
+    let used_model = active_model_label(project)
+    if project.messages.len() > 0 {
+        let index = project.messages.len() - 1
+        if project.messages[index].role == "agent" && project.messages[index].agent == project.provider && project.messages[index].text.len() < 65536 {
+            if project.messages[index].model.is_empty() && !used_model.is_empty() {
+                project.messages[index].model = used_model.clone()
+            }
+            project.messages[index].text.push(text)
+            let toks = estimate_tokens(text)
+            project.stats.output_tokens += toks
+            project.stats.context_used += toks
+            return
+        }
+    }
+    append_message(mut project, "agent", text)
+}
+
+priv fn state_path() -> str needs { std.sys.Env } {
+    let custom = std.sys.Env.var("BLOOD_WORKSPACE_STATE").unwrap_or("")
+    if !custom.is_empty() { return move custom }
+    let base = std.sys.Env.var("XDG_STATE_HOME").unwrap_or("")
+    if !base.is_empty() { return std.path.join(base, "blood-workspace") }
+    let home = std.sys.Env.var("HOME").unwrap_or("/tmp")
+    std.path.join(home, ".local/state/blood-workspace")
+}
+
+priv fn prepare_state(directory: str) -> bool needs { std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.exists(directory)?) {
+            let parent = std.path.parent(directory) ?? "."
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.create_dir_mode(directory, 448)?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn open_app(directory: str) -> App needs { std.sys.Fs } {
+    let file = std.path.join(directory, "workspace.json")
+    let content = std.sys.Fs.read_text(file) ?? ""
+    let state = std.json.decode<Saved>(content) ?? Saved {}
+    clamp_prefs(mut state.prefs)
+    let connections: Vec<Connection> = []
+    for project in mut state.projects {
+        project.running = false
+        project.preview_running = false
+        project.explaining = false
+        project.blood_running = false
+        project.active_model = ""
+        project.checkpoints.clear()
+        for sub in mut project.subagents {
+            if sub.status == "running" { sub.status = "stopped" }
+        }
+        connections.push(Connection {})
+    }
+    App { saved: move state, connections: move connections, state_file: move file, state_root: directory.clone() }
+}
+
+priv fn persist(app: App) needs { std.sys.Fs, Desktop } {
+    let stage = "${app.state_file}.tmp"
+    try {
+        std.sys.write_text(stage, std.json.encode(app.saved))?
+        std.sys.Fs.rename(stage, app.state_file)?
+    } catch {
+        std.sys.IoError { .. } => notice("Could not save workspace state.")
+    }
+}
+
+priv fn render(app: App) needs { Desktop } {
+    emit("state", "", std.json.encode(app.saved))
+    if project_index(app, app.saved.selected) is .Some(index) {
+        let queue = app.connections[index].approvals
+        if queue.get_view(0) is .Some(approval) {
+            emit("approval", app.saved.selected, std.json.encode(approval.view))
+        } else {
+            emit("approval", app.saved.selected, std.json.encode(ApprovalView {}))
+        }
+    }
+}
+
+priv fn render_prefs(app: App) needs { Desktop } {
+    emit("prefs", "", std.json.encode(app.saved.prefs))
+}
+
+priv fn emit_agent_chunk(project: Project, text: str) needs { Desktop } {
+    if text.is_empty() { return }
+    let used_model = active_model_label(project)
+    emit_terminal("chunk", TerminalTarget { tab: used_model, root: project.root.clone() }, text)
+}
+
+priv fn thinking_chunk(mut project: Project, text: str) {
+    if text.is_empty() { return }
+    if project.messages.len() > 0 {
+        let index = project.messages.len() - 1
+        if project.messages[index].role == "thinking" && project.messages[index].agent == project.provider && project.messages[index].text.len() < 48000 {
+            project.messages[index].text.push(text)
+            let toks = estimate_tokens(text)
+            project.stats.thinking_tokens += toks
+            project.stats.context_used += toks
+            return
+        }
+    }
+    append_message(mut project, "thinking", text)
+}
+
+priv fn export_conversation_markdown(project: Project) -> str {
+    let md = "# Bloodline — ${project.root}\n\n"
+    for msg in project.messages {
+        let header = match msg.role {
+            "you" => "## You"
+            "agent" => {
+                if !msg.model.is_empty() { "## ${project.provider} (${msg.model})" }
+                else { "## ${project.provider}" }
+            }
+            "thinking" => "### Thinking"
+            "tool" => "### Tool"
+            _ => "### Status"
+        }
+        md.push("$header\n\n")
+        if msg.role == "tool" || msg.role == "thinking" {
+            md.push("```\n${msg.text}\n```\n\n")
+        } else {
+            md.push("${msg.text}\n\n")
+        }
+    }
+    move md
+}
+
+priv fn emit_thinking_chunk(project: Project, text: str) needs { Desktop } {
+    if text.is_empty() { return }
+    emit_terminal("thinking", TerminalTarget { tab: active_model_label(project), root: project.root.clone() }, text)
+}
+
+priv fn fork_conversation(mut app: App, index: u64, raw_title: str) needs { Desktop, std.sys.Fs } {
+    if app.saved.projects[index].running {
+        notice("Wait for the current run to finish before forking.")
+        return
+    }
+    app.fork_seq += 1
+    let id = "fork-${app.fork_seq}"
+    let title = sanitize_setting(raw_title, 48)
+    if title.is_empty() { title = "Fork ${app.saved.projects[index].forks.len() + 1}" }
+    let proj = app.saved.projects[index]
+    let snapshot = ConversationFork {
+        id: id.clone(),
+        title: title.clone(),
+        provider: proj.provider.clone(),
+        model: proj.model.clone(),
+        session: proj.session.clone(),
+        messages: proj.messages.clone()
+    }
+    app.saved.projects[index].forks.push(move snapshot)
+    reset_agent(mut app.saved.projects[index], mut app.connections[index])
+    append_message(mut app.saved.projects[index], "status", "Forked from \"$title\". Next prompt continues in a fresh branch.")
+    persist(app)
+    render(app)
+    notice("Conversation forked ($title).")
+}
+
+priv fn switch_fork(mut app: App, index: u64, fork_id: str) needs { Desktop, std.sys.Fs } {
+    if app.saved.projects[index].running { return }
+    let found: Option<u64> = .None
+    for i in 0..app.saved.projects[index].forks.len() {
+        if app.saved.projects[index].forks[i].id == fork_id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(fi) = found else { return }
+    let target = app.saved.projects[index].forks[fi].clone()
+    let prev = ConversationFork {
+        id: target.id.clone(),
+        title: "Previous branch",
+        provider: app.saved.projects[index].provider.clone(),
+        model: app.saved.projects[index].model.clone(),
+        session: app.saved.projects[index].session.clone(),
+        messages: app.saved.projects[index].messages.clone()
+    }
+    app.saved.projects[index].forks[fi] = move prev
+    reset_agent(mut app.saved.projects[index], mut app.connections[index])
+    app.saved.projects[index].provider = target.provider
+    app.saved.projects[index].model = target.model
+    app.saved.projects[index].session = target.session
+    app.saved.projects[index].messages = target.messages
+    persist(app)
+    render(app)
+    notice("Switched to branch: ${target.title}.")
+}
+
+priv struct SubAgentUpdate {
+    id: str
+    role: str
+    prompt: str
+    status: str
+}
+
+priv fn record_subagent(mut project: Project, info: SubAgentUpdate) {
+    if info.id.is_empty() { return }
+    for sub in mut project.subagents {
+        if sub.id == info.id {
+            if !info.role.is_empty() { sub.role = info.role.clone() }
+            if !info.status.is_empty() { sub.status = info.status.clone() }
+            return
+        }
+    }
+    if project.subagents.len() >= 32 { let _old = project.subagents.try_remove(0) }
+    project.subagents.push(SubAgent {
+        id: info.id.clone(),
+        role: if info.role.is_empty() { "Sub-agent" } else { info.role.clone() },
+        provider: project.provider.clone(),
+        model: active_model_label(project),
+        prompt: excerpt(info.prompt, 400),
+        status: if info.status.is_empty() { "running" } else { info.status.clone() },
+        output: "",
+        kind: "subagent"
+    })
+}
+
+priv fn subagent_append(mut project: Project, id: str, text: str) {
+    for sub in mut project.subagents {
+        if sub.id == id && sub.output.len() < 16000 {
+            sub.output.push(text)
+            return
+        }
+    }
+}
+
+priv fn subagent_finish(mut project: Project, id: str, status: str) {
+    for sub in mut project.subagents {
+        if sub.id == id {
+            sub.status = status.clone()
+            return
+        }
+    }
+}
+
+priv fn selected(app: App) -> Option<u64> {
+    project_index(app, app.saved.selected)
+}
+
+priv fn open_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
+    let root = resolve(path)
+    if root.is_empty() || kind(root) != 1 {
+        notice("Choose an existing project folder.")
+        return
+    }
+    if project_index(app, root).is_none() {
+        let is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
+            kind(std.path.join(root, "workspace.blood")) == 2
+        app.saved.projects.push(Project { root: root.clone(), is_blood: is_blood })
+        app.connections.push(Connection {})
+    } else if project_index(app, root) is .Some(existing) {
+        app.saved.projects[existing].is_blood = kind(std.path.join(root, "package.blood")) == 2 ||
+            kind(std.path.join(root, "workspace.blood")) == 2
+    }
+    app.saved.selected = move root
+    app.code_path = ""
+    app.last_code_root = ""
+    app.last_code_path = ""
+    app.last_code_text = ""
+    Desktop.preview([])
+    persist(app)
+    render(app)
+}
+
+priv fn close_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
+    let .Some(index) = project_index(app, path) else { return }
+    let root = app.saved.projects[index].root.clone()
+    Desktop.stop(std.bytes.of_str("agent:$root"))
+    Desktop.stop(std.bytes.of_str("preview:$root"))
+    Desktop.stop(std.bytes.of_str("explain:$root"))
+    for tab in app.connections[index].active_terminals {
+        Desktop.stop(std.bytes.of_str(terminal_key(root, tab)))
+    }
+    clean_stage(app.connections[index].explain_dir)
+    let _removed_project = app.saved.projects.try_remove(index)
+    let _removed_conn = app.connections.try_remove(index)
+    if app.saved.selected == root {
+        app.code_path = ""
+        app.last_code_root = ""
+        app.last_code_path = ""
+        app.last_code_text = ""
+        Desktop.preview([])
+        if app.saved.projects.is_empty() {
+            app.saved.selected = ""
+        } else {
+            let next = std.num.min(index, app.saved.projects.len() - 1)
+            app.saved.selected = app.saved.projects[next].root.clone()
+        }
+    }
+    persist(app)
+    render(app)
+}
+
+priv fn is_provider(name: str) -> bool {
+    name == "codex" || name == "claude" || name == "antigravity" ||
+        name == "gemini" || name == "opencode" || name.starts_with("api:")
+}
+
+priv fn binding_index(saved: Saved, id: str) -> Option<u64> {
+    for i in 0..saved.bindings.len() {
+        if saved.bindings[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_binding(saved: Saved, provider: str) -> Option<ApiBinding> {
+    if !provider.starts_with("api:") { return .None }
+    let id = strip_prefix(provider, "api:")
+    if binding_index(saved, id) is .Some(index) {
+        return .Some(saved.bindings[index].clone())
+    }
+    .None
+}
+
+priv fn safe_binding_id(raw: str) -> str {
+    let out = ""
+    let trimmed = raw.trim()
+    for i in 0..trimmed.len() {
+        if out.len() >= 48 { break }
+        let c = trimmed.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 {
+            out.push_byte(c)
+        } else if c >= 65 && c <= 90 {
+            out.push_byte(c + 32)
+        } else if c == 32 && !out.is_empty() && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    while out.starts_with("-") { out = out[1..out.len()].clone() }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    move out
+}
+
+priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let label = sanitize_setting(property(request, "label"), 64)
+    let base_url = sanitize_setting(property(request, "base_url"), 256)
+    let raw_id = property(request, "id")
+    let id = if raw_id.is_empty() { safe_binding_id(label) } else { safe_binding_id(raw_id) }
+    if id.is_empty() || label.is_empty() || !(base_url.starts_with("https://") || base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://localhost")) {
+        notice("Enter a label and an HTTPS (or localhost HTTP) base URL.")
+        return
+    }
+    let protocol = property(request, "protocol")
+    let safe_proto = if protocol == "anthropic" || protocol == "gemini" { protocol } else { "openai" }
+    let model = sanitize_setting(property(request, "model"), 128)
+    let api_key_env = sanitize_setting(property(request, "api_key_env"), 64)
+    let api_key = property(request, "api_key").trim()
+    let binding = ApiBinding {
+        id: id.clone(),
+        label: move label,
+        protocol: move safe_proto,
+        base_url: move base_url,
+        model: move model,
+        api_key_env: move api_key_env,
+        api_key: move api_key
+    }
+    if binding_index(app.saved, id) is .Some(index) {
+        if binding.api_key.is_empty() && binding.api_key_env == app.saved.bindings[index].api_key_env {
+            binding.api_key = app.saved.bindings[index].api_key.clone()
+        }
+        app.saved.bindings[index] = move binding
+    } else {
+        app.saved.bindings.push(move binding)
+    }
+    persist(app)
+    render(app)
+    notice("API binding saved.")
+}
+
+priv fn delete_binding(mut app: App, raw_id: str) needs { Desktop, std.sys.Fs } {
+    let .Some(index) = binding_index(app.saved, raw_id) else { return }
+    let target_provider = "api:$raw_id"
+    for i in 0..app.saved.projects.len() {
+        if app.saved.projects[i].provider == target_provider && !app.saved.projects[i].running {
+            set_provider(mut app.saved.projects[i], mut app.connections[i], "codex")
+        }
+    }
+    let _removed = app.saved.bindings.try_remove(index)
+    persist(app)
+    render(app)
+    notice("API binding removed.")
+}
+
+priv fn ref_applies_to(asset: ReferenceAsset, project_root: str) -> bool {
+    if asset.scope == "project" {
+        return asset.project_root == project_root
+    }
+    if asset.scope == "exclude" {
+        return !asset.excluded_roots.contains(project_root)
+    }
+    true
+}
+
+priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let name = sanitize_setting(property(request, "name"), 64)
+    let prompt = excerpt(property(request, "prompt").trim(), 6000)
+    if name.is_empty() || prompt.is_empty() {
+        notice("Enter an automation name and prompt.")
+        return
+    }
+    let raw_id = property(request, "id")
+    let id = if raw_id.is_empty() {
+        app.auto_seq += 1
+        "auto-${app.auto_seq}"
+    } else {
+        sanitize_tab_id(raw_id)
+    }
+    let schedule = sanitize_setting(property(request, "schedule"), 48)
+    if schedule.is_empty() { schedule = "manual" }
+    let provider = property(request, "provider")
+    if !is_provider(provider) { provider = "codex" }
+    let model = sanitize_setting(property(request, "model"), 128)
+    let project_root = property(request, "project_root")
+    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    let entry = Automation {
+        id: id.clone(),
+        name: move name,
+        schedule: move schedule,
+        provider: move provider,
+        model: move model,
+        prompt: move prompt,
+        enabled: request.bool_or("enabled", true) ?? true,
+        project_root: move project_root,
+        last_status: "idle",
+        last_output: ""
+    }
+    for i in 0..app.saved.automations.len() {
+        if app.saved.automations[i].id == id {
+            entry.last_status = app.saved.automations[i].last_status.clone()
+            entry.last_output = app.saved.automations[i].last_output.clone()
+            app.saved.automations[i] = move entry
+            persist(app)
+            render(app)
+            notice("Automation updated.")
+            return
+        }
+    }
+    app.saved.automations.push(move entry)
+    persist(app)
+    render(app)
+    notice("Automation saved.")
+}
+
+priv fn toggle_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    for item in mut app.saved.automations {
+        if item.id == id {
+            item.enabled = !item.enabled
+            break
+        }
+    }
+    persist(app)
+    render(app)
+}
+
+priv fn delete_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    for i in 0..app.saved.automations.len() {
+        if app.saved.automations[i].id == id {
+            let _old = app.saved.automations.try_remove(i)
+            break
+        }
+    }
+    persist(app)
+    render(app)
+    notice("Automation deleted.")
+}
+
+priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    let found: Option<u64> = .None
+    for i in 0..app.saved.automations.len() {
+        if app.saved.automations[i].id == id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else { return }
+    let auto = app.saved.automations[idx].clone()
+    let cwd = if !auto.project_root.is_empty() && kind(auto.project_root) == 1 {
+        auto.project_root.clone()
+    } else if !app.saved.selected.is_empty() {
+        app.saved.selected.clone()
+    } else {
+        app.state_root.clone()
+    }
+    if auto.provider.starts_with("api:") {
+        notice("Choose a CLI provider to run automations directly.")
+        return
+    }
+    let args: Vec<str> = match auto.provider {
+        "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
+        "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
+        "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
+        "opencode" => ["opencode", "run", auto.prompt.clone()]
+        _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
+    }
+    if !auto.model.is_empty() {
+        if auto.provider == "codex" { args.push("-m"); args.push(auto.model.clone()) }
+        else if auto.provider != "opencode" { args.push("--model"); args.push(auto.model.clone()) }
+    }
+    let key = "auto:${auto.id}:$cwd"
+    if !spawn(key, cwd, "log", move args) {
+        notice("Could not start automation ${auto.name}.")
+        return
+    }
+    app.saved.automations[idx].last_status = "running"
+    app.saved.automations[idx].last_output = ""
+    persist(app)
+    render(app)
+    notice("Running automation: ${auto.name}")
+}
+
+priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let name = sanitize_setting(property(request, "name"), 120)
+    let data_url = property(request, "data_url")
+    if name.is_empty() || !data_url.starts_with("data:image/") || data_url.len() > 2000000 {
+        notice("Drop a valid image under 1.5 MB.")
+        return
+    }
+    let scope = property(request, "scope")
+    let safe_scope = if scope == "project" || scope == "exclude" { scope } else { "global" }
+    let project_root = property(request, "project_root")
+    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    let excluded: Vec<str> = []
+    let ex_cursor = field(request, "excluded_roots")
+    while (ex_cursor.next_elem() ?? .None) is .Some(item) {
+        let p = item.as_str() ?? ""
+        if !p.is_empty() && !excluded.contains(p) { excluded.push(move p) }
+    }
+    app.ref_seq += 1
+    let id = "ref-${app.ref_seq}"
+    if app.saved.refs.len() >= 48 { let _old = app.saved.refs.try_remove(0) }
+    app.saved.refs.push(ReferenceAsset {
+        id: id,
+        name: move name,
+        mime: sanitize_setting(property(request, "mime"), 48),
+        size: request.u64_or("size", 0) ?? 0,
+        scope: move safe_scope,
+        project_root: move project_root,
+        excluded_roots: move excluded,
+        data_url: move data_url
+    })
+    persist(app)
+    render(app)
+    notice("Reference image added.")
+}
+
+priv fn update_reference_scope(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let id = property(request, "id")
+    let scope = property(request, "scope")
+    let safe_scope = if scope == "project" || scope == "exclude" { scope } else { "global" }
+    let project_root = property(request, "project_root")
+    if project_root.is_empty() { project_root = app.saved.selected.clone() }
+    let excluded: Vec<str> = []
+    let ex_cursor = field(request, "excluded_roots")
+    while (ex_cursor.next_elem() ?? .None) is .Some(item) {
+        let p = item.as_str() ?? ""
+        if !p.is_empty() && !excluded.contains(p) { excluded.push(move p) }
+    }
+    for asset in mut app.saved.refs {
+        if asset.id == id {
+            asset.scope = safe_scope
+            asset.project_root = project_root
+            asset.excluded_roots = excluded
+            break
+        }
+    }
+    persist(app)
+    render(app)
+}
+
+priv fn delete_reference(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    for i in 0..app.saved.refs.len() {
+        if app.saved.refs[i].id == id {
+            let _old = app.saved.refs.try_remove(i)
+            break
+        }
+    }
+    persist(app)
+    render(app)
+    notice("Reference image removed.")
+}
+
+priv fn parse_animation_spec(request: std.json.Cursor) -> AnimationSpec {
+    let name = sanitize_setting(property(request, "name"), 48)
+    if name.is_empty() { name = "panel_snap" }
+    let prop = property(request, "property")
+    let safe_prop = if prop == "slide_y" || prop == "scale" || prop == "fade" || prop == "scroll" { prop } else { "slide_x" }
+    let easing = property(request, "easing")
+    let safe_easing = if easing == "linear" || easing == "ease_in_out_cubic" || easing == "ease_out_expo" ||
+        easing == "ease_out_back" || easing == "spring" { easing } else { "ease_out_cubic" }
+    AnimationSpec {
+        id: sanitize_tab_id(property(request, "id")),
+        name: move name,
+        property: move safe_prop,
+        easing: move safe_easing,
+        from_val: request.i64_or("from_val", 18) ?? 18,
+        to_val: request.i64_or("to_val", 0) ?? 0,
+        duration_ms: request.u64_or("duration_ms", 180) ?? 180,
+        stiffness: request.u64_or("stiffness", 240) ?? 240,
+        damping: request.u64_or("damping", 22) ?? 22
+    }
+}
+
+priv fn save_animation(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
+    let spec = parse_animation_spec(request)
+    let raw_id = property(request, "id")
+    if raw_id.is_empty() {
+        app.anim_seq += 1
+        spec.id = "anim-${app.anim_seq}"
+    }
+    for i in 0..app.saved.animations.len() {
+        if app.saved.animations[i].id == spec.id {
+            app.saved.animations[i] = spec.clone()
+            persist(app)
+            render(app)
+            notice("Updated animation ${spec.name}.")
+            return
+        }
+    }
+    if app.saved.animations.len() >= 32 { let _old = app.saved.animations.try_remove(0) }
+    app.saved.animations.push(spec.clone())
+    persist(app)
+    render(app)
+    notice("Saved animation ${spec.name}.")
+}
+
+priv fn delete_animation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+    for i in 0..app.saved.animations.len() {
+        if app.saved.animations[i].id == id {
+            let _old = app.saved.animations.try_remove(i)
+            break
+        }
+    }
+    persist(app)
+    render(app)
+    notice("Removed saved animation.")
+}
+
+priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs { Desktop } {
+    if is_provider(name) && project.provider != name && !project.running {
+        reset_agent(mut project, mut run)
+        project.provider = name.clone()
+        project.model = ""
+        project.effort = ""
+        project.active_model = ""
+        append_message(mut project, "status", "Selected $name. Send a prompt to start its session.")
+    }
+}
+
+priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop } {
+    if run.started {
+        Desktop.stop(std.bytes.of_str("agent:${project.root}"))
+        run.stage = "stopping"
+    }
+    run.approvals.clear()
+    run.prompt = ""
+    run.needs_restart = false
+    run.pending_model_sync = false
+    run.pending_effort_sync = false
+    project.session = ""
+    project.active_model = ""
+    project.stats.context_used = 0
+}
+
+priv fn valid_tab_char(c: u8) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+}
+
+priv fn sanitize_tab_id(raw: str) -> str {
+    if raw.is_empty() || raw.len() > 16 { return "1" }
+    for i in 0..raw.len() {
+        if !valid_tab_char(raw.byte(i)) { return "1" }
+    }
+    raw.clone()
+}
+
+priv fn terminal_key(root: str, tab_id: str) -> str {
+    "terminal:${sanitize_tab_id(tab_id)}:$root"
+}
+
+priv fn parse_terminal_rest(rest: str) -> TerminalTarget {
+    if rest.starts_with("/") {
+        return TerminalTarget { tab: "1", root: rest.clone() }
+    }
+    let parts = try { std.text.split_once(rest, ":")? } catch {
+        std.NotFound { .. } => return TerminalTarget { tab: "1", root: rest.clone() }
+    }
+    TerminalTarget { tab: sanitize_tab_id(parts.before), root: parts.after.clone() }
+}
+
+priv fn record_terminal(mut run: Connection, tab: str) {
+    if !run.active_terminals.contains(tab) {
+        run.active_terminals.push(tab.clone())
+    }
+}
+
+priv fn forget_terminal(mut run: Connection, tab: str) {
+    for i in 0..run.active_terminals.len() {
+        if run.active_terminals[i] == tab {
+            let _old = run.active_terminals.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn start_terminal(project: Project, mut run: Connection, raw_tab: str) needs { Desktop, std.sys.Env } {
+    let tab = sanitize_tab_id(raw_tab)
+    let key = terminal_key(project.root, tab)
+    let args: Vec<str> = if project.env_mode == "cloud" && !project.cloud_host.is_empty() {
+        ["ssh", "-t", project.cloud_host.clone()]
+    } else {
+        let shell = std.sys.Env.var("SHELL").unwrap_or("/bin/sh")
+        [move shell, "-i"]
+    }
+    if spawn(key, project.root, "pty", move args) {
+        record_terminal(mut run, tab)
+        emit_terminal("terminalReady", TerminalTarget { tab: tab.clone(), root: project.root.clone() }, "")
+    }
+}
+
+priv fn set_project_env(mut project: Project, mode: str, raw_host: str) {
+    project.env_mode = if mode == "cloud" { "cloud" } else { "local" }
+    project.cloud_host = sanitize_setting(raw_host, 128)
+}
+
+priv fn set_access_mode(mut project: Project, mode: str) {
+    project.access_mode = match mode {
+        "full" => "full"
+        "ask-all" => "ask-all"
+        _ => "ask-vulnerable"
+    }
+}
+
+priv fn text_contains_ci(haystack: str, needle: str) -> bool {
+    dict_contains_ci(haystack, needle)
+}
+
+priv fn is_vulnerable_action(action: str) -> bool {
+    let risky: Vec<str> = [
+        "rm -", "rm ", "rmdir", "sudo ", "su ", "chmod ", "chown ",
+        "mkfs", "dd if=", "shutdown", "reboot", "pkill", "kill -9",
+        "git push", "force-push", "--force", "reset --hard", "git clean",
+        "curl ", "wget ", "ssh ", "scp ", "rsync ", "eval ",
+        "pip install", "npm publish", "cargo publish",
+        "drop table", "delete from", "truncate ",
+        ".env", "id_rsa", "id_ed25519", ".ssh/", ".pem", ".key",
+        "api_key", "apikey", "secret", "password", "credentials", "token"
+    ]
+    for pattern in risky {
+        if text_contains_ci(action, pattern) { return true }
+    }
+    false
+}
+
+priv fn should_auto_approve(mode: str, action: str) -> bool {
+    match mode {
+        "full" => true
+        "ask-all" => false
+        _ => !is_vulnerable_action(action)
+    }
+}
+
+priv fn resolve_tool(name: str) -> str needs { Desktop, std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let blood_bin = std.path.join(std.path.join(home, ".blood/bin"), name)
+        if kind(blood_bin) == 2 { return blood_bin }
+        let local_bin = std.path.join(std.path.join(home, ".local/bin"), name)
+        if kind(local_bin) == 2 { return local_bin }
+    }
+    name.clone()
+}
+
+priv fn create_new_project(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let name = safe_binding_id(property(request, "name"))
+    if name.is_empty() {
+        notice("Enter a valid project name (letters, numbers, hyphens).")
+        return
+    }
+    let raw_parent = property(request, "parent").trim()
+    let parent = if raw_parent.is_empty() {
+        let home = std.sys.Env.var("HOME").unwrap_or("/tmp")
+        std.path.join(home, "Projects")
+    } else {
+        raw_parent
+    }
+    try { std.sys.Fs.make_dir_all(parent)? } catch {
+        std.sys.IoError { .. } => {
+            notice("Could not access parent folder $parent.")
+            return
+        }
+    }
+    let target = std.path.join(parent, name)
+    if kind(target) != 0 {
+        notice("A folder named $name already exists in $parent.")
+        return
+    }
+    let template = property(request, "template")
+    let ok = match template {
+        "blood" => {
+            let cli = resolve_tool("blood")
+            capture(parent, cli, ["new", name.clone()]).is_some()
+        }
+        "bloodyframes" => {
+            let cli = resolve_tool("bf")
+            capture(parent, cli, ["new", name.clone()]).is_some()
+        }
+        _ => {
+            try {
+                std.sys.Fs.make_dir_all(target)?
+                let _git = capture(target, "git", ["init", "-q"])
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    if !ok || kind(target) != 1 {
+        let cli_hint = if template == "blood" { "blood (~/.blood/bin/blood)" } else if template == "bloodyframes" { "bf (bloodyframes)" } else { template }
+        notice("Could not scaffold $template project. Check that $cli_hint is installed.")
+        return
+    }
+    open_project(mut app, target)
+    if selected(app) is .Some(index) {
+        set_project_env(mut app.saved.projects[index], property(request, "env_mode"), property(request, "cloud_host"))
+        persist(app)
+        render(app)
+    }
+    notice("Created and opened $name.")
+}

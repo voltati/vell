@@ -1,0 +1,142 @@
+namespace workbench
+
+@derive(Copy, std.Json)
+priv struct UsagePlan {
+    window_limit_tokens: u64 = 500000
+    window_hours: u64 = 5
+    turns_per_hour: u64 = 12
+    elapsed_minutes: u64 = 0
+}
+
+@derive(std.Json)
+priv struct UsageForecast {
+    used_tokens: u64 = 0
+    window_limit_tokens: u64 = 500000
+    remaining_tokens: u64 = 500000
+    used_pct: u64 = 0
+    avg_tokens_per_turn: u64 = 0
+    quota_turns_left: u64 = 0
+    context_turns_left: u64 = 0
+    burn_rate_per_hour: u64 = 0
+    depletes_in_minutes: i64 = -1
+    depletes_label: str = "Plenty"
+    refill_in_minutes: u64 = 300
+    refill_label: str = "in 5h 00m"
+    risk_level: str = "nominal"
+    advice: str = ""
+}
+
+priv fn format_duration_minutes(total_mins: u64) -> str {
+    if total_mins == 0 { return "now" }
+    let days = total_mins / 1440
+    let rem_h = (total_mins % 1440) / 60
+    let mins = total_mins % 60
+    if days > 0 {
+        return "${days}d ${rem_h}h"
+    }
+    if rem_h > 0 {
+        if mins < 10 { return "${rem_h}h 0${mins}m" }
+        return "${rem_h}h ${mins}m"
+    }
+    "${mins}m"
+}
+
+priv fn average_turn_tokens(stats: ProjectStats) -> u64 {
+    let samples = stats.turn_tokens
+    if !samples.is_empty() {
+        let sum: u64 = 0
+        for tok in samples { sum += tok }
+        let avg = sum / samples.len()
+        if avg > 0 { return avg }
+    }
+    let total = stats.input_tokens + stats.output_tokens
+    if stats.turns > 0 && total > 0 {
+        return std.num.max(total / stats.turns, 250)
+    }
+    1200
+}
+
+priv fn compute_usage_forecast(stats: ProjectStats, plan: UsagePlan) -> UsageForecast {
+    let limit = if plan.window_limit_tokens > 0 { plan.window_limit_tokens } else { 500000 }
+    let hours = if plan.window_hours > 0 { plan.window_hours } else { 5 }
+    let pace = if plan.turns_per_hour > 0 { plan.turns_per_hour } else { 12 }
+    let window_mins = hours * 60
+
+    let used = stats.input_tokens + stats.output_tokens
+    let remaining = if used >= limit { 0 } else { limit - used }
+    let used_pct = std.num.min((used * 100) / limit, 100)
+    let avg_turn = average_turn_tokens(stats)
+    let quota_turns_left = if avg_turn > 0 { remaining / avg_turn } else { 0 }
+
+    let ctx_limit = if stats.context_limit > 0 { stats.context_limit } else { 200000 }
+    let ctx_rem = if stats.context_used >= ctx_limit { 0 } else { ctx_limit - stats.context_used }
+    let context_turns_left = if avg_turn > 0 { ctx_rem / avg_turn } else { 0 }
+
+    let burn_per_hour = avg_turn * pace
+    let depletes_in_minutes: i64 = if remaining == 0 {
+        0
+    } else if burn_per_hour == 0 {
+        -1
+    } else {
+        ((remaining * 60) / burn_per_hour).to_i64()
+    }
+
+    let depletes_label = if remaining == 0 {
+        "Depleted"
+    } else if depletes_in_minutes < 0 {
+        "Plenty"
+    } else if depletes_in_minutes < 5 {
+        "< 5m"
+    } else if depletes_in_minutes > 10080 {
+        "> 7d"
+    } else {
+        "~${format_duration_minutes(depletes_in_minutes.to_u64())}"
+    }
+
+    let elapsed = std.num.min(plan.elapsed_minutes, window_mins)
+    let refill_in_minutes = if window_mins > elapsed { window_mins - elapsed } else { window_mins }
+    let refill_label = if used == 0 {
+        "every ${format_duration_minutes(window_mins)}"
+    } else {
+        "in ${format_duration_minutes(refill_in_minutes)}"
+    }
+
+    let risk_level = if remaining == 0 {
+        "depleted"
+    } else if used_pct >= 85 || (depletes_in_minutes >= 0 && depletes_in_minutes.to_u64() < 30) {
+        "critical"
+    } else if used_pct >= 65 || (depletes_in_minutes >= 0 && depletes_in_minutes.to_u64() < refill_in_minutes) {
+        "watch"
+    } else {
+        "nominal"
+    }
+
+    let advice = if remaining == 0 {
+        "Quota window depleted. Wait ${format_duration_minutes(refill_in_minutes)} for refill or switch provider."
+    } else if context_turns_left < quota_turns_left && context_turns_left <= 6 {
+        "Context reservoir will fill before quota ($context_turns_left turns left). Run /fork or /new soon."
+    } else if risk_level == "critical" {
+        "High burn rate — switch to a lighter model or lower pace to last until refill."
+    } else if risk_level == "watch" {
+        "At $pace turns/hr you may hit the limit before refill. Trim large context or pace turns."
+    } else {
+        "Pace looks healthy — ~$quota_turns_left turns remaining before this window refills."
+    }
+
+    UsageForecast {
+        used_tokens: used,
+        window_limit_tokens: limit,
+        remaining_tokens: remaining,
+        used_pct: used_pct,
+        avg_tokens_per_turn: avg_turn,
+        quota_turns_left: quota_turns_left,
+        context_turns_left: context_turns_left,
+        burn_rate_per_hour: burn_per_hour,
+        depletes_in_minutes: depletes_in_minutes,
+        depletes_label: depletes_label,
+        refill_in_minutes: refill_in_minutes,
+        refill_label: refill_label,
+        risk_level: risk_level,
+        advice: advice
+    }
+}

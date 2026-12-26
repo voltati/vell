@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "${BLOOD_WORKSPACE_CLANG:-clang}" $(pkg-config --cflags gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) "$@"

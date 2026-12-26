@@ -1,0 +1,39 @@
+/// Bloodline promo banner for bloodyframes (https://github.com/tuancookiez-hub/bloodyframes)
+/// Copy to an external folder as `scene.blood`, then run:
+///   bf preview my-banner --web
+///   bf render my-banner banner.webp   (or banner.mp4)
+namespace scene
+
+const WORDMARK: bf.Font = bf.Font { family: "Anton", size: 120.0, weight: 700 }
+const MONO: bf.Font = bf.Font { family: "OpenMono", size: 28.0, weight: 400 }
+
+pub fn film() -> bf.Film {
+    bf.Film { width: 1280, height: 400, fps: 60, seconds: 4.0, background: "#0a0a0a" }
+}
+
+pub fn draw(f: bf.Frame) -> bf.Svg needs { bf.Renderer } {
+    let turn = f.seconds / 4.0 * 360.0
+    let title_x = f.move_to(0.15, 0.75, 420.0, 380.0, .Spring { stiffness: 210.0, damping: 18.0 })
+    let title_op = f.move_to(0.15, 0.55, 0.0, 1.0, .EaseOut)
+    let line_w = f.move_to(0.45, 1.1, 0.0, WORDMARK.width("BLOODLINE"), .EaseOut)
+    let ping_r = 14.0 + ((f.seconds * 28.0) % 52.0)
+    let ping_op = (1.0 - (ping_r - 14.0) / 52.0).clamp(0.0, 1.0)
+    let sweep_y = (f.seconds / 4.0) * 400.0
+
+    bf.svg"""
+    <rect width="1280" height="400" fill="#0a0a0a"/>
+    <rect y="$sweep_y" width="1280" height="16" fill="#dc1f3a" opacity="0.14"/>
+    <g transform="rotate($turn 210 200)">
+        <circle cx="210" cy="200" r="106" fill="none" stroke="#3f3b37" stroke-dasharray="6 7" stroke-width="1.5"/>
+    </g>
+    <circle cx="210" cy="200" r="82" fill="none" stroke="#dc1f3a" opacity="0.55" stroke-width="1.5"/>
+    <circle cx="210" cy="222" r="$ping_r" fill="none" stroke="#ff4057" opacity="$ping_op" stroke-width="2"/>
+    <path d="M210 128 C186 170 156 202 156 234 A54 54 0 1 0 264 234 C264 202 234 170 210 128 Z" fill="#dc1f3a"/>
+    <rect x="176" y="210" width="10" height="22" fill="#f2f0eb" opacity="0.85"/>
+    <g opacity="$title_op">
+        <text x="$title_x" y="218" $WORDMARK fill="#f2f0eb">BLOODLINE</text>
+        <rect x="$title_x" y="236" width="$line_w" height="4" fill="#dc1f3a"/>
+        <text x="$title_x" y="282" $MONO fill="#9e9a94">codex · claude code · antigravity · gemini · opencode · api</text>
+    </g>
+    """
+}
