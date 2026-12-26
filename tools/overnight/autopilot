@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Hand one task to the local model and let it work unattended.
+
+Starts llama-server if needed, runs the task through Bloodline's headless tool
+loop on its own git branch, prints the report path, and stops the server again
+if this command started it. Your normal Bloodline state is not touched.
+
+    bloodline-autopilot "add a --version flag" --dir ~/code/app --verify "blood test"
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+SERVER = "http://127.0.0.1:8080"
+UNIT = "bloodline-llama.service"
+
+
+def healthy():
+    try:
+        with urllib.request.urlopen(SERVER + "/health", timeout=3) as reply:
+            return reply.status == 200
+    except OSError:
+        return False
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("task", help="what the model should do")
+    parser.add_argument("--dir", default=".", help="the git project to work in")
+    parser.add_argument("--verify", default="", help="command that must pass, such as 'blood test'")
+    parser.add_argument("--retries", type=int, default=2, help="tries to fix a failing verify command")
+    parser.add_argument("--steps", type=int, default=60, help="tool calls per attempt")
+    args = parser.parse_args()
+
+    # Without a repository Bloodline would edit the folder in place.
+    top = git(Path(args.dir).expanduser(), "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        sys.exit(f"{args.dir} is not a git repository; the model only works on its own branch.")
+    project = top.stdout.strip()
+    if git(project, "rev-parse", "--verify", "HEAD").returncode != 0:
+        sys.exit("The repository has no commit yet; make one first.")
+    if git(project, "status", "--porcelain").stdout.strip():
+        print("Note: uncommitted changes are not visible to the model; it starts from the last commit.")
+
+    bloodline = shutil.which("bloodline")
+    if not bloodline:
+        sys.exit("bloodline is not installed (run install.sh in blood-workspace).")
+
+    started = False
+    if not healthy():
+        print("Starting the local model server...", flush=True)
+        if subprocess.run(["systemctl", "--user", "start", UNIT]).returncode != 0:
+            sys.exit(f"Could not start {UNIT}; see tools/overnight/README.md.")
+        started = True
+        for _ in range(180):
+            if healthy():
+                break
+            time.sleep(1)
+        else:
+            subprocess.run(["systemctl", "--user", "stop", UNIT])
+            sys.exit(f"The server did not answer; see: journalctl --user -u {UNIT}")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    state = Path.home() / ".local/state/bloodline-autopilot" / f"{stamp}-{os.getpid()}"
+    state.mkdir(parents=True, mode=0o700)
+    (state / "workspace.json").write_text(json.dumps({
+        "bindings": [{
+            "id": "autopilot", "label": "Local model", "base_url": SERVER + "/v1",
+            "model": "local-model", "agentic": True, "timeout_sec": 900, "max_tool_steps": args.steps,
+        }],
+        "automations": [{
+            "id": "autopilot", "name": "autopilot", "provider": "api:autopilot", "prompt": args.task,
+            "project_root": project, "use_worktree": True, "verify_cmd": args.verify,
+            "max_retries": args.retries, "access_mode": "ask-vulnerable",
+        }],
+    }))
+
+    command = [bloodline, "--run-automation", "autopilot", str(state)]
+    if shutil.which("systemd-inhibit"):  # keep the PC from sleeping mid-task
+        command = ["systemd-inhibit", "--what=sleep:idle", "--who=bloodline-autopilot",
+                   "--why=Local model is working", *command]
+    try:
+        return subprocess.run(command, cwd=project).returncode
+    finally:
+        if started:
+            subprocess.run(["systemctl", "--user", "stop", UNIT])
+            print("Stopped the model server again (video memory freed).")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
