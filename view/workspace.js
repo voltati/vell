@@ -3268,7 +3268,7 @@ function openCommandPalette(trigger) {
 }
 
 /* Prompt Dictionary (Blood-powered search & ranking) */
-const DICT_CATEGORIES = ["All", "UI", "Motion", "Code", "Debug", "Perf", "UX", "Tone", "Writing", "Media"];
+const DICT_CATEGORIES = ["All", "UI", "Motion", "Code", "Debug", "Perf", "UX", "Tone", "Writing", "Media", "Art"];
 let dictCategory = "All";
 let dictTimer = null;
 

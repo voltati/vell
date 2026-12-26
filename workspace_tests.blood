@@ -381,6 +381,12 @@ test "Prompt dictionary ranks everyday words and filters categories" {
     let exact = search_dictionary(DictQuery { text: "idempotent", category: "All" })
     assert exact.len() > 0
     assert exact[0].term == "Idempotent"
+    for word in ["cartoonish", "anime", "fortnite"] {
+        let art = search_dictionary(DictQuery { text: word.clone(), category: "Art" })
+        assert art.len() >= 3
+    }
+    let shine = search_dictionary(DictQuery { text: "anime reflections", category: "All" })
+    assert shine[0].term == "Anime specular highlights"
 }
 
 test "Environment access modes classify safe vs sensitive actions" {
