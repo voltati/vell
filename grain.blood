@@ -230,7 +230,7 @@ priv fn asset_banner(grey: bool) -> str {
 
 /// The mark for small sizes: coarser grain, no craters, one crosshair.
 priv fn asset_mark(grey: bool) -> str {
-    let art = grain_art(asset_drop_discs(32.0, 2.0, 21.0), [], 64)
+    let art = grain_art(asset_drop_discs(32.0, 2.0, 20.0), [], 64)
     let hot = if grey { "#e8344c" } else { "#f2f0eb" }
     "<g shape-rendering=\"crispEdges\">${grain_paths(art, grey)}</g><circle cx=\"28\" cy=\"43\" r=\"7\" fill=\"none\" stroke=\"#0c0c0c\" stroke-width=\"4\"/><circle cx=\"28\" cy=\"43\" r=\"7\" fill=\"none\" stroke=\"$hot\" stroke-width=\"2\"/><path d=\"M32 43h7M24 43h-7M28 47v7M28 39v-7\" stroke=\"$hot\" stroke-width=\"2\"/><circle cx=\"28\" cy=\"43\" r=\"2.4\" fill=\"$hot\"/>"
 }
