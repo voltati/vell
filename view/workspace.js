@@ -841,6 +841,14 @@ function updateJumpButton() {
   const btn = byId("jump-latest");
   if (btn) btn.hidden = nearLatest(byId("conversation"));
 }
+if (byId("jump-latest")) {
+  byId("jump-latest").onclick = () => {
+    const conv = byId("conversation");
+    conv.scrollTop = conv.scrollHeight;
+    updateJumpButton();
+  };
+}
+byId("conversation").addEventListener("scroll", updateJumpButton, { passive: true });
 
 function scheduleConversation(id) {
   if (id !== root() || streamFrame) return;
@@ -3018,6 +3026,7 @@ function paletteActions() {
     { label: "Blood: Run Unit Tests", group: "Blood", run: () => { tab("changes"); runBloodTool("test"); } },
     { label: "Blood: Build Project", group: "Blood", run: () => { tab("changes"); runBloodTool("build"); } },
     { label: "Blood: Map Module Outlines", group: "Blood", run: () => { tab("changes"); runBloodTool("map"); } },
+    { label: "Jump to next chat needing attention", group: "Session", run: () => { if (typeof jumpToActivity === "function") jumpToActivity(["waiting", "failed", "done"]); } },
     { label: "Prompt Dictionary: Find Better Words", group: "Prompt", run: () => openPromptDictionary() },
     { label: "Blood: Regenerate Animated SVG Assets", group: "Blood", run: () => send("regenAssets") },
     ...promptTemplates.map(t => ({

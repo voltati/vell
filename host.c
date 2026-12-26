@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <webkit2/webkit2.h>
@@ -351,6 +352,7 @@ static void child_ended(GPid pid, gint status, gpointer data) {
 
 static void child_setup(gpointer unused) {
     (void)unused;
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
     setsid();
 }
 
@@ -385,6 +387,7 @@ int32_t bw_start(const char *payload, size_t length) {
         environment = g_environ_setenv(g_steal_pointer(&environment), "TERM", "xterm-256color", TRUE);
         child->pid = forkpty(&child->output, NULL, NULL, &size);
         if (!child->pid) {
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
             if (chdir(cwd) != 0) _exit(126);
             execve(argv[0], argv, environment);
             _exit(127);

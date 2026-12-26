@@ -363,9 +363,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             submit_prompt(mut app, index, prompt_text, property(request, "mode"))
         }
         "exportMarkdown" => {
-            let md = export_conversation_markdown(app.saved.projects[index])
+            let home = std.sys.Env.var("HOME").unwrap_or("")
+            let md = export_conversation_markdown(app.saved.projects[index], home)
             Desktop.copy(std.bytes.of_str(md))
-            notice("Conversation copied as Markdown.")
+            notice("Conversation copied as Markdown (secrets & home path redacted).")
             return
         }
         "gitStatus" => {
@@ -428,6 +429,15 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 notice("Could not create Git worktree. Check branch name and Git repo status.")
                 return
             }
+        }
+        "worktreeRemove" => {
+            let target = property(request, "target")
+            if remove_git_worktree(selected_dir(app), target) {
+                notice("Removed clean Git worktree.")
+            } else {
+                notice("Could not remove worktree (commit or stash changes first).")
+            }
+            return
         }
         "turnInspect" | "checkpointInspect" => {
             inspect_checkpoint(mut app.saved.projects[index], app.connections[index], property(request, "id"))

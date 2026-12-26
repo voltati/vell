@@ -2394,6 +2394,32 @@ select {
   50% { border-color: #ff6b7a; }
 }
 
+/* Jump-to-latest affordance & high-contrast keyboard focus rings */
+.jump-latest {
+  align-self: flex-end;
+  margin: 4px 10px 0 0;
+  padding: 3px 10px;
+  font-family: var(--mono-font);
+  font-size: 0.74rem;
+  color: var(--paper);
+  background: var(--surface);
+  border: 1px solid var(--red);
+  border-radius: 0;
+  cursor: pointer;
+}
+.jump-latest:hover {
+  background: var(--red-dim);
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 1px;
+}
+
 :root[data-reduce-motion="true"] * {
   transition: none !important;
   animation: none !important;

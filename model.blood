@@ -663,8 +663,46 @@ priv fn thinking_chunk(mut project: Project, text: str) {
     append_message(mut project, "thinking", text)
 }
 
-priv fn export_conversation_markdown(project: Project) -> str {
-    let md = "# Bloodline — ${project.root}\n\n"
+priv fn is_token_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+}
+
+priv fn redact_prefix(text: str, prefix: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let plen = prefix.len()
+    if plen == 0 || bytes.len() < plen + 12 { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len() {
+        if i + plen + 12 <= bytes.len() && text[i..i + plen] == prefix {
+            let j = i + plen
+            while j < bytes.len() && is_token_char(bytes[j]) { j += 1 }
+            if j - (i + plen) >= 12 {
+                out.push("[REDACTED]")
+                i = j
+                continue
+            }
+        }
+        let next = i + 1
+        while next < bytes.len() && (bytes[next] & 192) == 128 { next += 1 }
+        out.push(text[i..next])
+        i = next
+    }
+    move out
+}
+
+priv fn redact_export_text(text: str, home: str) -> str {
+    let clean = if !home.is_empty() && home.len() > 1 { text.replace(home, "~") } else { text.clone() }
+    let prefixes: Vec<str> = ["sk-", "gho_", "ghp_", "github_pat_", "AIza", "xoxb-", "xoxp-", "AKIA", "Bearer "]
+    for prefix in prefixes {
+        clean = redact_prefix(clean, prefix)
+    }
+    move clean
+}
+
+priv fn export_conversation_markdown(project: Project, home: str) -> str {
+    let title_path = redact_export_text(project.root, home)
+    let md = "# Bloodline — $title_path\n\n"
     for msg in project.messages {
         let header = match msg.role {
             "you" => "## You"
@@ -676,11 +714,12 @@ priv fn export_conversation_markdown(project: Project) -> str {
             "tool" => "### Tool"
             _ => "### Status"
         }
+        let body = redact_export_text(msg.text, home)
         md.push("$header\n\n")
         if msg.role == "tool" || msg.role == "thinking" {
-            md.push("```\n${msg.text}\n```\n\n")
+            md.push("```\n$body\n```\n\n")
         } else {
-            md.push("${msg.text}\n\n")
+            md.push("$body\n\n")
         }
     }
     move md
@@ -1369,10 +1408,11 @@ priv fn text_contains_ci(haystack: str, needle: str) -> bool {
 priv fn is_vulnerable_action(action: str) -> bool {
     let risky: Vec<str> = [
         "rm -", "rm ", "rmdir", "sudo ", "su ", "chmod ", "chown ",
-        "mkfs", "dd if=", "shutdown", "reboot", "pkill", "kill -9",
-        "git push", "force-push", "--force", "reset --hard", "git clean",
-        "curl ", "wget ", "ssh ", "scp ", "rsync ", "eval ",
-        "pip install", "npm publish", "cargo publish",
+        "mkfs", "dd if=", "dd of=", "shutdown", "reboot", "pkill", "kill -9",
+        "git push", "force-push", "--force", "reset --hard", "git reset", "git checkout --", "git clean",
+        "curl ", "wget ", "ssh ", "scp ", "rsync ", "eval ", "nc -",
+        "| sh", "| bash", "bash -c", "sh -c", "docker run --privileged",
+        "pip install", "npm publish", "cargo publish", "gh auth",
         "drop table", "delete from", "truncate ",
         ".env", "id_rsa", "id_ed25519", ".ssh/", ".pem", ".key",
         "api_key", "apikey", "secret", "password", "credentials", "token"
