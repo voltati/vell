@@ -199,11 +199,14 @@ test "usage and context analytics track tokens, limits, and turn samples" {
 
 test "smart model router classifies quick vs complex tasks and exports Markdown" {
     let quick = recommend_model("claude", "fix typo in README")
-    assert quick.model == "haiku"
-    assert quick.effort == "low"
+    // The first prompt's choice stays for the session, so a short one must not drop to a small model.
+    assert quick.model == "sonnet"
+    assert quick.effort == "medium"
+    assert recommend_model("claude", "continue").model == "sonnet"
 
     let deep = recommend_model("codex", "refactor the authentication architecture and audit security")
-    assert deep.model == "gpt-5.4"
+    // Codex renames its models often, so routing only picks the effort.
+    assert deep.model.is_empty()
     assert deep.effort == "high"
 
     let project = Project { root: "/md-demo", provider: "claude" }
@@ -487,4 +490,57 @@ test "Quick suggestions extract options, confirmations, and follow-ups" {
     assert has_yes
     let empty = generate_suggestions("")
     assert empty.len() >= 3
+}
+
+test "a new session gets the chat since the last New session" {
+    let messages: Vec<Message> = [
+        Message { role: "you", text: "old topic" },
+        Message { role: "status", text: NEW_SESSION },
+        Message { role: "you", text: "make the dock narrower" },
+        Message { role: "tool", text: "ran a command" },
+        Message { role: "agent", text: "done" }
+    ]
+    let chat = chat_so_far(messages)
+    assert chat.contains("User: make the dock narrower\nAgent: done\n")
+    assert !chat.contains("old topic")
+    assert !chat.contains("ran a command")
+    assert chat_so_far([]).is_empty()
+}
+
+test "leaving the project folder asks unless access is full" {
+    assert outside_project("/home/a/proj", "/etc/hosts")
+    assert outside_project("/home/a/proj", "/home/a/proj-other/x")
+    assert outside_project("/home/a/proj", "../x")
+    assert !outside_project("/home/a/proj", "/home/a/proj/src/main.c")
+    assert !outside_project("/home/a/proj", "src/main.c")
+    let request = "${OVERRIDE}Read: /etc/hosts"
+    assert !should_auto_approve("ask-vulnerable", request)
+    assert !should_auto_approve("ask-all", request)
+    assert should_auto_approve("full", request)
+}
+
+test "Claude's model list keeps current aliases with their versions" {
+    let raw = std.bytes.of_str("{\"models\":[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-9\"},{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-9\",\"displayName\":\"Opus 9\",\"supportedEffortLevels\":[\"low\",\"max\"]},{\"value\":\"claude-opus-8\",\"displayName\":\"Opus 8\",\"overflow\":true}]}")
+    let options = parse_claude_models(std.json.Cursor.new(raw))
+    assert options.len() == 1
+    assert options[0].id == "opus"
+    assert options[0].label == "Opus 9"
+    assert options[0].is_default
+    assert knows_model(options, "claude-opus-9[1m]")
+    assert !knows_model(options, "claude-sonnet-9")
+}
+
+test "API keys are sent as headers on stdin, one per line" {
+    assert auth_headers("openai", "k") == "Authorization: Bearer k\n"
+    assert auth_headers("anthropic", "k").starts_with("x-api-key: k\n")
+    assert auth_headers("gemini", "").is_empty()
+}
+
+test "plain HTTP is only accepted for this machine" {
+    assert safe_base_url("http://127.0.0.1:11434/v1")
+    assert safe_base_url("http://localhost/v1")
+    assert safe_base_url("https://api.example.com")
+    assert !safe_base_url("http://localhost.example.com/v1")
+    assert !safe_base_url("http://127.0.0.1.example.com")
+    assert !safe_base_url("http://localhost:1@example.com")
 }

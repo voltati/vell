@@ -192,7 +192,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         "newSession" => {
             if !app.saved.projects[index].running {
                 reset_agent(mut app.saved.projects[index], mut app.connections[index])
-                append_message(mut app.saved.projects[index], "status", "The next prompt will start a new provider session.")
+                append_message(mut app.saved.projects[index], "status", NEW_SESSION)
             }
         }
         "fork" => {
@@ -301,13 +301,20 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "accessMode" => {
             let mode = property(request, "mode")
+            let before = app.saved.projects[index].access_mode.clone()
             set_access_mode(mut app.saved.projects[index], mode)
+            let changed = before != app.saved.projects[index].access_mode
+            let busy = app.saved.projects[index].running
+            if changed && !busy { restart_agent(app.saved.projects[index], mut app.connections[index]) }
+            if changed && busy { app.connections[index].needs_restart = true }
             let label = match app.saved.projects[index].access_mode {
                 "full" => "Full access"
                 "ask-all" => "Ask for everything"
                 _ => "Ask for sensitive actions"
             }
-            notice("Environment access set to $label.")
+            notice(if changed && busy {
+                "Environment access set to $label. The running agent gets it after this turn."
+            } else { "Environment access set to $label." })
         }
         "dictSearch" => {
             let category = property(request, "category")
@@ -324,20 +331,25 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             let prompt_text = excerpt(data, 60000)
             if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
                 if !prompt_text.is_empty() && !app.saved.projects[index].running && !app.saved.projects[index].explaining {
+                    // An API call carries no session, so every prompt brings the context along.
+                    let lead = lead_context(app.saved.projects[index])
                     append_message(mut app.saved.projects[index], "you", prompt_text)
                     app.saved.projects[index].running = true
                     app.api_buffers.insert(app.saved.projects[index].root.clone(), "")
-                    start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, prompt_text)
+                    start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, "$lead$prompt_text")
                 }
             } else {
                 if app.saved.prefs.auto_route && !app.saved.projects[index].running {
                     let hint = recommend_model(app.saved.projects[index].provider, prompt_text)
-                    if !hint.model.is_empty() && app.saved.projects[index].model.is_empty() {
+                    if app.saved.projects[index].model.is_empty() && app.saved.projects[index].effort.is_empty() {
                         set_model(mut app.saved.projects[index], mut app.connections[index], hint.model, hint.effort)
-                        notice("Auto-routed to ${hint.model} (${hint.effort} · ${hint.reason})")
+                        let named = if hint.model.is_empty() { "the default model" } else { hint.model.clone() }
+                        notice("Auto-routed to $named (${hint.effort} · ${hint.reason})")
                     }
                 }
-                start_prompt(mut app.saved.projects[index], mut app.connections[index], prompt_text)
+                let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
+                let lead = if fresh { lead_context(app.saved.projects[index]) } else { "" }
+                start_prompt(mut app.saved.projects[index], mut app.connections[index], prompt_text, lead)
             }
         }
         "exportMarkdown" => {

@@ -1,5 +1,7 @@
 namespace workbench
 
+const NEW_SESSION: str = "The next prompt will start a new provider session."
+
 @derive(std.Json)
 priv struct Message {
     role: str
@@ -56,6 +58,7 @@ priv struct ModelOption {
     label: str
     efforts: Vec<str> = []
     is_default: bool = false
+    resolved: str = ""
 }
 
 @derive(std.Json)
@@ -283,6 +286,7 @@ priv struct App {
     catalogs: Vec<ProviderModels> = []
     agy_probe_log: str = ""
     codex_probe_active: bool = false
+    claude_probe_active: bool = false
     agy_probe_active: bool = false
     api_buffers: Map<str, str> = Map.new()
     fork_seq: u64 = 0
@@ -823,12 +827,21 @@ priv fn safe_binding_id(raw: str) -> str {
     move out
 }
 
+/// HTTPS, or plain HTTP to this machine only: "http://localhost.example.com" is someone else.
+priv fn safe_base_url(url: str) -> bool {
+    if url.starts_with("https://") { return true }
+    for local in ["http://127.0.0.1", "http://localhost"] {
+        if url == local || url.starts_with("$local:") || url.starts_with("$local/") { return !url.contains("@") }
+    }
+    false
+}
+
 priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
     let label = sanitize_setting(property(request, "label"), 64)
     let base_url = sanitize_setting(property(request, "base_url"), 256)
     let raw_id = property(request, "id")
     let id = if raw_id.is_empty() { safe_binding_id(label) } else { safe_binding_id(raw_id) }
-    if id.is_empty() || label.is_empty() || !(base_url.starts_with("https://") || base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://localhost")) {
+    if id.is_empty() || label.is_empty() || !safe_base_url(base_url) {
         notice("Enter a label and an HTTPS (or localhost HTTP) base URL.")
         return
     }
@@ -1243,7 +1256,17 @@ priv fn is_vulnerable_action(action: str) -> bool {
     false
 }
 
+/// Marks a request to leave the project folder or the sandbox; only Full access answers it unasked.
+const OVERRIDE: str = "Override access: "
+
+priv fn outside_project(root: str, path: str) -> bool {
+    if path.is_empty() { return false }
+    if path.contains("..") || path.starts_with("~") { return true }
+    path.starts_with("/") && path != root && !path.starts_with("$root/")
+}
+
 priv fn should_auto_approve(mode: str, action: str) -> bool {
+    if action.starts_with(OVERRIDE) { return mode == "full" }
     match mode {
         "full" => true
         "ask-all" => false

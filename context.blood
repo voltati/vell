@@ -1,0 +1,47 @@
+namespace workbench
+
+/// What this window showed since the last "New session", for an agent that starts without it.
+priv fn chat_so_far(messages: Vec<Message>) -> str {
+    let lines: Vec<str> = []
+    let used: u64 = 0
+    let i = messages.len()
+    while i > 0 && lines.len() < 12 && used < 6000 {
+        i -= 1
+        let role = messages[i].role.clone()
+        let text = messages[i].text.clone()
+        if role == "status" && text == NEW_SESSION { break }
+        if role != "you" && role != "agent" { continue }
+        let speaker = if role == "you" { "User" } else { "Agent" }
+        let line = "$speaker: ${excerpt(text, 900)}"
+        used += line.len()
+        lines.push(move line)
+    }
+    if lines.is_empty() { return "" }
+    let out = "<bloodline-context>\nThe conversation in this window so far (oldest first):\n"
+    let j = lines.len()
+    while j > 0 {
+        j -= 1
+        out.push(lines[j])
+        out.push("\n")
+    }
+    out.push("</bloodline-context>\n")
+    move out
+}
+
+/// History, rules and memories of every local agent, collected by tools/context_import.py.
+priv fn imported_context(root: str, provider: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("BLOODLINE_HOME").unwrap_or("")
+    if home.is_empty() { return "" }
+    let script = std.path.join(home, "tools/context_import.py")
+    if capture(root, "python3", ["-I", move script, "--cwd", root.clone(), "--provider", provider.clone()]) is .Some(out) {
+        return out.stdout.clone()
+    }
+    ""
+}
+
+/// Text to put before a prompt that opens a new provider session.
+priv fn lead_context(project: Project) -> str needs { std.sys.Env, std.sys.Process } {
+    let imported = imported_context(project.root, project.provider)
+    let chat = chat_so_far(project.messages)
+    "$imported$chat"
+}

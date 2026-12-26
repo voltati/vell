@@ -123,7 +123,7 @@
         </div>
         <div class="control-group" id="access-group">
           <label for="access-mode">Access</label>
-          <select id="access-mode" aria-label="Environment access permission mode" title="Choose when agents pause for approval">
+          <select id="access-mode" aria-label="Environment access permission mode" title="Ask modes: agents ask before leaving the project folder. Full access: they use the whole computer without asking">
             <option value="ask-all">Ask all</option>
             <option value="ask-vulnerable">Ask sensitive</option>
             <option value="full">Full access</option>
@@ -159,7 +159,7 @@
               <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
               <form id="prompt">
                 <label class="sr-only" for="prompt-text">Message your agent</label>
-                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? Type / for commands, @ for files · Enter to send, Shift+Enter for a new line"></textarea>
+                <textarea id="prompt-text" rows="2" placeholder="What should the agent build? / commands, @ files" title="Enter to send, Shift+Enter for a new line"></textarea>
                 <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
                 <button type="submit" class="primary" id="send">Send <span aria-hidden="true">▸</span></button>
               </form>
@@ -167,16 +167,24 @@
           </section>
           <div id="split-work" class="splitter vertical" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize conversation and inspection panes" aria-valuemin="25" aria-valuemax="75" aria-valuenow="52"></div>
           <section class="inspection" aria-label="Project inspection">
+            <div class="tab-bar">
             <div id="inspection-tabs" class="tabs" role="tablist" aria-label="Project output">
               <button type="button" id="tab-changes" class="tab selected" role="tab" aria-selected="true" aria-controls="pane-changes" tabindex="0" data-tab="changes">Changes</button>
               <button type="button" id="tab-code" class="tab" role="tab" aria-selected="false" aria-controls="pane-code" tabindex="-1" data-tab="code">Code</button>
               <button type="button" id="tab-swarm" class="tab" role="tab" aria-selected="false" aria-controls="pane-swarm" tabindex="-1" data-tab="swarm">Swarm</button>
               <button type="button" id="tab-automations" class="tab" role="tab" aria-selected="false" aria-controls="pane-automations" tabindex="-1" data-tab="automations">Automations</button>
-              <button type="button" id="tab-refs" class="tab" role="tab" aria-selected="false" aria-controls="pane-refs" tabindex="-1" data-tab="refs">Refs</button>
-              <button type="button" id="tab-media" class="tab" role="tab" aria-selected="false" aria-controls="pane-media" tabindex="-1" data-tab="media">Media</button>
-              <button type="button" id="tab-motion" class="tab" role="tab" aria-selected="false" aria-controls="pane-motion" tabindex="-1" data-tab="motion">Motion</button>
+              <button type="button" id="tab-refs" class="tab" role="tab" aria-selected="false" aria-controls="pane-refs" tabindex="-1" data-tab="refs" data-more hidden>Refs</button>
+              <button type="button" id="tab-media" class="tab" role="tab" aria-selected="false" aria-controls="pane-media" tabindex="-1" data-tab="media" data-more hidden>Media</button>
+              <button type="button" id="tab-motion" class="tab" role="tab" aria-selected="false" aria-controls="pane-motion" tabindex="-1" data-tab="motion" data-more hidden>Motion</button>
               <button type="button" id="tab-stats" class="tab" role="tab" aria-selected="false" aria-controls="pane-stats" tabindex="-1" data-tab="stats">Stats</button>
               <button type="button" id="tab-live" class="tab" role="tab" aria-selected="false" aria-controls="pane-live" tabindex="-1" data-tab="live">Live</button>
+            </div>
+            <select id="more-tabs" class="more-tabs" aria-label="More tabs">
+              <option value="" hidden>More</option>
+              <option value="refs">Refs</option>
+              <option value="media">Media</option>
+              <option value="motion">Motion</option>
+            </select>
             </div>
             <div id="pane-changes" class="pane scroll" role="tabpanel" aria-labelledby="tab-changes">
               <div class="git-bar">
@@ -332,7 +340,7 @@
               <div class="media-split">
                 <div class="media-editor">
                   <label class="sr-only" for="media-code">Visualizer draw code</label>
-                  <textarea id="media-code" spellcheck="false" aria-label="Procedural canvas draw code"></textarea>
+                  <textarea id="media-code" spellcheck="false" aria-label="Draw code of the selected preset (read only)"></textarea>
                 </div>
                 <div class="media-stage">
                   <canvas id="media-canvas" width="480" height="300" aria-label="Live visual preview canvas"></canvas>
@@ -391,7 +399,7 @@
                 <button type="button" id="anim-lang-blood" class="ghost" aria-pressed="true">Blood (.blood)</button>
                 <button type="button" id="anim-lang-css" class="ghost" aria-pressed="false">CSS (@keyframes)</button>
               </div>
-              <pre id="anim-code" class="motion-code" tabindex="0"></pre>
+              <pre id="anim-code" aria-label="Generated animation code" class="motion-code" tabindex="0"></pre>
               <div id="anim-saved-list" class="card-list"></div>
             </div>
             <div id="pane-stats" class="pane scroll" role="tabpanel" aria-labelledby="tab-stats" hidden>
@@ -476,11 +484,9 @@
             <h2>Terminal</h2>
             <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="Terminal sessions"></div>
             <button type="button" id="terminal-new" class="icon-btn" title="New terminal tab (Ctrl+Shift+`)" aria-label="New terminal tab">+</button>
-            <button type="button" id="terminal-open" hidden>Open shell</button>
             <button type="button" id="terminal-clear" class="ghost" title="Clear terminal output">Clear</button>
             <button type="button" id="terminal-restart" class="ghost" title="Restart active shell">Restart</button>
             <button type="button" id="terminal-dock" class="ghost" title="Switch terminal between right and bottom">Bottom</button>
-            <button type="button" id="terminal-toggle" class="ghost" aria-expanded="false" title="Hide terminal (Ctrl+`)">Hide</button>
           </div>
           <div id="terminal-host"></div>
         </aside>
@@ -497,7 +503,7 @@
     <div class="too-small-card">
       <div class="too-small-icon" aria-hidden="true"><svg class="pixel-drop" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="2" fill="#ff4057"/><rect x="6" y="3" width="4" height="2" fill="#dc1f3a"/><rect x="5" y="5" width="6" height="2" fill="#dc1f3a"/><rect x="4" y="7" width="8" height="2" fill="#dc1f3a"/><rect x="5" y="7" width="1" height="2" fill="#f2f0eb"/><rect x="3" y="9" width="10" height="3" fill="#dc1f3a"/><rect x="4" y="9" width="1" height="2" fill="#f2f0eb"/><rect x="11" y="9" width="2" height="3" fill="#8f1226"/><rect x="4" y="12" width="8" height="2" fill="#dc1f3a"/><rect x="9" y="12" width="3" height="2" fill="#8f1226"/><rect x="6" y="14" width="4" height="1" fill="#8f1226"/></svg></div>
       <h2 id="too-small-title">Window too small</h2>
-      <p id="too-small-desc" class="muted">Enlarge the Bloodline window to at least <strong>720 × 480</strong> for full IDE visibility.</p>
+      <p id="too-small-desc" class="muted">Enlarge the Bloodline window to at least <strong>640 × 440</strong> for full IDE visibility.</p>
       <p id="too-small-size" class="too-small-size tabular"></p>
       <button type="button" id="too-small-dismiss" class="ghost">Continue anyway</button>
     </div>
@@ -624,21 +630,11 @@
           <p class="muted">Scales interface text, code, and terminal (Ctrl+= / Ctrl+- / Ctrl+0)</p>
         </div>
         <div class="inline">
-          <button type="button" id="font-dec" aria-label="Decrease font size">−</button>
+          <button type="button" id="font-dec" title="Decrease font size" aria-label="Decrease font size">−</button>
           <span id="font-scale-value" class="scale-readout">100%</span>
-          <button type="button" id="font-inc" aria-label="Increase font size">+</button>
+          <button type="button" id="font-inc" title="Increase font size" aria-label="Increase font size">+</button>
           <button type="button" id="font-reset">Reset</button>
         </div>
-      </div>
-      <div class="setting-row">
-        <div>
-          <strong>Terminal position</strong>
-          <p class="muted">Dock the terminal on the right side or along the bottom</p>
-        </div>
-        <select id="pref-terminal-dock" aria-label="Terminal position">
-          <option value="right">Right side</option>
-          <option value="bottom">Bottom</option>
-        </select>
       </div>
       <label class="setting-toggle">
         <input type="checkbox" id="pref-high-contrast">
@@ -649,20 +645,12 @@
         <span><strong>Reduce motion</strong><small class="muted">Disables terminal cursor blink and UI transitions</small></span>
       </label>
       <label class="setting-toggle">
-        <input type="checkbox" id="pref-wrap-code">
-        <span><strong>Wrap long code lines</strong><small class="muted">Wraps lines in the Code viewer instead of scrolling horizontally</small></span>
-      </label>
-      <label class="setting-toggle">
-        <input type="checkbox" id="pref-show-thinking">
-        <span><strong>Show thinking process</strong><small class="muted">Displays live agent reasoning blocks in Conversation</small></span>
-      </label>
-      <label class="setting-toggle">
         <input type="checkbox" id="pref-nerd-font">
         <span><strong>Prefer Nerd Font</strong><small class="muted">Uses installed Nerd Font (JetBrainsMono, FiraCode, Hack, CaskaydiaCove, MesloLGS) with OpenMono fallback</small></span>
       </label>
       <label class="setting-toggle">
         <input type="checkbox" id="pref-auto-route">
-        <span><strong>Auto-route model by task</strong><small class="muted">Picks fast models for quick edits and deep models for architecture/debug tasks when Model is set to default</small></span>
+        <span><strong>Auto-route model by task</strong><small class="muted">Picks a balanced model, or a deep one for architecture/debug tasks, when Model is set to default</small></span>
       </label>
       <label class="setting-toggle">
         <input type="checkbox" id="pref-vim-mode">
@@ -705,7 +693,7 @@
         </div>
         <label class="setting-toggle"><input type="checkbox" id="ob-vim"><span><strong>Vim keyboard motions</strong><small class="muted">Esc to Normal mode, j/k scroll, h/l tabs, i prompt, : command palette</small></span></label>
         <label class="setting-toggle"><input type="checkbox" id="ob-nerd"><span><strong>Prefer Nerd Font</strong><small class="muted">Auto-uses JetBrainsMono / FiraCode / Hack Nerd Font with OpenMono fallback</small></span></label>
-        <label class="setting-toggle"><input type="checkbox" id="ob-autoroute"><span><strong>Auto-route model by task</strong><small class="muted">Uses fast models for quick edits and deep models for architecture/debug tasks</small></span></label>
+        <label class="setting-toggle"><input type="checkbox" id="ob-autoroute"><span><strong>Auto-route model by task</strong><small class="muted">Uses a balanced model, or a deep one for architecture/debug tasks</small></span></label>
       </div>
     </section>
 

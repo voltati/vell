@@ -20,33 +20,18 @@ priv fn recommend_model(provider: str, prompt: str) -> ModelHint {
         contains_ascii_ci(prompt, "plan") ||
         contains_ascii_ci(prompt, "review") ||
         prompt.len() > 600
-    let is_fast = !is_deep && (
-        contains_ascii_ci(prompt, "typo") ||
-        contains_ascii_ci(prompt, "rename") ||
-        contains_ascii_ci(prompt, "explain") ||
-        contains_ascii_ci(prompt, "summarize") ||
-        prompt.len() < 80
-    )
     if is_deep {
         return match provider {
             "claude" => ModelHint { model: "opus", effort: "high", reason: "complex task" }
             "gemini" => ModelHint { model: "gemini-2.5-pro", effort: "high", reason: "complex task" }
-            "codex" => ModelHint { model: "gpt-5.4", effort: "high", reason: "complex task" }
+            "codex" => ModelHint { model: "", effort: "high", reason: "complex task" }
             _ => ModelHint { model: "", effort: "high", reason: "complex task" }
-        }
-    }
-    if is_fast {
-        return match provider {
-            "claude" => ModelHint { model: "haiku", effort: "low", reason: "quick task" }
-            "gemini" => ModelHint { model: "gemini-2.5-flash", effort: "low", reason: "quick task" }
-            "codex" => ModelHint { model: "o4-mini", effort: "low", reason: "quick task" }
-            _ => ModelHint { model: "", effort: "low", reason: "quick task" }
         }
     }
     match provider {
         "claude" => ModelHint { model: "sonnet", effort: "medium", reason: "balanced task" }
         "gemini" => ModelHint { model: "gemini-2.5-flash", effort: "medium", reason: "balanced task" }
-        "codex" => ModelHint { model: "gpt-5.3-codex", effort: "medium", reason: "balanced task" }
+        "codex" => ModelHint { model: "", effort: "medium", reason: "balanced task" }
         _ => ModelHint { model: "", effort: "medium", reason: "balanced task" }
     }
 }
@@ -73,9 +58,10 @@ priv fn preset_models(provider: str) -> ProviderModels {
             provider: "claude",
             source: "preset",
             options: [
-                ModelOption { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high", "max"], is_default: true },
-                ModelOption { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "max"], is_default: false },
-                ModelOption { id: "haiku", label: "Haiku", efforts: ["low", "medium", "high"], is_default: false }
+                ModelOption { id: "fable", label: "Fable", efforts: ["low", "medium", "high", "xhigh", "max"] },
+                ModelOption { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"] },
+                ModelOption { id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high", "xhigh", "max"] },
+                ModelOption { id: "haiku", label: "Haiku", efforts: ["low", "medium", "high", "xhigh", "max"] }
             ]
         }
         "antigravity" => ProviderModels {
@@ -96,15 +82,7 @@ priv fn preset_models(provider: str) -> ProviderModels {
             source: "preset",
             options: []
         }
-        _ => ProviderModels {
-            provider: "codex",
-            source: "preset",
-            options: [
-                ModelOption { id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high", "xhigh"], is_default: true },
-                ModelOption { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", efforts: ["low", "medium", "high", "xhigh"], is_default: false },
-                ModelOption { id: "o4-mini", label: "o4-mini", efforts: ["low", "medium", "high"], is_default: false }
-            ]
-        }
+        _ => ProviderModels { provider: "codex", source: "preset", options: [] }
     }
 }
 
@@ -153,7 +131,7 @@ priv fn merge_claude_catalog(mut catalogs: Vec<ProviderModels>, model_id: str, m
             }
         }
     }
-    if !model_id.is_empty() && !has_model_option(base.options, model_id) {
+    if !model_id.is_empty() && !knows_model(base.options, model_id) {
         base.options.push(ModelOption { id: model_id.clone(), label: model_id.clone(), efforts: ["low", "medium", "high", "max"], is_default: false })
         base.source = "live"
         changed = true
@@ -169,6 +147,42 @@ priv fn has_model_option(options: Vec<ModelOption>, id: str) -> bool {
         if opt.id == id { return true }
     }
     false
+}
+
+/// True when an entry already stands for this ID, by alias or by the full name behind it.
+priv fn knows_model(options: Vec<ModelOption>, id: str) -> bool {
+    for opt in options {
+        if opt.id == id || (!opt.resolved.is_empty() && id.starts_with(opt.resolved)) { return true }
+    }
+    false
+}
+
+/// Claude Code's own list: each alias with the name and version it stands for today.
+priv fn parse_claude_models(response: std.json.Cursor) -> Vec<ModelOption> {
+    let options: Vec<ModelOption> = []
+    let preferred = ""
+    let list = field(response, "models")
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let id = property(item, "value")
+        let resolved = property(item, "resolvedModel")
+        if id == "default" {
+            preferred = move resolved
+            continue
+        }
+        // "overflow" marks older versions that Claude Code itself tucks away.
+        if id.is_empty() || (item.bool_or("overflow", false) ?? false) || has_model_option(options, id) { continue }
+        let label = property(item, "displayName")
+        if label.is_empty() { label = id.clone() }
+        let efforts: Vec<str> = []
+        let supported = field(item, "supportedEffortLevels")
+        while (supported.next_elem() ?? .None) is .Some(level) {
+            let name = level.as_str() ?? ""
+            if !name.is_empty() { efforts.push(move name) }
+        }
+        let is_default = !preferred.is_empty() && resolved == preferred
+        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default, resolved: move resolved })
+    }
+    move options
 }
 
 priv fn parse_codex_models(result: std.json.Cursor) -> Vec<ModelOption> {
@@ -332,6 +346,14 @@ priv fn refresh_models(mut app: App, provider: str) needs { Desktop } {
             app.codex_probe_active = true
             rpc("probe:codex", 1, "initialize", "{\"clientInfo\":{\"name\":\"blood-workspace\",\"title\":\"Bloodline\",\"version\":\"0.1.0\"}}")
         }
+    } else if provider == "claude" {
+        if app.claude_probe_active { return }
+        // The initialize request lists models without sending a prompt.
+        if spawn("probe:claude", cwd, "lines", ["claude", "-p", "--input-format", "stream-json",
+            "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config"]) {
+            app.claude_probe_active = true
+            send_line("probe:claude", "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}")
+        }
     } else if provider == "antigravity" {
         if app.agy_probe_active { return }
         app.agy_probe_log = ""
@@ -364,6 +386,20 @@ priv fn probe_event(mut app: App, provider: str, op: str, data: str) needs { Des
             }
         } else if op == "childExit" {
             app.codex_probe_active = false
+        }
+    } else if provider == "claude" {
+        if op == "childLine" {
+            let bytes = std.bytes.of_str(data)
+            let message = std.json.Cursor.new(bytes)
+            if property(message, "type") != "control_response" { return }
+            let options = parse_claude_models(field(field(message, "response"), "response"))
+            if !options.is_empty() {
+                store_catalog(mut app.catalogs, ProviderModels { provider: "claude", source: "live", options: move options })
+                emit_models(app.catalogs, "claude")
+            }
+            Desktop.stop(std.bytes.of_str("probe:claude"))
+        } else if op == "childExit" {
+            app.claude_probe_active = false
         }
     } else if provider == "antigravity" {
         if op == "childLog" {
@@ -453,7 +489,7 @@ priv fn set_model(mut project: Project, mut run: Connection, raw_model: str, raw
     }
 }
 
-priv fn start_prompt(mut project: Project, mut run: Connection, text: str) needs {
+priv fn start_prompt(mut project: Project, mut run: Connection, text: str, lead: str) needs {
     Desktop, std.sys.Fs, std.sys.Process
 } {
     if text.is_empty() || project.running || project.explaining { return }
@@ -470,7 +506,7 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str) needs
     run.streamed = false
     run.checks = ""
     run.commands.clear()
-    run.prompt = text.clone()
+    run.prompt = "$lead$text"
     run.turn = ""
     append_message(mut project, "you", text)
     project.running = true
@@ -485,9 +521,9 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str) needs
     let args: Vec<str> = match project.provider {
         "claude" => ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--permission-mode", claude_perm, "--permission-prompts", "host"]
-        "antigravity" => if project.access_mode == "full" { ["agy", "acp"] } else { ["agy", "acp", "--sandbox"] }
+        "antigravity" => if project.access_mode == "full" { ["agy", "acp", "--dangerously-skip-permissions"] } else { ["agy", "acp", "--sandbox"] }
         "opencode" => ["opencode", "acp"]
-        "gemini" => ["gemini", "-p", text.clone(), "--output-format", "text"]
+        "gemini" => ["gemini", "-p", run.prompt.clone(), "--output-format", "text"]
         _ => ["codex", "app-server"]
     }
     if project.provider == "claude" {
@@ -534,6 +570,14 @@ priv fn start_prompt(mut project: Project, mut run: Connection, text: str) needs
     }
 }
 
+/// Stops the agent process but keeps the session, so the next prompt resumes it with new settings.
+priv fn restart_agent(project: Project, mut run: Connection) needs { Desktop } {
+    run.needs_restart = false
+    if !run.started { return }
+    Desktop.stop(std.bytes.of_str(agent_key(project)))
+    run.stage = "stopping"
+}
+
 priv fn send_prompt(project: Project, mut run: Connection) needs { Desktop } {
     let key = agent_key(project)
     let text = quote(run.prompt)
@@ -560,6 +604,7 @@ priv fn finish_turn(mut project: Project, mut run: Connection) needs {
     if run.stage != "stopping" { run.stage = "ready" }
     run.prompt = ""
     run.approvals.clear()
+    if run.needs_restart { restart_agent(project, mut run) }
     let after = take_snapshot(project.root)
     set_changes(mut project, run.before, run.before_paths, after, run.complete_snapshot)
     let cp_label = if project.messages.len() > 0 {
@@ -663,7 +708,24 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                 let label = if !title.is_empty() { title.clone() } else if !reason.is_empty() {
                     reason.clone()
                 } else { "The agent is asking to change files." }
+                if outside_project(project.root, property(parameters, "cwd")) ||
+                    outside_project(project.root, property(parameters, "grantRoot")) {
+                    label = "$OVERRIDE$label"
+                }
                 configure_approval(mut run, message, method, label, "")
+            }
+            "item/permissions/requestApproval" => {
+                let wanted = raw_json(field(parameters, "permissions"))
+                let reason = property(parameters, "reason")
+                let what = if reason.is_empty() { excerpt(wanted, 600) } else { "$reason ${excerpt(wanted, 600)}" }
+                run.approvals.push(PendingApproval {
+                    id: raw_json(field(message, "id")), method: "permissions", input: move wanted,
+                    view: ApprovalView { title: "$OVERRIDE$what", options: [
+                        Choice { label: "Allow once", value: "allow" },
+                        Choice { label: "Allow for session", value: "allow-session" },
+                        Choice { label: "Deny", value: "deny" }
+                    ] }
+                })
             }
             _ => reject_unknown_rpc(key, message, method)
         }
@@ -854,6 +916,10 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                 let command = property(input, "command")
                 let details = if command.is_empty() { property(input, "file_path") } else { move command }
                 let title = if details.is_empty() { name.clone() } else { "$name: $details" }
+                let leaves = !property(request, "blocked_path").is_empty() ||
+                    outside_project(project.root, property(input, "file_path")) ||
+                    outside_project(project.root, property(input, "path"))
+                if leaves { title = "$OVERRIDE$title" }
                 run.approvals.push(PendingApproval {
                     id: quote(property(message, "request_id")), method: "claude",
                     input: raw_json(input), view: allow_or_deny(title)
@@ -1112,6 +1178,11 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
             let outcome = if option.is_empty() { "{\"outcome\":\"cancelled\"}" }
                 else { "{\"outcome\":\"selected\",\"optionId\":${quote(option)}}" }
             send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$outcome}}")
+        }
+        "permissions" => {
+            let granted = if option == "deny" { "{}" } else { approval.input.clone() }
+            let scope = if option == "allow-session" { "session" } else { "turn" }
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"permissions\":$granted,\"scope\":\"$scope\"}}")
         }
         _ => {
             let decision = if option == "allow" { "accept" } else { "decline" }

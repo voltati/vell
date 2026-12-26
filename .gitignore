@@ -6,3 +6,7 @@ build/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Private agent context stays on this computer
+/context.md
+/context/

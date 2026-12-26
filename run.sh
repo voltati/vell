@@ -10,6 +10,7 @@ for extra_bin in "$HOME/.blood/bin" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
     esac
 done
 export PATH
+export BLOODLINE_HOME="$root"
 if [ ! -x "$root/build/blood-workspace" ]; then
     "$root/build.sh"
 fi

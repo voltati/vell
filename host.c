@@ -139,6 +139,9 @@ int32_t bw_init(const char *directory, size_t length) {
     GdkRGBA black = {0.039, 0.039, 0.039, 1};
     webkit_web_view_set_background_color(shell_view, &black);
     g_signal_connect(shell_view, "decide-policy", G_CALLBACK(navigation), NULL);
+    // The interface is text and short transitions: drawing it on the CPU starts faster and uses less memory.
+    webkit_settings_set_hardware_acceleration_policy(webkit_web_view_get_settings(shell_view),
+                                                     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
     gtk_paned_pack1(GTK_PANED(layout), GTK_WIDGET(shell_view), TRUE, FALSE);
     preview_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_no_show_all(preview_box, TRUE);

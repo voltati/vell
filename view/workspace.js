@@ -187,17 +187,13 @@ function applyPrefs(force = false) {
   byId("terminal-dock").textContent = isRight ? "Bottom" : "Right";
   byId("terminal-dock").title = isRight ? "Move terminal to bottom" : "Move terminal to right side";
   byId("workbar-terminal").setAttribute("aria-expanded", String(p.terminal_visible));
-  byId("terminal-toggle").setAttribute("aria-expanded", String(p.terminal_visible));
 
   byId("pane-code").classList.toggle("wrap-lines", p.wrap_code);
   byId("code-wrap").setAttribute("aria-pressed", String(p.wrap_code));
 
   byId("font-scale-value").textContent = p.font_scale + "%";
-  byId("pref-terminal-dock").value = p.terminal_dock;
   byId("pref-high-contrast").checked = p.high_contrast;
   byId("pref-reduce-motion").checked = p.reduce_motion;
-  byId("pref-wrap-code").checked = p.wrap_code;
-  byId("pref-show-thinking").checked = p.show_thinking;
   byId("pref-nerd-font").checked = p.nerd_font;
   byId("pref-auto-route").checked = p.auto_route;
   byId("pref-vim-mode").checked = p.vim_mode;
@@ -232,6 +228,8 @@ function tab(name) {
     item.classList.toggle("selected", active);
     item.setAttribute("aria-selected", String(active));
     item.tabIndex = active ? 0 : -1;
+    // A tab from "More" is only in the bar while it is open.
+    if ("more" in item.dataset) item.hidden = !active;
     const pane = byId("pane-" + item.dataset.tab);
     pane.hidden = !active;
     if (active) {
@@ -389,6 +387,7 @@ function renderTerminalTabs(rootPath) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "term-tab-close";
+    closeBtn.title = "Close terminal tab";
     closeBtn.textContent = "×";
     closeBtn.setAttribute("aria-label", `Close ${t.label}`);
     closeBtn.onclick = event => {
@@ -676,7 +675,7 @@ function renderConversation(item) {
       pl.setAttribute("points", pts); pl.setAttribute("fill", "none"); pl.setAttribute("stroke", color);
       const t = document.createElementNS(ns, "text");
       t.setAttribute("x", String(tx)); t.setAttribute("y", String(ty));
-      t.setAttribute("fill", color); t.setAttribute("font-size", "10"); t.setAttribute("text-anchor", anchor);
+      t.setAttribute("fill", color); t.setAttribute("font-size", "11"); t.setAttribute("text-anchor", anchor);
       t.textContent = txt;
       svg.append(pl, t);
     };
@@ -1151,7 +1150,9 @@ function renderState(next) {
   const autoCount = (next.automations || []).length;
   byId("tab-automations").textContent = autoCount ? `Automations (${autoCount})` : "Automations";
   const refCount = (next.refs || []).filter(r => refAppliesHere(r, item.root)).length;
-  byId("tab-refs").textContent = refCount ? `Refs (${refCount})` : "Refs";
+  const refsLabel = refCount ? `Refs (${refCount})` : "Refs";
+  byId("tab-refs").textContent = refsLabel;
+  byId("more-tabs").querySelector('[value="refs"]').textContent = refsLabel;
   if (item.running) {
     const qr = byId("quick-replies");
     if (qr) qr.hidden = true;
@@ -1880,8 +1881,6 @@ byId("prompt-text").onkeydown = event => {
 };
 
 byId("workbar-terminal").onclick = () => toggleTerminalPanel();
-byId("terminal-toggle").onclick = () => toggleTerminalPanel(false);
-byId("terminal-open").onclick = () => toggleTerminalPanel(true);
 byId("terminal-new").onclick = () => openNewTerminalTab(root());
 byId("terminal-clear").onclick = () => {
   const item = terminals.get(activeTerminalKey(root()));
@@ -1903,9 +1902,14 @@ byId("terminal-dock").onclick = () => {
 document.querySelectorAll("#inspection-tabs .tab").forEach(item => {
   item.onclick = () => tab(item.dataset.tab);
 });
+byId("more-tabs").onchange = event => {
+  const name = event.target.value;
+  event.target.value = "";
+  tab(name);
+};
 setupTablistKeys(
   byId("inspection-tabs"),
-  () => [...document.querySelectorAll("#inspection-tabs .tab")],
+  () => [...document.querySelectorAll("#inspection-tabs .tab:not([hidden])")],
   el => tab(el.dataset.tab)
 );
 setupTablistKeys(
@@ -1984,11 +1988,8 @@ function stepFont(delta) {
 byId("font-dec").onclick = () => stepFont(-10);
 byId("font-inc").onclick = () => stepFont(10);
 byId("font-reset").onclick = () => { savePrefs({ font_scale: 100 }, true); announce("Font size 100%"); };
-byId("pref-terminal-dock").onchange = event => savePrefs({ terminal_dock: event.target.value }, true);
 byId("pref-high-contrast").onchange = event => savePrefs({ high_contrast: event.target.checked }, true);
 byId("pref-reduce-motion").onchange = event => savePrefs({ reduce_motion: event.target.checked }, true);
-byId("pref-wrap-code").onchange = event => savePrefs({ wrap_code: event.target.checked }, true);
-byId("pref-show-thinking").onchange = event => savePrefs({ show_thinking: event.target.checked }, true);
 byId("pref-nerd-font").onchange = event => savePrefs({ nerd_font: event.target.checked }, true);
 
 function appendThinkingChunk(rootPath, text) {
@@ -2330,7 +2331,7 @@ function checkWindowSize() {
   const el = byId("too-small");
   if (!el) return;
   el.hidden = !tooSmall || dismissedTooSmall;
-  if (tooSmall) byId("too-small-size").textContent = `${w} × ${h} px (min 720 × 480)`;
+  if (tooSmall) byId("too-small-size").textContent = `${w} × ${h} px (min 640 × 440)`;
 }
 byId("too-small-dismiss").onclick = () => {
   dismissedTooSmall = true;
@@ -2545,14 +2546,15 @@ function renderRefs(refs, projects, activeRoot) {
 
 /* Media Studio: Live Procedural Visualizer + Video/Image Previewer */
 const mediaPresets = {
-  pulse: `// Bloodline Pulse — args: (ctx, w, h, t)
+  pulse: (ctx, w, h, t) => {
+// Bloodline Pulse — args: (ctx, w, h, t)
 ctx.fillStyle = "rgba(10, 10, 10, 0.22)";
 ctx.fillRect(0, 0, w, h);
 const cx = w / 2, cy = h / 2;
 for (let i = 0; i < 6; i++) {
   const r = ((t * 52 + i * 38) % 210);
   const a = Math.max(0, 1 - r / 210);
-  ctx.strokeStyle = \`rgba(220, 31, 58, \${a})\`;
+  ctx.strokeStyle = `rgba(220, 31, 58, ${a})`;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -2561,8 +2563,10 @@ for (let i = 0; i < 6; i++) {
 ctx.fillStyle = "#ff4057";
 ctx.beginPath();
 ctx.arc(cx, cy, 6 + Math.sin(t * 4) * 2, 0, Math.PI * 2);
-ctx.fill();`,
-  drop: `// Halftone Drop — args: (ctx, w, h, t)
+ctx.fill();
+},
+  drop: (ctx, w, h, t) => {
+// Halftone Drop — args: (ctx, w, h, t)
 ctx.fillStyle = "#0a0a0a";
 ctx.fillRect(0, 0, w, h);
 const cx = w / 2, cy = h / 2 + Math.sin(t * 2) * 8;
@@ -2580,8 +2584,10 @@ for (let y = 12; y < h; y += 10) {
       ctx.fillRect(x, y, 2, 2);
     }
   }
-}`,
-  matrix: `// Stream Matrix — args: (ctx, w, h, t)
+}
+},
+  matrix: (ctx, w, h, t) => {
+// Stream Matrix — args: (ctx, w, h, t)
 ctx.fillStyle = "rgba(8, 8, 8, 0.18)";
 ctx.fillRect(0, 0, w, h);
 ctx.font = "12px monospace";
@@ -2590,8 +2596,10 @@ for (let i = 0; i < 32; i++) {
   const y = ((t * (70 + (i % 5) * 18) + i * 47) % (h + 40)) - 20;
   ctx.fillStyle = i % 4 === 0 ? "#ff4057" : "#f2f0eb";
   ctx.fillText(i % 2 === 0 ? "▸" : "·", x, y);
-}`,
-  waves: `// Wave Grid — args: (ctx, w, h, t)
+}
+},
+  waves: (ctx, w, h, t) => {
+// Wave Grid — args: (ctx, w, h, t)
 ctx.fillStyle = "#0a0a0a";
 ctx.fillRect(0, 0, w, h);
 for (let row = 0; row < 10; row++) {
@@ -2602,7 +2610,8 @@ for (let row = 0; row < 10; row++) {
     if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
   ctx.stroke();
-}`
+}
+}
 };
 
 let mediaRaf = 0;
@@ -2611,10 +2620,19 @@ let mediaStart = 0;
 let mediaDrawFn = null;
 let mediaLastTick = 0;
 
+function presetSource(preset) {
+  const text = preset.toString();
+  return text.slice(text.indexOf("{") + 2, text.lastIndexOf("}") - 1);
+}
+
 function compileMediaCode() {
   try {
-    mediaDrawFn = new Function("ctx", "w", "h", "t", byId("media-code").value);
-    return true;
+    // The page's security policy forbids running code from text, so only the built-in presets run.
+    const code = byId("media-code").value;
+    mediaDrawFn = Object.values(mediaPresets).find(preset => presetSource(preset) === code);
+    if (mediaDrawFn) return true;
+    status("Edited code cannot run: the security policy only allows the built-in presets.");
+    return false;
   } catch (err) {
     status("Visualizer code error: " + err.message);
     return false;
@@ -2657,9 +2675,10 @@ function pauseMedia() {
   mediaRaf = 0;
 }
 
-byId("media-code").value = mediaPresets.pulse;
+byId("media-code").value = presetSource(mediaPresets.pulse);
+byId("media-code").readOnly = true;
 byId("media-preset").onchange = event => {
-  byId("media-code").value = mediaPresets[event.target.value] || mediaPresets.pulse;
+  byId("media-code").value = presetSource(mediaPresets[event.target.value] || mediaPresets.pulse);
   if (mediaRaf) playMedia();
   else { compileMediaCode(); }
 };
@@ -2792,7 +2811,7 @@ function renderBloodReservoir(pct, s) {
     pl.setAttribute("points", pts); pl.setAttribute("fill", "none"); pl.setAttribute("stroke", col);
     const lbl = document.createElementNS(ns, "text");
     lbl.setAttribute("x", String(tx)); lbl.setAttribute("y", String(ty));
-    lbl.setAttribute("fill", col); lbl.setAttribute("font-size", "10.5"); lbl.setAttribute("text-anchor", anchor);
+    lbl.setAttribute("fill", col); lbl.setAttribute("font-size", "11"); lbl.setAttribute("text-anchor", anchor);
     lbl.textContent = txt;
     svg.append(pl, lbl);
   };
@@ -2948,7 +2967,7 @@ function paletteActions() {
     { label: "Export conversation as Markdown", group: "Session", run: () => send("exportMarkdown") },
     { label: "Toggle thinking process", group: "View", run: () => savePrefs({ show_thinking: !prefs().show_thinking }, true) },
     { label: "Toggle auto-route model", group: "Models", run: () => savePrefs({ auto_route: !prefs().auto_route }, true) },
-    { label: "Toggle right/bottom Terminal", group: "Layout", run: () => toggleTerminalPanel() },
+    { label: "Show or hide Terminal", group: "Layout", run: () => toggleTerminalPanel() },
     { label: "Dock terminal: Right / Bottom", group: "Layout", run: () => byId("terminal-dock").click() },
     { label: "Toggle Projects sidebar", group: "Layout", run: () => byId("sidebar-toggle").click() },
     { label: "Open Changes tab", group: "Tab", run: () => tab("changes") },

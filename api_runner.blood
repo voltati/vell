@@ -8,6 +8,15 @@ priv fn resolve_api_key(binding: ApiBinding) -> str needs { std.sys.Env } {
     binding.api_key.clone()
 }
 
+priv fn auth_headers(protocol: str, api_key: str) -> str {
+    if api_key.is_empty() { return "" }
+    match protocol {
+        "anthropic" => "x-api-key: $api_key\nanthropic-version: 2023-06-01\n"
+        "gemini" => "x-goog-api-key: $api_key\n"
+        _ => "Authorization: Bearer $api_key\n"
+    }
+}
+
 priv fn trim_trailing_slash(url: str) -> str {
     if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
 }
@@ -33,23 +42,11 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
         _ => "{\"model\":${quote(model)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
     }
     let args: Vec<str> = ["curl", "-sS", "--max-time", "120", "-X", "POST", url, "-H", "Content-Type: application/json"]
-    if !api_key.is_empty() {
-        match binding.protocol {
-            "anthropic" => {
-                args.push("-H")
-                args.push("x-api-key: $api_key")
-                args.push("-H")
-                args.push("anthropic-version: 2023-06-01")
-            }
-            "gemini" => {
-                args.push("-H")
-                args.push("x-goog-api-key: $api_key")
-            }
-            _ => {
-                args.push("-H")
-                args.push("Authorization: Bearer $api_key")
-            }
-        }
+    // The key goes through stdin: command lines are readable by other processes.
+    let secret = auth_headers(binding.protocol, api_key)
+    if !secret.is_empty() {
+        args.push("-H")
+        args.push("@-")
     }
     args.push("-d")
     args.push(body)
@@ -58,6 +55,9 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
     if !spawn("api:${project.root}", project.root, "log", move args) {
         append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
         project.running = false
+    } else {
+        if !secret.is_empty() { send_bytes("api:${project.root}", secret) }
+        Desktop.end_input(std.bytes.of_str("api:${project.root}"))
     }
 }
 
