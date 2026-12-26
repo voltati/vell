@@ -2476,7 +2476,9 @@ select {
 .queued-list > div { display: flex; align-items: center; gap: 6px; }
 .queued-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #plan-toggle { border-color: transparent; background: transparent; color: var(--muted); }
-#plan-toggle[aria-pressed="true"] { border-color: var(--red); color: var(--paper); }
+#plan-toggle:hover:not(:disabled) { border-color: var(--line-strong); color: var(--paper); }
+#plan-toggle[aria-pressed="true"] { border-color: var(--red); background: var(--red-dim); color: var(--paper); font-weight: 700; }
+#plan-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
 #compact.urgent { color: var(--hot); }
 
 #history-results { display: flex; flex-direction: column; gap: 2px; max-height: 55vh; overflow: auto; }

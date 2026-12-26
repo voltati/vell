@@ -310,10 +310,13 @@ byId("panel-toggle").onclick = () => {
     showPanel(grid.classList.contains("no-panel"));
   }
 };
-byId("conversation-back").onclick = () => {
-  byId("workgrid").dataset.narrowView = "conversation";
-  byId("panel-toggle").focus();
-};
+const backBtn = byId("conversation-back");
+if (backBtn) {
+  backBtn.onclick = () => {
+    byId("workgrid").dataset.narrowView = "conversation";
+    byId("panel-toggle").focus();
+  };
+}
 showPanel(localStorage.getItem("panel") !== "0");
 
 /* Plan mode, the agent's task list, waiting messages and context use. */
@@ -325,9 +328,15 @@ byId("plan-build").onclick = () => {
 byId("compact").onclick = () => send("compact");
 
 function renderTurnControls(item) {
-  byId("plan-toggle").setAttribute("aria-pressed", String(Boolean(item.plan_mode)));
+  const planBtn = byId("plan-toggle");
+  const canPlan = !item.capabilities || item.capabilities.plan !== false;
+  planBtn.disabled = !canPlan;
+  planBtn.setAttribute("aria-pressed", String(Boolean(canPlan && item.plan_mode)));
+  planBtn.title = canPlan
+    ? (item.plan_mode ? "Plan mode ON — click to return to normal editing" : "Plan first: the agent looks around and proposes steps without changing files")
+    : `Plan mode is not available for ${providerLabel(item.provider)}`;
   const last = item.messages?.at(-1);
-  byId("plan-build").hidden = !(item.plan_mode && !item.running && item.provider !== "claude" && last?.role === "agent");
+  byId("plan-build").hidden = !(canPlan && item.plan_mode && !item.running && item.provider !== "claude" && last?.role === "agent");
 
   const tasks = item.tasks || [];
   const done = tasks.filter(task => task.status === "completed").length;

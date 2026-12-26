@@ -71,9 +71,14 @@ priv fn plan_lead(project: Project) -> str {
 }
 
 priv fn set_plan_mode(mut project: Project, mut run: Connection, on: bool) needs { Desktop } {
+    if on && !provider_capabilities(project.provider).plan {
+        notice("Plan mode is not available for ${project.provider}.")
+        return
+    }
     if project.plan_mode == on { return }
     project.plan_mode = on
     if project.running { run.needs_restart = true } else { restart_agent(project, mut run) }
+    notice(if on { "Plan mode on — agent will propose steps without changing files." } else { "Plan mode off." })
 }
 
 priv fn can_steer(project: Project, run: Connection) -> bool {

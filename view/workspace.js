@@ -837,7 +837,10 @@ function updateToolToggle() {
   updateText(toggle, tools.some(row => row.node.open) ? "Collapse tools" : "Expand tools");
 }
 
-function updateJumpButton() { byId("jump-latest").hidden = nearLatest(byId("conversation")); }
+function updateJumpButton() {
+  const btn = byId("jump-latest");
+  if (btn) btn.hidden = nearLatest(byId("conversation"));
+}
 
 function scheduleConversation(id) {
   if (id !== root() || streamFrame) return;
