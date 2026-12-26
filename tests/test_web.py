@@ -1,0 +1,200 @@
+"""Tests for web.c, the remote control server. Run: python3 -I tests/test_web.py"""
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = tempfile.mkdtemp(prefix="bloodline-web-")
+HARNESS = os.path.join(BUILD, "harness")
+
+
+def setUpModule():
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libsoup-3.0", "json-glib-1.0"], text=True)
+    subprocess.check_call(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-o", HARNESS,
+                           os.path.join(REPO, "tests", "web_harness.c"), os.path.join(REPO, "web.c"), *flags.split()])
+
+
+def tearDownModule():
+    shutil.rmtree(BUILD)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Web(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="bloodline-web-")
+        self.view = os.path.join(self.tmp, "view")
+        self.state = os.path.join(self.tmp, "state")
+        os.mkdir(self.view)
+        for name, text in (("index.html", "<title>Bloodline</title>"), ("workspace.js", "// view")):
+            with open(os.path.join(self.view, name), "w") as f:
+                f.write(text)
+        with open(os.path.join(self.tmp, "web.c"), "w") as f:
+            f.write("outside")
+        os.symlink(os.path.join(self.tmp, "web.c"), os.path.join(self.view, "link.c"))
+        self.port = free_port()
+        self.start()
+
+    def tearDown(self):
+        self.stop()
+        shutil.rmtree(self.tmp)
+
+    def start(self):
+        self.proc = subprocess.Popen([HARNESS, self.view, self.state, str(self.port)], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.proc.stdout.readline(), "ready\n")
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.proc.stdout.close()
+
+    def password(self):
+        with open(os.path.join(self.state, "remote-password")) as f:
+            return f.read()
+
+    def request(self, method, path, headers=None, body=""):
+        lines = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{self.port}", "Connection: close",
+                 f"Content-Length: {len(body)}", *(f"{k}: {v}" for k, v in (headers or {}).items())]
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(("\r\n".join(lines) + "\r\n\r\n" + body).encode())
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+        head, _, payload = data.partition(b"\r\n\r\n")
+        status, *rest = head.decode().split("\r\n")
+        return int(status.split()[1]), {k.lower(): v.strip() for k, v in (r.split(":", 1) for r in rest)}, payload
+
+    def login(self, password=None):
+        return self.request("POST", "/login", {"Content-Type": "application/x-www-form-urlencoded"},
+                            "password=" + (self.password() if password is None else password))
+
+    def cookie(self):
+        return self.login()[1]["set-cookie"].split(";")[0]
+
+    def upgrade(self, cookie=None, origin=None):
+        headers = [f"GET /bridge HTTP/1.1", f"Host: 127.0.0.1:{self.port}", "Upgrade: websocket",
+                   "Connection: Upgrade", "Sec-WebSocket-Version: 13",
+                   "Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)).decode(),
+                   f"Origin: {origin or f'https://127.0.0.1:{self.port}'}"]
+        if cookie:
+            headers.append(f"Cookie: {cookie}")
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(s.close)
+        s.sendall(("\r\n".join(headers) + "\r\n\r\n").encode())
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            byte = s.recv(1)
+            if not byte:
+                break
+            head += byte
+        return int(head.split()[1]), s
+
+    def send(self, s, text):
+        data, mask = text.encode(), os.urandom(4)
+        size = bytes([0x80 | len(data)]) if len(data) < 126 else bytes([0x80 | 126]) + struct.pack(">H", len(data))
+        s.sendall(b"\x81" + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def receive(self, s):
+        def exactly(n):
+            out = b""
+            while len(out) < n:
+                chunk = s.recv(n - len(out))
+                if not chunk:
+                    raise ConnectionError("closed")
+                out += chunk
+            return out
+        first, size = exactly(2)
+        if size == 126:
+            size = struct.unpack(">H", exactly(2))[0]
+        payload = exactly(size)
+        if first & 0x0F == 8:
+            raise ConnectionError("closed")
+        return payload.decode()
+
+    def test_no_cookie_redirects_to_login(self):
+        status, headers, _ = self.request("GET", "/")
+        self.assertEqual((status, headers["location"]), (303, "/login"))
+        status, _, body = self.request("GET", "/login")
+        self.assertEqual(status, 200)
+        self.assertIn(b'name="password"', body)
+
+    def test_wrong_password_then_lockout(self):
+        self.assertEqual([self.login("wrong")[0] for _ in range(5)], [401] * 5)
+        self.assertEqual(self.login()[0], 429)
+
+    def test_login_serves_view(self):
+        status, headers, _ = self.login()
+        self.assertEqual(status, 303)
+        for flag in ("HttpOnly", "Secure", "SameSite=Strict"):
+            self.assertIn(flag, headers["set-cookie"])
+        cookie = {"Cookie": headers["set-cookie"].split(";")[0]}
+        self.assertIn(b"Bloodline", self.request("GET", "/", cookie)[2])
+        status, headers, _ = self.request("GET", "/workspace.js", cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["content-type"].startswith("text/javascript"))
+
+    def test_path_escape(self):
+        cookie = {"Cookie": self.cookie()}
+        for path in ("/../web.c", "/%2e%2e/web.c", "/..%2fweb.c", "/link.c"):
+            status, _, body = self.request("GET", path, cookie)
+            self.assertNotEqual(status, 200, path)
+            self.assertNotIn(b"outside", body, path)
+
+    def test_bridge_needs_cookie_and_origin(self):
+        self.assertEqual(self.upgrade()[0], 401)
+        self.assertEqual(self.upgrade("bloodline=guess")[0], 401)
+        self.assertEqual(self.upgrade(self.cookie(), "https://evil.example")[0], 403)
+        self.assertEqual(self.upgrade(self.cookie())[0], 101)
+
+    def test_allowlist(self):
+        status, s = self.upgrade(self.cookie())
+        self.assertEqual(status, 101)
+        for text in ('{"op":"terminalInput"}', '{"op":"quit"}', '{"op":"remote","on":false}', "not json", "[1]",
+                     '{"op":5}', '{"op":"ready","n":1}'):
+            self.send(s, text)
+        self.assertEqual(json.loads(self.receive(s)), {"op": "ready", "n": 1})
+
+    def test_duplicate_op_cannot_smuggle(self):
+        _, s = self.upgrade(self.cookie())
+        self.send(s, '{"op":"terminalInput","op":"ready"}')
+        self.assertEqual(self.receive(s).count('"op"'), 1)
+
+    def test_stop_disconnects(self):
+        cookie = self.cookie()
+        _, s = self.upgrade(cookie)
+        self.proc.send_signal(signal.SIGUSR2)
+        with self.assertRaises(OSError):
+            self.receive(s)
+        time.sleep(0.1)
+        with self.assertRaises(OSError):
+            self.upgrade(cookie)
+
+    def test_port_taken(self):
+        other = subprocess.run([HARNESS, self.view, self.state, str(self.port)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(other.returncode, 1)
+        self.assertTrue(other.stderr.strip())
+
+    def test_password_file_mode(self):
+        before = self.password()
+        self.assertEqual(len(before), 24)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "remote-password")).st_mode), 0o600)
+        self.stop()
+        self.start()
+        self.assertEqual(self.password(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

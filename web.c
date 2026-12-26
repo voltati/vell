@@ -1,0 +1,294 @@
+/* Remote control: the view in view/ and a WebSocket, on 127.0.0.1 only.
+ * `tailscale serve` puts HTTPS in front of it. No GTK here, so it can be tested alone. */
+#define _GNU_SOURCE
+#include "web.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <json-glib/json-glib.h>
+#include <libsoup/soup.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define MAX_MESSAGE (4u * 1024u * 1024u)
+#define PASSWORD_LENGTH 24
+#define MAX_FAILURES 5
+#define LOCKOUT (60 * G_USEC_PER_SEC)
+
+static const char *const ALLOWED[] = {
+    "ready", "select", "prompt", "stop", "approvalDecision", "setModel", "provider", "newChat", "renameChat",
+    "sessionList", "sessionOpen", "planMode", "unqueue", "compact", "fork", "switchFork", "listModels",
+    "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "focus", NULL};
+
+static const char LOGIN_PAGE[] =
+    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>Bloodline</title><style>body{background:#0a0a0a;color:#eee;font:17px system-ui;display:grid;"
+    "place-content:center;height:90vh;margin:0}input,button{font:inherit;padding:12px;border:1px solid #333;"
+    "background:#141414;color:#eee;border-radius:6px}button{background:#b12235}</style>"
+    "<form method=post action=/login><h1>Bloodline</h1><input type=password name=\"password\" placeholder=Password "
+    "autocomplete=current-password required autofocus> <button>Open</button></form>";
+
+static SoupServer *server;
+static char *root, *password;
+static GHashTable *sessions;
+static GList *clients;
+static WebSink deliver_to;
+static unsigned failures;
+static gint64 locked_until;
+
+/* 24 characters of a 64-letter alphabet, so every byte maps without bias. */
+static char *random_token(GError **error) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    unsigned char bytes[PASSWORD_LENGTH];
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    bool ok = fd >= 0 && read(fd, bytes, sizeof bytes) == (ssize_t)sizeof bytes;
+    if (fd >= 0) close(fd);
+    if (!ok) {
+        g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_IO, "Cannot read /dev/urandom.");
+        return NULL;
+    }
+    char *token = g_malloc0(PASSWORD_LENGTH + 1);
+    for (size_t i = 0; i < PASSWORD_LENGTH; ++i) token[i] = alphabet[bytes[i] & 63];
+    return token;
+}
+
+static char *load_password(const char *state_dir, GError **error) {
+    g_autofree char *file = g_build_filename(state_dir, "remote-password", NULL);
+    char *value = NULL;
+    if (g_file_get_contents(file, &value, NULL, NULL)) {
+        g_strchomp(value);
+        if (strlen(value) == PASSWORD_LENGTH) return value;
+        g_free(value);
+    }
+    value = random_token(error);
+    if (!value) return NULL;
+    g_mkdir_with_parents(state_dir, 0700);
+    if (!g_file_set_contents_full(file, value, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error)) {
+        g_free(value);
+        return NULL;
+    }
+    return value;
+}
+
+static bool same_secret(const char *given, const char *wanted) {
+    size_t length = strlen(wanted);
+    if (strlen(given) != length) return false;
+    unsigned char difference = 0;
+    for (size_t i = 0; i < length; ++i) difference |= (unsigned char)(given[i] ^ wanted[i]);
+    return !difference;
+}
+
+static bool signed_in(SoupServerMessage *message) {
+    const char *header = soup_message_headers_get_one(soup_server_message_get_request_headers(message), "Cookie");
+    if (!header || !sessions) return false;
+    g_auto(GStrv) cookies = g_strsplit(header, ";", -1);
+    for (char **cookie = cookies; *cookie; ++cookie) {
+        const char *part = g_strstrip(*cookie);
+        if (!g_str_has_prefix(part, "bloodline=")) continue;
+        GHashTableIter iterator;
+        gpointer token;
+        g_hash_table_iter_init(&iterator, sessions);
+        while (g_hash_table_iter_next(&iterator, &token, NULL))
+            if (same_secret(part + strlen("bloodline="), token)) return true;
+    }
+    return false;
+}
+
+static void redirect(SoupServerMessage *message, const char *to) {
+    soup_message_headers_replace(soup_server_message_get_response_headers(message), "Location", to);
+    soup_server_message_set_status(message, SOUP_STATUS_SEE_OTHER, NULL);
+}
+
+static void reply(SoupServerMessage *message, guint status, const char *type, const char *body) {
+    soup_server_message_set_status(message, status, NULL);
+    soup_server_message_set_response(message, type, SOUP_MEMORY_COPY, body, strlen(body));
+}
+
+static void login(SoupServerMessage *message) {
+    if (strcmp(soup_server_message_get_method(message), "POST")) {
+        reply(message, SOUP_STATUS_OK, "text/html; charset=utf-8", LOGIN_PAGE);
+        return;
+    }
+    gint64 now = g_get_monotonic_time();
+    if (now < locked_until) {
+        reply(message, 429, "text/plain", "Too many wrong passwords. Wait a minute.");
+        return;
+    }
+    SoupMessageBody *body = soup_server_message_get_request_body(message);
+    g_autofree char *form_text = g_strndup(body->data ? body->data : "", (gsize)body->length);
+    g_autoptr(GHashTable) form = soup_form_decode(form_text);
+    const char *given = g_hash_table_lookup(form, "password");
+    if (!given || !same_secret(given, password)) {
+        if (++failures >= MAX_FAILURES) {
+            failures = 0;
+            locked_until = now + LOCKOUT;
+        }
+        reply(message, SOUP_STATUS_UNAUTHORIZED, "text/plain", "Wrong password.");
+        return;
+    }
+    failures = 0;
+    char *token = random_token(NULL);
+    if (!token) {
+        soup_server_message_set_status(message, SOUP_STATUS_INTERNAL_SERVER_ERROR, NULL);
+        return;
+    }
+    g_hash_table_add(sessions, token);
+    g_autofree char *cookie = g_strdup_printf("bloodline=%s; Path=/; HttpOnly; Secure; SameSite=Strict", token);
+    soup_message_headers_append(soup_server_message_get_response_headers(message), "Set-Cookie", cookie);
+    redirect(message, "/");
+}
+
+static const char *type_of(const char *path) {
+    static const char *const types[][2] = {
+        {".html", "text/html; charset=utf-8"}, {".js", "text/javascript; charset=utf-8"},
+        {".css", "text/css; charset=utf-8"}, {".svg", "image/svg+xml"}, {".png", "image/png"},
+        {".ttf", "font/ttf"}, {".webmanifest", "application/manifest+json"}};
+    for (size_t i = 0; i < G_N_ELEMENTS(types); ++i)
+        if (g_str_has_suffix(path, types[i][0])) return types[i][1];
+    return "application/octet-stream";
+}
+
+static void http(SoupServer *unused_server, SoupServerMessage *message, const char *path, GHashTable *query, gpointer unused) {
+    (void)unused_server;
+    (void)query;
+    (void)unused;
+    SoupMessageHeaders *headers = soup_server_message_get_response_headers(message);
+    soup_message_headers_replace(headers, "Cache-Control", "no-store");
+    soup_message_headers_replace(headers, "X-Content-Type-Options", "nosniff");
+    soup_message_headers_replace(headers, "X-Frame-Options", "DENY");
+    if (!strcmp(path, "/login")) {
+        login(message);
+        return;
+    }
+    if (!signed_in(message)) {
+        redirect(message, "/login");
+        return;
+    }
+    const char *method = soup_server_message_get_method(message);
+    g_autofree char *wanted = g_build_filename(root, strcmp(path, "/") ? path : "index.html", NULL);
+    char resolved[PATH_MAX];
+    char *body = NULL;
+    gsize length = 0;
+    /* realpath follows links and "..", so whatever leaves the view folder is refused. */
+    if (strcmp(method, "GET") || !realpath(wanted, resolved) || !g_str_has_prefix(resolved, root) ||
+        resolved[strlen(root)] != '/' || !g_file_get_contents(resolved, &body, &length, NULL)) {
+        soup_server_message_set_status(message, SOUP_STATUS_NOT_FOUND, NULL);
+        return;
+    }
+    soup_server_message_set_status(message, SOUP_STATUS_OK, NULL);
+    soup_server_message_set_response(message, type_of(resolved), SOUP_MEMORY_TAKE, body, length);
+}
+
+/* A status set here stops the WebSocket upgrade. The Origin check keeps other
+ * web pages in the same browser from using the cookie. */
+static void gate(SoupServer *unused_server, SoupServerMessage *message, const char *path, GHashTable *query, gpointer unused) {
+    (void)unused_server;
+    (void)path;
+    (void)query;
+    (void)unused;
+    if (!signed_in(message)) {
+        soup_server_message_set_status(message, SOUP_STATUS_UNAUTHORIZED, NULL);
+        return;
+    }
+    SoupMessageHeaders *headers = soup_server_message_get_request_headers(message);
+    const char *origin = soup_message_headers_get_one(headers, "Origin");
+    const char *host = soup_message_headers_get_one(headers, "Host");
+    const char *authority = origin ? strstr(origin, "://") : NULL;
+    if (!authority || !host || g_ascii_strcasecmp(authority + 3, host))
+        soup_server_message_set_status(message, SOUP_STATUS_FORBIDDEN, NULL);
+}
+
+/* The message is re-written from the parsed object, so the app reads exactly the
+ * "op" that was checked, even if the sender gave it twice. */
+static void received(SoupWebsocketConnection *client, gint type, GBytes *bytes, gpointer unused) {
+    (void)unused;
+    if (type != SOUP_WEBSOCKET_DATA_TEXT || !g_list_find(clients, client)) return;
+    gsize length = 0;
+    const char *data = g_bytes_get_data(bytes, &length);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, data, (gssize)length, NULL)) return;
+    JsonNode *node = json_parser_get_root(parser);
+    if (!node || !JSON_NODE_HOLDS_OBJECT(node)) return;
+    JsonNode *op = json_object_get_member(json_node_get_object(node), "op");
+    if (!op || !JSON_NODE_HOLDS_VALUE(op) || json_node_get_value_type(op) != G_TYPE_STRING ||
+        !g_strv_contains(ALLOWED, json_node_get_string(op))) return;
+    g_autofree char *clean = json_to_string(node, FALSE);
+    deliver_to(clean, strlen(clean));
+}
+
+static void gone(SoupWebsocketConnection *client, gpointer unused) {
+    (void)unused;
+    GList *found = g_list_find(clients, client);
+    if (!found) return;
+    clients = g_list_delete_link(clients, found);
+    g_object_unref(client);
+}
+
+static void connected(SoupServer *unused_server, SoupServerMessage *message, const char *path,
+                      SoupWebsocketConnection *client, gpointer unused) {
+    (void)unused_server;
+    (void)message;
+    (void)path;
+    (void)unused;
+    soup_websocket_connection_set_max_incoming_payload_size(client, MAX_MESSAGE);
+    soup_websocket_connection_set_keepalive_interval(client, 30);
+    g_signal_connect(client, "message", G_CALLBACK(received), NULL);
+    g_signal_connect(client, "closed", G_CALLBACK(gone), NULL);
+    clients = g_list_prepend(clients, g_object_ref(client));
+}
+
+bool web_start(const char *view_dir, const char *state_dir, guint port, WebSink sink, GError **error) {
+    if (server) return true;
+    char resolved[PATH_MAX];
+    if (!realpath(view_dir, resolved)) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_NOENT, "No view folder at %s.", view_dir);
+        return false;
+    }
+    char *secret = load_password(state_dir, error);
+    if (!secret) return false;
+    SoupServer *next = soup_server_new(NULL, NULL);
+    soup_server_add_handler(next, NULL, http, NULL, NULL);
+    soup_server_add_handler(next, "/bridge", gate, NULL, NULL);
+    soup_server_add_websocket_handler(next, "/bridge", NULL, NULL, connected, NULL, NULL);
+    if (!soup_server_listen_local(next, port, SOUP_SERVER_LISTEN_IPV4_ONLY, error)) {
+        g_object_unref(next);
+        g_free(secret);
+        return false;
+    }
+    server = next;
+    password = secret;
+    root = g_strdup(resolved);
+    deliver_to = sink;
+    failures = 0;
+    locked_until = 0;
+    sessions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    return true;
+}
+
+void web_stop(void) {
+    if (!server) return;
+    GList *open_clients = g_steal_pointer(&clients);
+    for (GList *item = open_clients; item; item = item->next) {
+        SoupWebsocketConnection *client = item->data;
+        if (soup_websocket_connection_get_state(client) == SOUP_WEBSOCKET_STATE_OPEN)
+            soup_websocket_connection_close(client, SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "Remote is off");
+    }
+    g_list_free_full(open_clients, g_object_unref);
+    soup_server_disconnect(server);
+    g_clear_object(&server);
+    g_clear_pointer(&sessions, g_hash_table_unref);
+    g_clear_pointer(&password, g_free);
+    g_clear_pointer(&root, g_free);
+}
+
+/* Terminal output stays on the PC: the remote view has no terminal. */
+void web_broadcast(const char *json, size_t length) {
+    if (!clients || g_strstr_len(json, (gssize)MIN(length, 64), "\"kind\":\"terminalData\"")) return;
+    g_autofree char *text = g_utf8_make_valid(json, (gssize)length);
+    for (GList *item = clients; item; item = item->next)
+        if (soup_websocket_connection_get_state(item->data) == SOUP_WEBSOCKET_STATE_OPEN)
+            soup_websocket_connection_send_text(item->data, text);
+}
+
+const char *web_password(void) { return password; }
