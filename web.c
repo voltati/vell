@@ -19,7 +19,7 @@
 static const char *const ALLOWED[] = {
     "ready", "select", "prompt", "stop", "approvalDecision", "setModel", "provider", "newChat", "renameChat",
     "sessionList", "sessionOpen", "planMode", "unqueue", "compact", "fork", "switchFork", "listModels",
-    "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "focus", NULL};
+    "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "addRef", "deleteRef", NULL};
 
 static const char LOGIN_PAGE[] =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"

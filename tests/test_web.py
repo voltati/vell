@@ -167,6 +167,13 @@ class Web(unittest.TestCase):
             self.send(s, text)
         self.assertEqual(json.loads(self.receive(s)), {"op": "ready", "n": 1})
 
+    def test_images_can_be_sent_and_removed(self):
+        _, s = self.upgrade(self.cookie())
+        self.send(s, '{"op":"focus","data":"0"}')  # a phone must not change the PC's focus
+        for op in ("addRef", "deleteRef"):
+            self.send(s, '{"op":"%s"}' % op)
+            self.assertEqual(json.loads(self.receive(s)), {"op": op})
+
     def test_duplicate_op_cannot_smuggle(self):
         _, s = self.upgrade(self.cookie())
         self.send(s, '{"op":"terminalInput","op":"ready"}')

@@ -39,6 +39,9 @@ function addPromptImages(files) {
   }
 }
 
+// A phone cannot paste or drop files, so it gets a button.
+byId("attach-image").onclick = () => byId("attach-input").click();
+byId("attach-input").onchange = () => { addPromptImages([...byId("attach-input").files]); byId("attach-input").value = ""; };
 byId("prompt-text").addEventListener("paste", event => {
   const files = [...(event.clipboardData?.items || [])]
     .filter(entry => entry.kind === "file" && entry.type.startsWith("image/"))

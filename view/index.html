@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src blob:">
   <title>Bloodline</title>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
   <script defer src="vendor/xterm.js"></script>
   <script defer src="vendor/addon-fit.js"></script>
+  <script defer src="remote.js"></script>
   <script defer src="workspace.js"></script>
   <script defer src="extras.js"></script>
 </head>
@@ -32,6 +33,7 @@
         <button type="button" id="skills">Skills</button>
         <button type="button" id="plugins">Plugins</button>
         <button type="button" id="bindings">API keys</button>
+        <button type="button" id="remote-open">Remote control</button>
         <button type="button" id="a11y-open" title="View &amp; accessibility settings (Ctrl+,)">View and settings</button>
         <button type="button" id="shortcuts-open" title="Keyboard shortcuts (Ctrl+/)">Keyboard shortcuts</button>
       </div>
@@ -186,7 +188,9 @@
                 <button type="button" id="ctx-pill" class="ghost ctx-pill tabular" title="Context window usage — click to open Stats (/stats)" hidden>ctx 0%</button>
                 <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
                 <button type="button" id="stop" disabled>Stop</button>
-                <button type="submit" class="primary" id="send" form="prompt">Send <span aria-hidden="true">▸</span></button>
+                <button type="button" id="attach-image" title="Attach an image">Image</button>
+          <input id="attach-input" type="file" accept="image/*" multiple hidden>
+          <button type="submit" class="primary" id="send" form="prompt">Send <span aria-hidden="true">▸</span></button>
               </div>
             </div>
           </section>
@@ -671,6 +675,19 @@
     </form>
   </dialog>
 
+  <dialog id="remote-dialog" aria-labelledby="remote-title">
+    <form method="dialog">
+      <h2 id="remote-title">Remote control</h2>
+      <label class="check"><input type="checkbox" id="remote-on"> Let my other devices control Bloodline</label>
+      <div id="remote-details" hidden>
+        <p>Password: <code id="remote-password"></code></p>
+        <p>Run once on this PC: <code>tailscale serve --bg <span id="remote-port"></span></code></p>
+        <p>Then open the address it prints on your Mac or iPhone.</p>
+      </div>
+      <p id="remote-error" role="alert"></p>
+      <button>Close</button>
+    </form>
+  </dialog>
   <dialog id="a11y-dialog" aria-labelledby="a11y-dialog-title">
     <form method="dialog" class="dialog-header"><h2 id="a11y-dialog-title">View &amp; Accessibility</h2><button aria-label="Close view settings">Close</button></form>
     <div class="settings-grid">

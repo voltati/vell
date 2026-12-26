@@ -1,0 +1,44 @@
+/* In a browser there is no desktop bridge: talk to web.c over a WebSocket instead. */
+(() => {
+  if (window.webkit?.messageHandlers?.blood) return;
+  const limit = 4 * 1024 * 1024;
+  const queue = [];
+  let socket, connectedBefore = false;
+  const tell = data => window.receive?.({ kind: "notice", data });
+
+  function post(message) {
+    if (message.op === "copy") { navigator.clipboard?.writeText(message.data); return; }
+    const text = JSON.stringify(message);
+    if (new TextEncoder().encode(text).length >= limit) {
+      tell("That is too large to send from here (over 4 MB).");
+      return;
+    }
+    if (socket.readyState === WebSocket.OPEN) socket.send(text);
+    else queue.push(text);
+  }
+
+  function connect() {
+    socket = new WebSocket((location.protocol === "http:" ? "ws://" : "wss://") + location.host + "/bridge");
+    socket.onopen = () => {
+      // After a gap the screen may be stale, so ask for everything again.
+      if (connectedBefore) { queue.length = 0; socket.send('{"op":"ready"}'); }
+      connectedBefore = true;
+      for (const text of queue.splice(0)) socket.send(text);
+    };
+    socket.onmessage = event => window.receive?.(JSON.parse(event.data));
+    socket.onclose = () => {
+      tell("Reconnecting…");
+      setTimeout(async () => {
+        try {
+          const probe = await fetch("/remote.js", { redirect: "manual" });
+          if (probe.type === "opaqueredirect") { location.replace("/login"); return; }
+        } catch { /* offline: keep trying */ }
+        connect();
+      }, 2000);
+    };
+  }
+
+  window.webkit = { messageHandlers: { blood: { postMessage: post } } };
+  document.body.classList.add("remote");
+  connect();
+})();

@@ -1357,6 +1357,7 @@ function appendStreamChunk(rootPath, text, usedModel) {
 window.receive = message => {
   switch (message.kind) {
     case "state": renderState(JSON.parse(message.data)); break;
+    case "remote": renderRemote(JSON.parse(message.data)); break;
     case "prefs":
       model.prefs = { ...defaultPrefs, ...JSON.parse(message.data) };
       applyPrefs();
@@ -1834,6 +1835,15 @@ byId("skills").onclick = event => {
   openDialog(byId("skill-dialog"), event.currentTarget);
   send("skills");
 };
+byId("remote-open").onclick = event => { openDialog(byId("remote-dialog"), event.currentTarget); send("remote"); };
+byId("remote-on").onchange = event => send("remote", { on: event.target.checked });
+function renderRemote(remote) {
+  byId("remote-on").checked = remote.on;
+  byId("remote-details").hidden = !remote.on;
+  byId("remote-password").textContent = remote.password;
+  byId("remote-port").textContent = remote.port;
+  byId("remote-error").textContent = remote.error;
+}
 byId("a11y-open").onclick = event => openDialog(byId("a11y-dialog"), event.currentTarget);
 byId("shortcuts-open").onclick = event => openDialog(byId("shortcuts-dialog"), event.currentTarget);
 byId("plugins").onclick = event => {

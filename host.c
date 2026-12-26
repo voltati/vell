@@ -18,9 +18,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <webkit2/webkit2.h>
+#include "web.h"
 
 #define MAX_EVENT (4u * 1024u * 1024u)
 #define MAX_TX (4u * 1024u * 1024u)
+#define REMOTE_PORT 8787
 
 typedef struct {
     GPid pid;
@@ -42,6 +44,7 @@ static unsigned preview_attempts;
 static bool preview_load_failed;
 static bool closed;
 static int state_lock = -1;
+static char *view_directory;
 
 static char *copy_text(const char *text, size_t length) {
     return g_strndup(text, length);
@@ -72,11 +75,53 @@ static gboolean tick(gpointer unused) {
     return G_SOURCE_CONTINUE;
 }
 
+static void remote_message(const char *json, size_t length) {
+    g_queue_push_tail(&events, g_strndup(json, length));
+}
+
+/* The Remote switch is handled here and never reaches the app or the remote side.
+ * {"op":"remote"} asks for the state, "on" changes it. */
+static bool remote_switch(const char *json) {
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!strstr(json, "\"remote\"") || !json_parser_load_from_data(parser, json, -1, NULL)) return false;
+    JsonNode *node = json_parser_get_root(parser);
+    if (!node || !JSON_NODE_HOLDS_OBJECT(node)) return false;
+    JsonObject *request = json_node_get_object(node);
+    if (g_strcmp0(json_object_get_string_member_with_default(request, "op", ""), "remote")) return false;
+    g_autoptr(GError) error = NULL;
+    if (json_object_has_member(request, "on")) {
+        if (json_object_get_boolean_member_with_default(request, "on", FALSE)) {
+            const char *override = g_getenv("BLOOD_WORKSPACE_STATE");
+            g_autofree char *state = override && *override ? g_strdup(override) :
+                g_build_filename(g_get_user_state_dir(), "blood-workspace", NULL);
+            web_start(view_directory, state, REMOTE_PORT, remote_message, &error);
+        } else web_stop();
+    }
+    g_autoptr(JsonBuilder) status = json_builder_new();
+    json_builder_begin_object(status);
+    json_builder_set_member_name(status, "on");
+    json_builder_add_boolean_value(status, web_password() != NULL);
+    json_builder_set_member_name(status, "password");
+    json_builder_add_string_value(status, web_password() ? web_password() : "");
+    json_builder_set_member_name(status, "port");
+    json_builder_add_int_value(status, REMOTE_PORT);
+    json_builder_set_member_name(status, "error");
+    json_builder_add_string_value(status, error ? error->message : "");
+    json_builder_end_object(status);
+    g_autoptr(JsonNode) status_root = json_builder_get_root(status);
+    g_autofree char *data = json_to_string(status_root, FALSE);
+    g_autoptr(JsonNode) quoted = json_node_init_string(json_node_alloc(), data);
+    g_autofree char *literal = json_to_string(quoted, FALSE);
+    g_autofree char *script = g_strdup_printf("window.receive?.({kind:\"remote\",data:%s})", literal);
+    webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
+    return true;
+}
+
 static void browser_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer unused) {
     (void)manager;
     (void)unused;
     char *json = jsc_value_to_json(webkit_javascript_result_get_js_value(result), 0);
-    if (json && strlen(json) < MAX_EVENT) g_queue_push_tail(&events, json);
+    if (json && strlen(json) < MAX_EVENT && !remote_switch(json)) g_queue_push_tail(&events, json);
     else g_free(json);
 }
 
@@ -133,6 +178,7 @@ int32_t bw_init(const char *directory, size_t length) {
     children = g_hash_table_new(g_str_hash, g_str_equal);
     g_autofree char *base = copy_text(directory, length);
     g_autofree char *page = g_build_filename(base, "index.html", NULL);
+    view_directory = g_strdup(base);
     shell_uri = g_filename_to_uri(page, NULL, NULL);
     if (!shell_uri || !g_file_test(page, G_FILE_TEST_IS_REGULAR)) return 0;
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -180,6 +226,7 @@ int64_t bw_next(char *buffer, size_t capacity) {
 
 void bw_display(const char *json, size_t length) {
     if (closed || !shell_view) return;
+    web_broadcast(json, length);
     g_autofree char *value = copy_text(json, length);
     g_autofree char *script = g_strdup_printf("window.receive?.(%s)", value);
     webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
@@ -490,6 +537,8 @@ int32_t bw_kind(const char *path, size_t length) {
 
 void bw_shutdown(void) {
     if (!children) return;
+    web_stop();
+    g_clear_pointer(&view_directory, g_free);
     GHashTableIter iterator;
     gpointer value;
     g_hash_table_iter_init(&iterator, children);

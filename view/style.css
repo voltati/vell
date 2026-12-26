@@ -2621,3 +2621,9 @@ dialog button, dialog input:not([type="checkbox"]):not([type="range"]), dialog s
 .inspection .inline { flex-wrap: wrap; min-width: 0; }
 .inspection .inline > input, .inspection .inline > select { flex: 1 1 140px; min-width: 0; }
 .inspection form.inline { flex: 1 1 200px; }
+
+/* In a browser: controls that only act on the PC are not offered. */
+body.remote :is(#remote-open, #new-project-open, #open-project, #sidebar-add, #first-new-project, #first-project,
+  #skills, #plugins, #bindings, #a11y-open, #workbar-terminal, #terminal-panel, #split-terminal, #split-work,
+  .inspection, #voice-btn, #export-md, #mcp-open, #access-group, #env-group) { display: none !important; }
+body:not(.remote) #attach-image { display: none; }
