@@ -837,3 +837,11 @@ test "a Blood project gets the Blood primer" {
         assert blood_primer("/p", "/nowhere") == ""
     }
 }
+
+test "forecast durations are short and readable" {
+    assert format_duration_minutes(0) == "now"
+    assert format_duration_minutes(5) == "5m"
+    assert format_duration_minutes(65) == "1h 5m"
+    assert format_duration_minutes(300) == "5h"
+    assert format_duration_minutes(1500) == "1d 1h"
+}

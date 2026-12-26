@@ -21,24 +21,15 @@ priv struct UsageForecast {
     depletes_in_minutes: i64 = -1
     depletes_label: str = "Plenty"
     refill_in_minutes: u64 = 300
-    refill_label: str = "in 5h 00m"
+    refill_label: str = "in 5h"
     risk_level: str = "nominal"
     advice: str = ""
 }
 
 priv fn format_duration_minutes(total_mins: u64) -> str {
     if total_mins == 0 { return "now" }
-    let days = total_mins / 1440
-    let rem_h = (total_mins % 1440) / 60
-    let mins = total_mins % 60
-    if days > 0 {
-        return "${days}d ${rem_h}h"
-    }
-    if rem_h > 0 {
-        if mins < 10 { return "${rem_h}h 0${mins}m" }
-        return "${rem_h}h ${mins}m"
-    }
-    "${mins}m"
+    let options = humanize.DurationOptions { style: .Short }
+    humanize.duration_with(std.time.seconds(total_mins.to_i64() * 60), options)
 }
 
 priv fn average_turn_tokens(stats: ProjectStats) -> u64 {

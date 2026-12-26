@@ -9,4 +9,5 @@ mkdir -p build
 export BLOOD_WORKSPACE_CLANG="${BLOOD_WORKSPACE_CLANG:-clang}"
 export BLOOD_CC="$PWD/gtk-cc"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${TMPDIR:-/tmp}/blood-workspace-$(id -u)}"
+blood pkg fetch
 blood build workbench.main --release -o build/blood-workspace
