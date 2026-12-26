@@ -103,6 +103,26 @@ bloodline /path/to/project-a /path/to/project-b
   <img src="assets/divider.svg" width="100%" alt="" />
 </p>
 
+## `▸` remote control
+
+Use this PC's Bloodline from a Mac or iPhone. The models, projects and logins stay on the PC, which has to be on with Bloodline running.
+
+Once, on the PC (Arch; `tailscale serve` also asks you to enable HTTPS for your tailnet the first time):
+
+```bash
+sudo pacman -S tailscale
+sudo systemctl enable --now tailscaled
+sudo tailscale up
+tailscale serve --bg 8787
+```
+
+Install Tailscale on the Mac or iPhone and sign in to the same account. In Bloodline choose `⋯` → **Remote control**, switch it on, open the address `tailscale serve` printed and enter the password shown. On an iPhone, *Share* → *Add to Home Screen*.
+
+- Remote is off after every restart of Bloodline.
+- It listens on `127.0.0.1` only. Never use `tailscale funnel`: anyone who gets in can run commands on this PC.
+- To get a new password, delete `remote-password` in `~/.local/state/blood-workspace/` and switch Remote on again.
+- The terminal, file pickers, preview, voice and settings stay on the PC. The phone and the PC share the open chat.
+
 ## `▸` shortcuts
 
 | Shortcut | Action |

@@ -39,6 +39,17 @@ function addPromptImages(files) {
   }
 }
 
+// On a phone the project list is a drawer. It is local: the PC's layout stays as it is.
+if (document.body.classList.contains("remote")) {
+  const narrow = window.matchMedia("(max-width: 640px)");
+  const toggle = byId("sidebar-toggle"), desktopToggle = toggle.onclick;
+  toggle.onclick = event => narrow.matches ? document.body.classList.toggle("drawer") : desktopToggle(event);
+  byId("projects-sidebar").addEventListener("click", event => {
+    if (event.target.closest(".project, .chat, #new-chat, [data-key]")) document.body.classList.remove("drawer");
+  });
+  byId("workspace").addEventListener("click", () => document.body.classList.remove("drawer"));
+}
+
 // A phone cannot paste or drop files, so it gets a button.
 byId("attach-image").onclick = () => byId("attach-input").click();
 byId("attach-input").onchange = () => { addPromptImages([...byId("attach-input").files]); byId("attach-input").value = ""; };

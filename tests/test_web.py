@@ -124,6 +124,12 @@ class Web(unittest.TestCase):
             raise ConnectionError("closed")
         return payload.decode()
 
+    def receive_accepted(self, s):
+        while True:
+            text = self.receive(s)
+            if '"notice"' not in text:
+                return text
+
     def test_no_cookie_redirects_to_login(self):
         status, headers, _ = self.request("GET", "/")
         self.assertEqual((status, headers["location"]), (303, "/login"))
@@ -165,7 +171,7 @@ class Web(unittest.TestCase):
         for text in ('{"op":"terminalInput"}', '{"op":"quit"}', '{"op":"remote","on":false}', "not json", "[1]",
                      '{"op":5}', '{"op":"ready","n":1}'):
             self.send(s, text)
-        self.assertEqual(json.loads(self.receive(s)), {"op": "ready", "n": 1})
+        self.assertEqual(json.loads(self.receive_accepted(s)), {"op": "ready", "n": 1})
 
     def test_images_can_be_sent_and_removed(self):
         _, s = self.upgrade(self.cookie())
@@ -173,6 +179,22 @@ class Web(unittest.TestCase):
         for op in ("addRef", "deleteRef"):
             self.send(s, '{"op":"%s"}' % op)
             self.assertEqual(json.loads(self.receive(s)), {"op": op})
+
+    def test_refused_action_says_so(self):
+        _, s = self.upgrade(self.cookie())
+        for op in ("uiPrefs", "focus", "hidePreview", "newSession"):  # the view sends all but the last on its own
+            self.send(s, '{"op":"%s"}' % op)
+        self.assertEqual(json.loads(self.receive(s)), {"kind": "notice", "data": "That can only be done on the PC."})
+        self.send(s, '{"op":"ready"}')
+        self.assertEqual(json.loads(self.receive(s)), {"op": "ready"})  # one notice, not one per refusal
+
+    def test_home_screen_files_need_no_cookie(self):
+        for name in ("manifest.webmanifest", "icon-180.png"):
+            with open(os.path.join(self.view, name), "w") as f:
+                f.write("x")
+        status, headers, _ = self.request("GET", "/manifest.webmanifest")
+        self.assertEqual((status, headers["content-type"]), (200, "application/manifest+json"))
+        self.assertEqual(self.request("GET", "/icon-180.png")[0], 200)
 
     def test_duplicate_op_cannot_smuggle(self):
         _, s = self.upgrade(self.cookie())

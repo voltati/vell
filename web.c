@@ -21,8 +21,12 @@ static const char *const ALLOWED[] = {
     "sessionList", "sessionOpen", "planMode", "unqueue", "compact", "fork", "switchFork", "listModels",
     "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "addRef", "deleteRef", NULL};
 
+/* The view sends these by itself, so refusing them is not news. */
+static const char *const QUIET[] = {"uiPrefs", "focus", "vimMode", "vimKey", "terminalResize", "remote", "hidePreview", NULL};
+
 static const char LOGIN_PAGE[] =
-    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<!doctype html><meta charset=utf-8><meta name=apple-mobile-web-app-capable content=yes>"
+    "<link rel=apple-touch-icon href=/icon-180.png><meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>Bloodline</title><style>body{background:#0a0a0a;color:#eee;font:17px system-ui;display:grid;"
     "place-content:center;height:90vh;margin:0}input,button{font:inherit;padding:12px;border:1px solid #333;"
     "background:#141414;color:#eee;border-radius:6px}button{background:#b12235}</style>"
@@ -134,7 +138,7 @@ static void login(SoupServerMessage *message) {
         return;
     }
     g_hash_table_add(sessions, token);
-    g_autofree char *cookie = g_strdup_printf("bloodline=%s; Path=/; HttpOnly; Secure; SameSite=Strict", token);
+    g_autofree char *cookie = g_strdup_printf("bloodline=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000", token);
     soup_message_headers_append(soup_server_message_get_response_headers(message), "Set-Cookie", cookie);
     redirect(message, "/");
 }
@@ -161,7 +165,8 @@ static void http(SoupServer *unused_server, SoupServerMessage *message, const ch
         login(message);
         return;
     }
-    if (!signed_in(message)) {
+    /* iOS fetches these without the cookie when adding to the home screen. */
+    if (!signed_in(message) && strcmp(path, "/manifest.webmanifest") && strcmp(path, "/icon-180.png")) {
         redirect(message, "/login");
         return;
     }
@@ -211,8 +216,12 @@ static void received(SoupWebsocketConnection *client, gint type, GBytes *bytes, 
     JsonNode *node = json_parser_get_root(parser);
     if (!node || !JSON_NODE_HOLDS_OBJECT(node)) return;
     JsonNode *op = json_object_get_member(json_node_get_object(node), "op");
-    if (!op || !JSON_NODE_HOLDS_VALUE(op) || json_node_get_value_type(op) != G_TYPE_STRING ||
-        !g_strv_contains(ALLOWED, json_node_get_string(op))) return;
+    if (!op || !JSON_NODE_HOLDS_VALUE(op) || json_node_get_value_type(op) != G_TYPE_STRING) return;
+    if (!g_strv_contains(ALLOWED, json_node_get_string(op))) {
+        if (!g_strv_contains(QUIET, json_node_get_string(op)))
+            soup_websocket_connection_send_text(client, "{\"kind\":\"notice\",\"data\":\"That can only be done on the PC.\"}");
+        return;
+    }
     g_autofree char *clean = json_to_string(node, FALSE);
     deliver_to(clean, strlen(clean));
 }

@@ -2627,3 +2627,16 @@ body.remote :is(#remote-open, #new-project-open, #open-project, #sidebar-add, #f
   #skills, #plugins, #bindings, #a11y-open, #workbar-terminal, #terminal-panel, #split-terminal, #split-work,
   .inspection, #voice-btn, #export-md, #mcp-open, #access-group, #env-group) { display: none !important; }
 body:not(.remote) #attach-image { display: none; }
+
+body.remote .conversation { flex: 1 1 auto; }
+body.remote :is(#panel-toggle, #new-session) { display: none !important; }
+@media (max-width: 640px) {
+  body.remote { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  body.remote :is(.too-small, #split-sidebar, .statusbar kbd) { display: none !important; }
+  body.remote .projects { display: none !important; }
+  body.remote.drawer .projects { display: flex !important; position: fixed; z-index: 50; top: calc(68px + env(safe-area-inset-top)); bottom: 0; left: 0;
+    width: 84vw; max-width: 340px; border-right: 1px solid var(--red); background: #0e0e0e; }
+  body.remote :is(button, select, summary) { min-height: 44px; min-width: 44px; }
+  body.remote #sidebar-toggle { width: 44px; height: 44px; }
+  body.remote :is(textarea, input, select) { font-size: 16px; }
+}
