@@ -2,24 +2,54 @@ namespace workbench
 
 // Second opinion, notes to chats, the limit guard, the recap, and the documents every agent gets.
 
-/// A new chat that works like the one it came from: same agent, permissions and folder.
-priv fn chat_like(mut app: App, source: Project) -> bool needs { Desktop, std.sys.Fs, std.sys.Process } {
+/// A fresh agent session in the same project. Never fall back to a shared checkout on failure.
+priv fn chat_like(mut app: App, source: Project, isolated: bool) -> bool needs { Desktop, std.sys.Fs, std.sys.Process } {
     let before = app.saved.projects.len()
-    create_chat(mut app, owner_id(source), "", "")
-    if app.saved.projects.len() == before { return false }
-    let at = app.saved.projects.len() - 1
-    app.saved.projects[at].provider = source.provider.clone()
-    app.saved.projects[at].capabilities = provider_capabilities(source.provider)
-    app.saved.projects[at].model = source.model.clone()
-    app.saved.projects[at].effort = source.effort.clone()
-    app.saved.projects[at].agent_profile = source.agent_profile.clone()
-    app.saved.projects[at].access_mode = source.access_mode.clone()
-    app.saved.projects[at].env_mode = source.env_mode.clone()
-    app.saved.projects[at].cloud_host = source.cloud_host.clone()
-    app.saved.projects[at].design = source.design.clone()
-    app.saved.projects[at].root = source.root.clone()
-    app.saved.projects[at].checkout = source.checkout.clone()
-    true
+    let branch = if isolated { "vein-${app.now}-${free_chat_number(app, owner_id(source))}" } else { "" }
+    create_chat(mut app, chat_id(source), source.category, branch)
+    app.saved.projects.len() > before
+}
+
+priv fn branch_chat(mut app: App, index: u64, request: std.json.Cursor) needs { Desktop, std.sys.Fs, std.sys.Process } {
+    let source = app.saved.projects[index].clone()
+    let at = request.u64_or("at", 999999) ?? 999999
+    let .Some(target) = source.messages.get_view(at) else { notice("The message is no longer available."); return }
+    if target.turn_id != property(request, "turn") || target.text != property(request, "original") {
+        notice("The conversation changed. Select the message again.")
+        return
+    }
+    if !chat_like(mut app, source, request.bool_or("isolated", false) ?? false) { return }
+    let dest = app.saved.projects.len() - 1
+    let label = if source.title.is_empty() { "conversation" } else { source.title.clone() }
+    app.saved.projects[dest].title = "Branch · ${excerpt(label, 48)}"
+    app.saved.projects[dest].branched_from = label.clone()
+    app.saved.projects[dest].plan_mode = source.plan_mode
+    app.saved.projects[dest].messages = [source.messages[i].clone() for i in 0..(at + 1)]
+    update_context_estimate(mut app.saved.projects[dest])
+}
+
+@derive(std.Json)
+priv struct PromptTemplate {
+    name: str
+    text: str
+}
+
+priv fn project_library(mut app: App, index: u64, op: str, request: std.json.Cursor) needs { Desktop } {
+    let .Some(home) = project_index(app, owner_id(app.saved.projects[index])) else { return }
+    let text = property(request, "data")
+    if text.len() > 16000 { notice("Keep this entry under 16,000 bytes."); return }
+    if op == "projectMemory" {
+        app.saved.projects[home].memory = text.trim()
+        return
+    }
+    let name = sanitize_setting(property(request, "name"), 64)
+    if name.is_empty() { notice("Choose a short template name."); return }
+    let items: Vec<PromptTemplate> = [t.clone() for t in app.saved.projects[home].templates if t.name != name]
+    if op == "saveTemplate" {
+        if text.trim().is_empty() || items.len() >= 40 { notice("Enter a prompt. Each project can keep 40 templates."); return }
+        items.push(PromptTemplate { name: name.clone(), text: text.trim() })
+    }
+    app.saved.projects[home].templates = move items
 }
 
 /// Another agent reads the last turn's changes in a chat of its own, in plan mode so it edits nothing.
@@ -33,7 +63,7 @@ priv fn second_opinion(mut app: App, index: u64) needs { Desktop, std.sys.Env, s
     let other = if author == "codex" { "claude" } else { "codex" }
     let asked = last_prompt(source.messages)
     let diff = excerpt(source.reviews[source.reviews.len() - 1].diff, 40000)
-    if !chat_like(mut app, source) { return }
+    if !chat_like(mut app, source, false) { return }
     let at = app.saved.projects.len() - 1
     set_provider(mut app.saved.projects[at], mut app.connections[at], other)
     set_plan_mode(mut app.saved.projects[at], mut app.connections[at], true)
@@ -83,8 +113,9 @@ priv fn start_tasks(mut app: App, index: u64, request: std.json.Cursor) needs { 
         if !text.trim().is_empty() && tasks.len() < 6 { tasks.push(move text) }
     }
     let source = app.saved.projects[index].clone()
+    let isolated = request.bool_or("isolated", tasks.len() > 1) ?? true
     for task in tasks {
-        if !chat_like(mut app, source) { return }
+        if !chat_like(mut app, source, isolated) { return }
         let at = app.saved.projects.len() - 1
         app.saved.projects[at].board_task = excerpt(task, 160)
         submit_prompt(mut app, at, task, "")

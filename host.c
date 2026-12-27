@@ -124,10 +124,16 @@ static bool remote_switch(const char *json) {
     return true;
 }
 
+static void capture_viewport(void);
 static void browser_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer unused) {
     (void)manager;
     (void)unused;
     char *json = jsc_value_to_json(webkit_javascript_result_get_js_value(result), 0);
+    if (json && !strcmp(json, "{\"op\":\"captureViewport\"}")) {
+        capture_viewport();
+        g_free(json);
+        return;
+    }
     if (json && strlen(json) < MAX_EVENT && !remote_switch(json)) g_queue_push_tail(&events, json);
     else g_free(json);
 }
@@ -515,6 +521,35 @@ static void answer(Request *request, bool ok, const char *text) {
 static cairo_status_t png_chunk(void *buffer, const unsigned char *bytes, unsigned length) {
     g_byte_array_append(buffer, bytes, length);
     return CAIRO_STATUS_SUCCESS;
+}
+
+// Only the desktop shell receives these pixels. Never broadcast them to remote clients.
+static bool capturing;
+static void viewport_done(GObject *view, GAsyncResult *result, gpointer data) {
+    capturing = false;
+    cairo_surface_t *surface = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(view), result, NULL);
+    g_autoptr(GByteArray) png = g_byte_array_new();
+    if (surface) {
+        if (GPOINTER_TO_UINT(data) == browser_epoch && WEBKIT_WEB_VIEW(view) == preview_view &&
+            cairo_surface_write_to_png_stream(surface, png_chunk, png) != CAIRO_STATUS_SUCCESS)
+            g_byte_array_set_size(png, 0);
+        cairo_surface_destroy(surface);
+    }
+    if (closed || !shell_view) return;
+    g_autofree char *encoded = png->len ? g_base64_encode(png->data, png->len) : g_strdup("");
+    g_autofree char *script = g_strdup_printf("window.viewportReady?.('%s')", encoded);
+    webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void capture_viewport(void) {
+    if (capturing) return;
+    if (!preview_view || !frame_shown) {
+        webkit_web_view_evaluate_javascript(shell_view, "window.viewportReady?.('')", -1, NULL, NULL, NULL, NULL, NULL);
+        return;
+    }
+    capturing = true;
+    webkit_web_view_get_snapshot(preview_view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                 NULL, viewport_done, GUINT_TO_POINTER(browser_epoch));
 }
 
 static void snapshot_done(GObject *view, GAsyncResult *result, gpointer data) {

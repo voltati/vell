@@ -14,6 +14,7 @@
   <script defer src="menu.js"></script>
   <script defer src="app.js"></script>
   <script defer src="panels.js"></script>
+  <script defer src="workflows.js"></script>
   <script defer src="tools.js"></script>
 </head>
 <body>
@@ -54,6 +55,7 @@
           <button type="button" id="latest" hidden>Jump to latest</button>
           <div id="approval" role="alertdialog" aria-label="The agent needs your answer" hidden></div>
           <details id="tasks" hidden><summary></summary><ol></ol></details>
+          <div id="recovery" role="status" hidden></div>
           <div id="queue" aria-label="Waiting messages" hidden></div>
           <div id="think" hidden><span class="grid" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="think-text"></span><span id="think-time" aria-hidden="true"></span></div>
           <div id="limit" role="status" hidden><span></span><button type="button" id="limit-switch" class="outline"></button><button type="button" id="limit-close" class="only" data-icon="close" aria-label="Dismiss"></button></div>
@@ -80,6 +82,7 @@
                 <div id="meter-more" role="dialog" aria-label="Context" hidden><p></p><dl></dl><div class="row"><span id="meter-free"></span><button type="button" id="meter-compact">Compact</button><button type="button" id="meter-usage">Usage</button></div></div>
               </div>
               <button type="button" id="caught" aria-haspopup="menu" aria-expanded="false" hidden></button>
+              <button type="button" id="prompts-open" class="only" data-icon="book" title="Prompt templates" aria-label="Prompt templates"></button>
               <button type="button" id="attach" class="only" aria-label="Attach files" title="Attach files"></button>
               <button type="button" id="voice" class="only" aria-pressed="false" aria-label="Dictate" title="Dictate"></button>
               <button type="button" id="stop" class="only" data-icon="stop" aria-label="Stop the agent" title="Stop the agent" hidden></button>
@@ -120,6 +123,7 @@
           <button type="button" role="tab" data-panel="board">Tasks</button>
           <button type="button" role="tab" data-panel="split-chat">Split</button>
           <button type="button" role="tab" data-panel="inbox">Approvals</button>
+          <button type="button" role="tab" data-panel="timeline">Timeline</button>
           <button type="button" role="tab" data-panel="points">Checkpoints</button>
           <span class="gap"></span>
           <button type="button" id="panel-close" class="only" data-icon="close" aria-label="Close panel" title="Close panel"></button>
@@ -147,6 +151,8 @@
           <button id="web-stop" hidden>Stop</button>
           <span class="gap"></span>
           <button id="web-pick" title="Click a page element to add it to your message">Point at it</button>
+          <button id="base-shot" title="Save this viewport as a baseline">Baseline</button>
+          <button id="compare-shot" disabled>Compare</button>
           <button id="web-marks" aria-haspopup="menu">Bookmarks</button>
         </div>
         <form id="address"><button type="button" id="web-back" class="only" aria-label="Back" title="Back"></button><button type="button" id="web-forward" class="only" aria-label="Forward" title="Forward"></button><button type="button" id="web-reload" class="only" aria-label="Reload" title="Reload"></button><input id="url" aria-label="Address" placeholder="Address or search" spellcheck="false" autocomplete="off"><button type="submit" class="outline">Go</button></form>
@@ -160,6 +166,7 @@
         <form id="split-form"><textarea id="split-input" aria-label="Message second chat" rows="2" placeholder="Message this chat"></textarea><button class="primary">Send</button></form>
       </section>
       <section id="inbox" aria-label="Pending approvals" hidden></section>
+      <section id="timeline" aria-label="Agent timeline" hidden></section>
       <section id="points" aria-label="Git checkpoints" hidden></section>
       <section id="board" aria-label="Task board" hidden>
         <h2>Task board</h2>
@@ -211,7 +218,8 @@
   </dialog>
   <dialog id="tasklist" class="sheet" aria-labelledby="tasklist-title">
     <header><h2 id="tasklist-title">Start as chats</h2><button type="button" class="only" data-icon="close" data-close aria-label="Close"></button></header>
-    <p class="foot">Each ticked line gets its own chat with this agent. They share one folder, so pick lines that touch different files.</p>
+    <label class="check"><input id="task-isolate" type="checkbox"> Use a separate Git worktree for each task</label>
+    <p class="foot" id="task-location"></p>
     <div id="task-rows" class="rows"></div>
     <div class="row"><button type="button" class="outline" data-close>Cancel</button><button type="button" id="task-go" class="primary">Start</button></div>
   </dialog>
@@ -226,6 +234,32 @@
       <div id="look-icons" role="radiogroup" aria-label="Icon"></div>
       <label id="look-design-row">Design <select id="look-design" aria-label="Design"></select></label>
       <div class="row"><button type="button" class="outline" data-close>Cancel</button><button type="submit" class="primary">Save</button></div></form>
+  </dialog>
+  <dialog id="branch-dialog" class="sheet" aria-labelledby="branch-title">
+    <header><h2 id="branch-title">Branch conversation</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>
+    <p id="branch-message"></p>
+    <p class="foot">Copy the conversation through this message into a fresh session. The agent gets recent conversation context. Files stay at their current versions.</p>
+    <label class="check"><input type="checkbox" id="branch-isolate"> Start in a new Git worktree at HEAD, excluding uncommitted edits</label>
+    <div class="row"><button id="branch-go" class="primary">Create branch chat</button></div>
+  </dialog>
+  <dialog id="project-memory" class="sheet" aria-labelledby="memory-title">
+    <header><h2 id="memory-title">Project memory</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>
+    <p class="foot" id="memory-note"></p>
+    <textarea id="memory-text" rows="12" aria-label="Project memory" placeholder="Architecture decisions, conventions, known issues…"></textarea>
+    <div class="row"><button id="memory-save" class="primary">Save memory</button></div>
+  </dialog>
+  <dialog id="prompts" class="sheet" aria-labelledby="prompts-title">
+    <header><h2 id="prompts-title">Prompt templates</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>
+    <div id="prompt-list"></div>
+    <input id="prompt-name" placeholder="Template name" aria-label="Template name" maxlength="64">
+    <textarea id="prompt-body" rows="7" placeholder="Reusable instructions" aria-label="Template text"></textarea>
+    <div class="row"><button id="prompt-delete">Delete</button><button id="prompt-save" class="outline">Save to project</button><button id="prompt-use" class="primary">Insert in chat</button></div>
+  </dialog>
+  <dialog id="visual-review" class="sheet" aria-labelledby="visual-title">
+    <header><h2 id="visual-title">Visual comparison</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>
+    <p id="visual-result" role="status"></p>
+    <div id="visual-tabs" class="row"><button>Baseline</button><button>Current</button><button>Differences</button></div>
+    <div id="visual-images" class="rows"></div>
   </dialog>
   <dialog id="chapters" class="sheet" aria-labelledby="chapters-title">
     <header><h2 id="chapters-title">Chat chapters</h2><button class="only" data-icon="close" data-close aria-label="Close chapters"></button></header>
@@ -253,7 +287,8 @@
     </nav>
     <div id="settings-body">
       <header><h3 id="page-name"></h3><button type="button" id="settings-close" class="only" data-icon="close" aria-label="Close settings" title="Close settings"></button></header>
-      <div class="page" data-page="general" role="tabpanel" hidden><label class="setting"><span><b>Pick the model for me</b><small>Chooses model and effort from your first message.</small></span><input type="checkbox" id="s-auto_route"></label><label class="setting"><span><b>Notifications</b><small>Show approvals, failures and completed turns. Desktop alerts appear in the background.</small></span><input type="checkbox" id="s-notify"></label><label class="setting"><span><b>Notification sound</b><small>Play the system message sound with alerts.</small></span><input type="checkbox" id="s-notification_sound"></label>
+      <div class="page" data-page="general" role="tabpanel" hidden><label class="setting"><span><b>Pick the model for me</b><small>Chooses model and effort from your first message.</small></span><input type="checkbox" id="s-auto_route"></label><label class="setting"><span><b>Prefer lower cost</b><small>With automatic routing, favor smaller models or lower effort within the selected provider. Low quota also triggers this choice.</small></span><input type="checkbox" id="s-economical"></label>
+        <label class="setting"><span><b>Notifications</b><small>Show approvals, failures and completed turns. Desktop alerts appear in the background.</small></span><input type="checkbox" id="s-notify"></label><label class="setting"><span><b>Notification sound</b><small>Play the system message sound with alerts.</small></span><input type="checkbox" id="s-notification_sound"></label>
         <label class="setting"><span><b>Terminal scrollback</b><small>Lines kept in each terminal. Lowering this drops older output.</small></span><select id="s-terminal_history" aria-label="Terminal scrollback"><option value="1000">1,000 lines</option><option value="4000">4,000 lines</option><option value="10000">10,000 lines</option><option value="20000">20,000 lines</option></select></label></div>
       <div class="page" data-page="appearance" role="tabpanel" hidden><div id="theme-gallery" role="group" aria-label="Theme previews"></div><label class="setting"><span><b>Theme</b><small>Follows your system unless you pick one.</small></span><select id="s-theme" aria-label="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="forest">Forest</option><option value="plum">Plum</option><option value="paper">Paper</option></select></label><label class="setting"><span><b>Accent color</b><small>Buttons, switches and focus rings.</small></span><select id="s-accent" aria-label="accent"><option value="">Blue</option><option value="red">Red</option><option value="orange">Orange</option><option value="green">Green</option><option value="cyan">Cyan</option><option value="violet">Violet</option><option value="pink">Pink</option></select></label><label class="setting"><span><b>Text size</b><small>Scales the whole interface.</small></span><select id="s-font_scale" aria-label="font_scale"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="120">120%</option><option value="135">135%</option><option value="150">150%</option></select></label><label class="setting"><span><b>Compact</b><small>Less space between rows.</small></span><input type="checkbox" id="s-compact"></label>
         <label class="setting"><span><b>Reading width</b><small>Maximum width of conversation messages.</small></span><select id="s-chat_width" aria-label="Reading width"><option value="38">Narrow</option><option value="46">Standard</option><option value="60">Wide</option><option value="80">Extra wide</option></select></label><label class="setting"><span><b>Wrap code</b><small>Long lines in code and changes break instead of scrolling.</small></span><input type="checkbox" id="s-wrap_code"></label><label class="setting"><span><b>High contrast</b><small>Stronger text and borders.</small></span><input type="checkbox" id="s-high_contrast"></label><label class="setting"><span><b>Reduce motion</b><small>Turns animations off.</small></span><input type="checkbox" id="s-reduce_motion"></label><label class="setting"><span><b>Fun</b><small>Sillier words while it works, and a little splash when it is done.</small></span><input type="checkbox" id="s-fun"></label></div>

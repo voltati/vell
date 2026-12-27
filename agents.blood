@@ -36,6 +36,41 @@ priv fn recommend_model(provider: str, prompt: str) -> ModelHint {
     }
 }
 
+/// Stay with the chosen provider. Only use a Codex model advertised by the active catalog.
+priv fn budget_hint(provider: str, prompt: str, save: bool, limited: bool) -> ModelHint {
+    let hint = recommend_model(provider, prompt)
+    if !save && !limited { return move hint }
+    if provider == "claude" { hint.model = if hint.effort == "high" { "sonnet" } else { "haiku" } }
+    if provider == "gemini" { hint.model = "gemini-2.5-flash" }
+    hint.effort = if hint.effort == "high" { "medium" } else { "low" }
+    hint.reason.push(if limited { " · 15% or less quota left" } else { " · economy preference" })
+    move hint
+}
+
+priv fn routed_model(app: App, provider: str, prompt: str) -> ModelHint needs { std.sys.Env, std.sys.Fs } {
+    let limited = false
+    if provider == "codex" || provider == "claude" {
+        let account = if provider == "codex" { usage_account(app.codex_usage, app.now) } else {
+            let home = std.sys.Env.var("HOME").unwrap_or("")
+            claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
+        }
+        if tightest(account) is .Some(at) { limited = account.limits[at].left <= 15 }
+    }
+    let hint = budget_hint(provider, prompt, app.saved.prefs.economical, limited)
+    if provider == "codex" && (limited || app.saved.prefs.economical) {
+        if catalog_index(app.catalogs, provider) is .Some(at) {
+            for option in app.catalogs[at].options {
+                if contains_ascii_ci(option.id, "mini") {
+                    hint.model = option.id.clone()
+                    if !option.efforts.contains(hint.effort) { hint.effort = "" }
+                    break
+                }
+            }
+        }
+    }
+    move hint
+}
+
 priv fn rpc(key: str, id: u64, method: str, params: str) needs { Desktop } {
     send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quote(method)},\"params\":$params}")
 }

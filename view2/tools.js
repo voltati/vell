@@ -140,10 +140,19 @@ $("skills-hidden").onclick = () => { showHidden = !showHidden; drawSkills(); };
 $("notes-split").onclick = () => { saveNotes(); act("notesTasks"); };
 function drawTasks(list) {
   if (!list.length) { notice("Write the tasks as list lines, starting with a dash or a number."); return; }
+  let manual = false;
+  const isolationHint = () => {
+    $("task-location").textContent = $("task-isolate").checked
+      ? "Each chat starts at the latest commit in its own folder. Uncommitted edits stay here. Worktrees stay on disk after closing."
+      : "Chats share this checkout. Pick tasks that touch different files.";
+  };
+  $("task-isolate").onchange = () => { manual = true; isolationHint(); };
   const count = () => {
     const ticked = $("task-rows").querySelectorAll("input:checked").length;
     $("task-go").textContent = `Start ${ticked} ${ticked === 1 ? "chat" : "chats"}`;
     $("task-go").disabled = !ticked;
+    if (!manual) $("task-isolate").checked = ticked > 1;
+    isolationHint();
     for (const box of $("task-rows").querySelectorAll("input:not(:checked)")) box.disabled = ticked >= 6;
   };
   $("task-rows").replaceChildren(...list.map(text => el("label", { className: "task" }, el("input", { type: "checkbox", value: text, onchange: count }), el("span", { textContent: text }))));
@@ -154,7 +163,7 @@ $("task-go").onclick = () => {
   const items = [...$("task-rows").querySelectorAll("input:checked")].map(box => box.value);
   $("tasklist").close();
   showPanel("board");
-  act("startTasks", { items });
+  act("startTasks", { items, isolated: $("task-isolate").checked });
 };
 
 $("board-notes").onclick = () => act("notesTasks");
@@ -171,10 +180,11 @@ function drawBoard() {
     const button = el("button", { type: "button", onclick: () => select(id) },
       el("strong", { textContent: p.board_task }),
       el("span", { textContent: [status, agentName(p.provider), plan.length ? plan.filter(t => t.status === "completed").length + "/" + plan.length : "", step?.text].filter(Boolean).join(" · ") }));
+    if (p.root !== home.root) button.append(el("small", { textContent: folder(p.root), title: p.root }));
     button.dataset.task = id;
     return button;
   });
-  $("board-list").replaceChildren(...(rows.length ? rows : [say("Start chats from a list in Notes or select open GitHub issues. Each chat uses this checkout.")]));
+  $("board-list").replaceChildren(...(rows.length ? rows : [say("Start chats from a list in Notes or select open GitHub issues.")]));
   if (focused) rows.find(row => row.dataset.task === focused)?.focus();
 }
 function boardIssues(page) {
@@ -501,6 +511,7 @@ function drawChapters() {
         const title = await ask({ title: "Name chapter", value: name.slice(0, 100), action: "Save" });
         if (title) save(title.slice(0, 100));
       } }, svg("edit")));
+    row.append(branchButton(item, at));
     if (message.chapter) row.append(el("button", { className: "only", title: "Remove chapter name", ariaLabel: "Remove chapter name " + name, onclick: () => save("") }, svg("close")));
     return row;
   });

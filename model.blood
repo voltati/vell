@@ -34,6 +34,7 @@ priv struct UiPrefs {
     show_thinking: bool = true
     nerd_font: bool = true
     auto_route: bool = false
+    economical: bool = false
     vim_mode: bool = true
     notify: bool = true
     notification_sound: bool = true
@@ -148,6 +149,12 @@ priv struct SavedCheckpoint {
 
 @derive(std.Json)
 priv struct Project {
+    memory: str = ""
+    templates: Vec<PromptTemplate> = []
+    branched_from: str = ""
+    route_reason: str = ""
+    recovery: str = ""
+    timeline: Vec<TurnRecord> = []
     board_task: str = ""
     root: str
     checkout: str = ""
@@ -333,6 +340,7 @@ priv struct TerminalTarget {
 }
 
 priv struct Connection {
+    decisions: Vec<str> = []
     compacting: bool = false
     compact_requested: bool = false
     /// The browser's tool server for this agent; empty when the settings say no.
@@ -589,6 +597,7 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     if (request.get_field("nerd_font") ?? .None) is .Some(_) {
         app.saved.prefs.nerd_font = request.bool_or("nerd_font", app.saved.prefs.nerd_font) ?? app.saved.prefs.nerd_font
     }
+    app.saved.prefs.economical = request.bool_or("economical", app.saved.prefs.economical) ?? app.saved.prefs.economical
     if (request.get_field("auto_route") ?? .None) is .Some(_) {
         app.saved.prefs.auto_route = request.bool_or("auto_route", app.saved.prefs.auto_route) ?? app.saved.prefs.auto_route
     }
@@ -1643,6 +1652,7 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
         next.context_used = 0
         next.context_limit = default_context_limit(name)
         project.stats = move next
+        project.route_reason = ""
         project.provider = name.clone()
         project.capabilities = provider_capabilities(name)
         if !project.capabilities.plan { project.plan_mode = false }

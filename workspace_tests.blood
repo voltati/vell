@@ -1320,3 +1320,20 @@ test "reading preferences retain named themes and allow manual chapters" {
     assert prefs.auto_compact == 95
     assert prefs.terminal_history == 1000
 }
+
+test "routing economizes within a provider while considering task complexity" {
+    assert budget_hint("claude", "Review architecture", false, false).model == "opus"
+    assert budget_hint("claude", "Review architecture", false, true).model == "sonnet"
+    assert budget_hint("claude", "Fix a typo", true, false).model == "haiku"
+    assert budget_hint("codex", "Fix a typo", false, true).effort == "low"
+}
+
+test "restart keeps interrupted work available and pauses queued messages" {
+    let chat = Project { root: "/repo", running: true, active_prompt: "Review files", queued: ["Then test"] }
+    restore_chat(mut chat)
+    assert !chat.running && chat.queue_paused
+    assert chat.recovery == "Review files"
+    assert chat.queued[0] == "Then test"
+    restore_chat(mut chat)
+    assert chat.recovery == "Review files"
+}

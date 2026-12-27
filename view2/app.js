@@ -172,7 +172,13 @@ function newChat(owner) {
   const item = chat();
   if (!item) { send("chooseProject"); return; }
   const home = owner || item.parent || idOf(item);
-  const unused = model.projects.find(p => (p.parent || idOf(p)) === home && !begun(p) && !busy(p));
+  const root = model.projects.find(p => idOf(p) === home)?.root;
+  const unused = model.projects.find(p => {
+    const key = idOf(p);
+    const draft = key === shown ? $("input").value : drafts.get(key) ?? p.draft;
+    return (p.parent || key) === home && p.root === root && !begun(p) && !busy(p)
+      && !draft && !files.get(key)?.length && !p.recovery && !p.branched_from;
+  });
   if (unused) select(idOf(unused));
   else { saveDraft(); send("newChat", { key: home }); }
 }
@@ -207,7 +213,7 @@ function chatMenu(event, item) {
 }
 function projectMenu(event, owner) {
   event.preventDefault();
-  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, pinAction(owner, true), { label: "New folder", run: () => addFolder(owner) }, null,
+  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, pinAction(owner, true), { label: "Project memory", run: () => openMemory(owner) }, { label: "New folder", run: () => addFolder(owner) }, null,
     { label: "Close project", danger: true, run: () => closeChat(owner, true) }], { point: spot(event), name: projectName(owner) });
 }
 async function renameChat(item) {
@@ -515,6 +521,7 @@ function drawLimit(warning) {
 let wasWorking = false;
 function drawDock(item) {
   drawPicker(item);
+  drawRecovery(item);
   if (wasWorking && !busy(item)) checkLimits(true);
   wasWorking = busy(item);
   $("stop").hidden = !busy(item);
@@ -565,7 +572,7 @@ function drawApproval(next) {
 function grow() { const box = $("input"); box.style.height = "auto"; box.style.height = box.scrollHeight + "px"; }
 function setInput(text) { $("input").value = text; grow(); $("input").focus(); }
 function saveDraft() {
-  if (!shown) return;
+  if (!shown || !model.projects.some(p => idOf(p) === shown)) return;
   drafts.set(shown, $("input").value);
   send("chatView", { key: shown, draft: $("input").value });
 }
@@ -862,11 +869,19 @@ function applyPrefs() {
 }
 systemLight.onchange = applyPrefs;
 function drawState(next) {
+  const active = new Set(next.projects.map(idOf));
+  for (const project of model.projects) {
+    const key = idOf(project);
+    if (active.has(key)) continue;
+    for (const cache of [drafts, files, gits, habits, learned]) cache.delete(key);
+    if (baseline && JSON.parse(baseline.key)[0] === key) baseline = null;
+  }
   model = next;
   applyPrefs();
   const item = chat(), switched = shown !== model.selected;
   drawSide();
   drawInbox();
+  if (!$("timeline").hidden) drawTimeline();
   if (!$("split-chat").hidden) drawSplit();
   if (!$("points").hidden) drawPoints();
   $("empty").hidden = Boolean(item);

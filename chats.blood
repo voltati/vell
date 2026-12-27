@@ -48,12 +48,17 @@ priv fn remove_category(mut app: App, owner: str, name: str) {
     }
 }
 
-priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs { Desktop, std.sys.Fs, std.sys.Process } {
-    let .Some(index) = project_index(app, owner) else { return }
-    let number = free_chat_number(app, owner)
+priv fn create_chat(mut app: App, source_id: str, category: str, branch: str) needs { Desktop, std.sys.Fs, std.sys.Process } {
+    let .Some(index) = project_index(app, source_id) else { return }
     let source = app.saved.projects[index]
+    let owner = owner_id(source)
+    let number = free_chat_number(app, owner)
     let root = source.root.clone()
     if !branch.is_empty() {
+        if checkout_root(source.root) != source.root {
+            notice("Open the Git repository root to create a worktree.")
+            return
+        }
         if create_git_worktree(source.root, branch) is .Some(path) {
             root = resolve(path)
         } else {
@@ -62,7 +67,9 @@ priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs 
         }
     }
     let id = "$owner#$number"
-    let chosen = if source.categories.contains(category) { category.clone() } else { "" }
+    let chosen = if project_index(app, owner) is .Some(home) {
+        if app.saved.projects[home].categories.contains(category) { category.clone() } else { "" }
+    } else { "" }
     app.saved.projects.push(Project {
         checkout: checkout_root(root), capabilities: provider_capabilities(source.provider),
         root: move root, id: id.clone(), parent: owner.clone(), title: "Chat $number", category: move chosen,

@@ -32,6 +32,13 @@ async function smoke() {
     check(model.prefs.font_scale === 110 && document.documentElement.style.fontSize === "110%", "Text size did not come back");
     check(model.projects[1].project_pinned && !model.projects[1].chat_pinned && model.projects[0].chat_pinned, "Independent pins did not survive restart");
     check(model.prefs.queue_by_default && model.prefs.chapter_size === 10 && model.prefs.auto_compact === 0 && model.prefs.chat_width === 60 && model.prefs.terminal_history === 1000, "Reading and context settings did not persist");
+    check(old.memory === "fixture memory" && old.templates.some(t => t.name === "Check"), "Project library did not persist");
+    check(old.recovery === "resume fixture" && old.queue_paused && !busy(old), "Interrupted session ran unexpectedly");
+    [...$("recovery").querySelectorAll("button")].find(b => b.textContent === "Restore prompt").click();
+    await wait(() => $("input").value === "resume fixture", "Recovery did not restore the message");
+    submit();
+    await wait(() => !busy(chat()) && !chat().recovery && chat().messages.some(m => m.text === "Workflow verified."), "Interrupted task did not resume");
+    check(chat().queue_paused, "Waiting prompts ran before confirmation");
     check(old.messages.some(m => m.chapter === "First review"), "Chapter did not persist");
     check(old.git_points.length && old.category === "Review" && old.chat_color === "green", "Checkpoint or folder settings did not persist");
     check(model.bookmarks.some(url => url.endsWith("/start.html")), "Bookmark did not survive restart");
@@ -491,8 +498,16 @@ async function smoke() {
   $("address").requestSubmit();
   document.activeElement.blur();
   await wait(() => $("url").value.endsWith("/next.html"), "The address bar did not follow the page: " + $("url").value);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  $("base-shot").click();
+  await wait(() => baseline && !$("compare-shot").disabled, "Baseline capture failed " + frameKey + " covered=" + document.querySelector("dialog[open], .menu:popover-open, #found-window:not([hidden])")?.id);
   $("web-back").click();
   await wait(() => $("url").value.endsWith("/start.html"), "Back did nothing: " + $("url").value);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  $("compare-shot").click();
+  await wait(() => $("visual-review").open, "Comparison failed");
+  check(parseInt($("visual-result").textContent, 10) > 0 && $("visual-images").querySelector("canvas"), "Diff missed a changed page");
+  $("visual-review").close();
   $("web-marks").click();
   openMenu.querySelector(".item").click();
   await wait(() => model.bookmarks.length, "Bookmark missing " + chat().preview_url);
@@ -598,6 +613,43 @@ async function smoke() {
     await wait(() => shells.get(a).term.options.theme.background === ground, `The ${theme} theme did not arrive`);
   }
   $("settings-close").click();
+
+  // Project library, timeline, branch boundaries and isolated parallel tasks.
+  openMemory(homeOf(chat()));
+  $("memory-text").value = "fixture memory";
+  $("memory-save").click();
+  await wait(() => chat().memory === "fixture memory", "Memory not saved");
+  openPrompts();
+  $("prompt-name").value = "Check";
+  $("prompt-body").value = "Review for regressions";
+  $("prompt-save").click();
+  await wait(() => chat().templates.length === 1, "Template not saved");
+  type("");
+  openPrompts();
+  $("prompt-list").firstChild.click();
+  $("prompt-use").click();
+  check($("input").value === "Review for regressions", "Template did not insert");
+  type("");
+  showPanel("timeline");
+  check($("timeline").textContent.includes("Decision") && $("timeline").textContent.includes(" in / "), "Timeline missing decisions or tokens");
+  const sourceMessages = chat().messages.length;
+  const firstQuestion = chat().messages.findIndex(m => m.role === "you");
+  branchButton(chat(), firstQuestion).click();
+  $("branch-go").click();
+  await wait(() => !!chat().branched_from, "Branch not created");
+  check(chat().messages.length === firstQuestion + 1 && !chat().session && homeOf(chat()).messages.length === sourceMessages, "Branch inherited later state or changed original");
+  select(a);
+  await wait(() => shown === a, "Could not return from branch");
+  drawTasks(["isolated alpha", "isolated beta"]);
+  for (const tick of $("task-rows").querySelectorAll("input")) tick.click();
+  check($("task-isolate").checked, "Parallel tasks should default to worktrees");
+  $("task-go").click();
+  const isolated = () => model.projects.filter(p => p.board_task.startsWith("isolated "));
+  await wait(() => isolated().length === 2 && isolated().every(p => p.messages.some(m => m.text === "Workflow verified.") && !busy(p)), "Worktrees or memory did not reach both agents");
+  check(new Set(isolated().map(p => p.root)).size === 2 && isolated().every(p => p.root !== a), "Agents share checkout");
+  select(a);
+  await wait(() => shown === a, "Could not return from worktrees");
+  $("panel-close").click();
 
   // Markdown stays text
   const box = el("div");

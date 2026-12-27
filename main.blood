@@ -281,6 +281,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             refresh_models(mut app, provider)
         }
         "setModel" => {
+            if !app.saved.projects[index].running { app.saved.projects[index].route_reason = "" }
             set_model(
                 mut app.saved.projects[index],
                 mut app.connections[index],
@@ -531,6 +532,17 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             emit("quickSuggestions", app.saved.selected, std.json.encode(generate_suggestions(text)))
             return
         }
+        "branchChat" => branch_chat(mut app, index, request)
+        "projectMemory" | "saveTemplate" | "removeTemplate" => project_library(mut app, index, op, request)
+        "dismissRecovery" => {
+            if app.saved.projects[index].recovery == data { app.saved.projects[index].recovery = "" }
+        }
+        "resumeQueue" => {
+            if app.saved.projects[index].queue_paused {
+                app.saved.projects[index].queue_paused = false
+                drain_turns(mut app)
+            }
+        }
         "chapter" => {
             let at = request.u64_or("at", 999999) ?? 999999
             if app.saved.projects[index].messages.get_view(at) is .Some(message) {
@@ -668,6 +680,13 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             } else { "" }
             let building = data == "allow" && app.saved.projects[index].plan_mode &&
                 if app.connections[index].approvals.get_view(0) is .Some(next) { next.view.title == plan_title() } else { false }
+            if pending is .Some(action) {
+                for option in action.view.options {
+                    if option.value == data {
+                        app.connections[index].decisions.push("${option.label} · ${excerpt(action.view.title, 160)}")
+                    }
+                }
+            }
             answer_approval(app.saved.projects[index], mut app.connections[index], data)
             if is_local_approval {
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {

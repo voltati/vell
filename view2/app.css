@@ -668,3 +668,21 @@ button:active:not(:disabled) { scale: .96; }
   .setting { flex-wrap: wrap; gap: .5rem; }
   #settings nav button { white-space: normal; }
 }
+
+#timeline { overflow: auto; padding: 1rem; overflow-wrap: anywhere; }
+#timeline h2 { font-size: 1rem; margin-bottom: .75rem; }
+#timeline > details { padding: .875rem 0; border-top: 1px solid var(--line); }
+#timeline summary { cursor: pointer; }
+#timeline > details > summary { font-weight: 600; }
+#timeline small, #timeline p { display: block; color: var(--muted); font-size: .8125rem; margin: .375rem 0; }
+#timeline pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .8125rem/1.5 var(--mono); max-height: 20rem; overflow: auto; }
+.timeline-event { display: flex; align-items: flex-start; gap: .5rem; margin-left: .5rem; padding-left: .75rem; border-left: 1px solid var(--strong); }
+.timeline-event details { min-width: 0; flex: 1; padding-block: .375rem; }
+.timeline-event summary { font-size: .8125rem; color: var(--muted); }
+#prompt-list, #recovery { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; font-size: .8125rem; }
+#prompt-list { max-height: 10rem; overflow: auto; }
+#recovery { color: var(--muted); margin: .5rem 0; }
+#visual-review { width: min(60rem, 92vw); }
+#visual-images img, #visual-images canvas { display: block; max-width: 100%; margin: auto; height: auto; }
+#visual-tabs [aria-pressed="true"] { background: var(--on); }
+#branch-message, #ctx p { overflow-wrap: anywhere; white-space: pre-wrap; }

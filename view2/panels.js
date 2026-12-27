@@ -62,7 +62,7 @@ function showDiff(open = !diffOpen()) {
 
 /* The side panel: one place with tabs for everything that stays closed until asked for. */
 let panel = "diff";
-const panels = ["diff", "term", "browser", "ctx", "notes", "board", "split-chat", "inbox", "points"];
+const panels = ["diff", "term", "browser", "ctx", "notes", "board", "split-chat", "inbox", "timeline", "points"];
 function showPanel(tab) {
   if (tab && !chat()) return;
   const before = $("rpanel").hidden ? "" : panel;
@@ -84,6 +84,7 @@ function openPanel(tab) {
   if (tab === "browser") openBrowser();
   if (tab === "split-chat") drawSplit();
   if (tab === "inbox") drawInbox();
+  if (tab === "timeline") drawTimeline();
   if (tab === "points") drawPoints();
   if (tab === "board") drawBoard();
   if (tab === "ctx") drawContext();
@@ -118,6 +119,7 @@ for (const [id, way, icon] of [["web-back", "back", "back"], ["web-forward", "fo
 let agentPage = false, agentUrl = "", stopped = false;
 function browserTab(agent, notify = true) {
   agentPage = agent;
+  syncComparison();
   if (notify) act("browserNav", { data: agent ? "agent" : "mine" });
   $("web-agent").setAttribute("aria-pressed", String(agent));
   $("web-mine").setAttribute("aria-pressed", String(!agent));
@@ -162,7 +164,7 @@ function webAddress(text) {
   return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
 }
 function syncFrame() {
-  const covered = document.querySelector("dialog[open], .menu, #found-window:not([hidden])");
+  const covered = document.querySelector("dialog[open], .menu:popover-open, #found-window:not([hidden])");
   let rect = "";
   if (!$("rpanel").hidden && !$("browser").hidden && !covered) {
     const box = $("frame").getBoundingClientRect();
@@ -175,6 +177,7 @@ function syncFrame() {
 new ResizeObserver(syncFrame).observe($("frame"));
 new MutationObserver(syncFrame).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden"] });
 window.addEventListener("resize", syncFrame);
+document.addEventListener("toggle", syncFrame, true);
 const browse = () => ({ type: "web", url: $("url").value.trim(), command: $("serve-command").value.trim() });
 function openBrowser() {
   const item = chat();
@@ -215,6 +218,9 @@ function drawContext() {
   $("ctx").replaceChildren(
     ...(meter ? [el("h3", { textContent: `${meter.pct}% full` }), el("div", { className: "track " + meter.level }, el("i", { style: `width:${Math.max(meter.pct, 1)}%` })), el("p", { textContent: `${meter.text}, ${meter.free}` }),
       el("dl", {}, ...meter.rows.map(row => el("div", {}, el("dt", { textContent: row.label }), el("dd", { textContent: row.value }))))] : []),
+    el("h3", { textContent: "Project memory" }),
+    el("p", { textContent: homeOf(item).memory || "No shared instructions yet." }),
+    link("Edit memory", () => openMemory(homeOf(item))),
     el("h3", { textContent: "Sent with every new session" }),
     el("div", { className: "links" }, link("context.md", () => openSettings("context")), link("design.md", () => openSettings("design")), link("soul.md", () => openSettings("soul")), link("Dictionary", () => openWords())),
     el("h3", { textContent: "Attached to the next message" }),
@@ -312,6 +318,10 @@ function actions() {
     if (changedTurn(item)) add("Second opinion on the last changes", () => act("secondOpinion"));
     add("Plan mode: turn " + (item.plan_mode ? "off" : "on"), () => act("planMode", { data: item.plan_mode ? "0" : "1" }));
     for (const action of [pinAction(home, true), pinAction(item)]) add(action.label, action.run);
+    add("Branch conversation", () => showPanel("timeline"));
+    add("Project memory", () => openMemory(home));
+    add("Prompt templates", openPrompts);
+    add("Agent timeline", () => showPanel("timeline"));
     add("Chat chapters", openChapters);
     add("Create chat folder", () => addFolder(home));
     add("Move chat to folder", () => organizeChat(item));
@@ -385,7 +395,7 @@ $("palette-input").onkeydown = event => {
   if (step && results.length) { event.preventDefault(); at = (at + step + results.length) % results.length; drawResults(); }
   if (event.key === "Enter") { event.preventDefault(); choose(at); }
 };
-const sheets = ["chapters", "settings", "usage", "issues", "pulls", "skills", "words", "look", "tasklist", "recap"];
+const sheets = ["branch-dialog", "project-memory", "prompts", "visual-review", "chapters", "settings", "usage", "issues", "pulls", "skills", "words", "look", "tasklist", "recap"];
 for (const id of ["palette", ...sheets]) $(id).onmousedown = event => { if (event.target === $(id) && outside($(id), event)) $(id).close(); };
 function outside(node, event) {
   const box = node.getBoundingClientRect();
@@ -432,7 +442,7 @@ for (const button of $("period").children) button.onclick = () => { period = Num
 $("usage-close").onclick = () => $("usage").close();
 
 /* Settings */
-const settings = ["auto_compact", "chapter_size", "queue_by_default", "chat_width", "terminal_history", "theme", "accent", "font_scale", "show_thinking", "notify", "notification_sound", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "agent_browser", "fun"];
+const settings = ["auto_compact", "chapter_size", "queue_by_default", "chat_width", "terminal_history", "theme", "accent", "font_scale", "show_thinking", "notify", "notification_sound", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "economical", "ask_skills", "agent_browser", "fun"];
 function drawSettings() {
   for (const name of settings) {
     const node = $("s-" + name), value = model.prefs[name];

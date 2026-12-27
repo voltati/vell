@@ -60,5 +60,15 @@ grep -q 'message.oga' "$HOME/alerts"
 grep -q 'notify-send.*Vein' "$HOME/alerts"
 git -C "$scratch/a" for-each-ref refs/vein/checkpoints | grep -q 'refs/vein/checkpoints/'
 test "$(git -C "$scratch/a" log -1 --format=%s)" = "Keep drafts open"
+test ! -e "$scratch/a/task.txt"
+test "$(find "$scratch" -name task.txt | wc -l)" = 2
+python3 - "$scratch/state/workspace.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+state = json.loads(path.read_text())
+state["projects"][0].update(running=True, active_prompt="resume fixture", queued=["stay paused"], draft="")
+path.write_text(json.dumps(state))
+PYTHON
 timeout 30s "$binary" "$scratch/view" | tee "$scratch/restore.log"
 grep -qx VIEW2_RESTORE_OK "$scratch/restore.log"

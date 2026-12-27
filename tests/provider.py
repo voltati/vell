@@ -121,6 +121,15 @@ def codex():
                 send(method="item/agentMessage/delta", params={"delta": "AGENT SAW " + ("next page" if "next page" in seen and "\ntyped by the agent" in seen else seen)})
                 send(method="turn/completed", params={"turn": {"status": "completed"}})
                 continue
+            if any(item.get("text", "").endswith(("isolated alpha", "isolated beta", "resume fixture")) for item in params.get("input", [])):
+                prompt = params["input"][-1]["text"]
+                assert "fixture memory" in prompt
+                if not prompt.endswith("resume fixture"):
+                    assert "-wt-vein-" in Path.cwd().name
+                    (Path.cwd() / "task.txt").write_text(prompt.split()[-1])
+                send(method="item/agentMessage/delta", params={"delta": "Workflow verified."})
+                send(method="turn/completed", params={"turn": {"status": "completed"}})
+                continue
             queue = [101, 102]
             for identifier in queue:
                 send(jsonrpc="2.0", id=identifier, method="item/commandExecution/requestApproval",

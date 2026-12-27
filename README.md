@@ -124,10 +124,15 @@ bloodline /path/to/project-a /path/to/project-b
 - **Fun** (Settings → Appearance) swaps in sillier working words and splashes a few drops when a turn is done.
 - **Browser** keeps My tab and Agent separate, with shared website logins. Bookmarks persist across restarts. Choose **Point at it**, then click a page element to add its selector, label and size to your draft. Escape cancels.
 - Agent browsing opens the panel and highlights click and typing targets. Agents can request viewport screenshots and recent console output, including page errors. **Stop** closes the agent tab and blocks further browser calls until **Resume**. Disable browser access for new sessions in **Settings → Chat**.
-- **Tasks** starts up to six chats from a Notes list or open GitHub issues fetched with `gh`. Review the prompts before starting. Chats share the current checkout. Select a task to follow its progress or respond to an approval request.
+- **Tasks** starts up to six chats from a Notes list or open GitHub issues fetched with `gh`. Review the prompts before starting. Multiple tasks default to separate Git worktrees at the repository root. Each starts from HEAD and stays on disk for review. Choose the shared checkout to include uncommitted changes. Select a task to follow its progress or respond to an approval request.
+- Right-click a message to **branch** into a new chat through that message. Choose a worktree for separate files. The **Timeline** shows messages, commands, approvals, changes and available token counts.
+- **Project memory** in Context adds shared instructions to new requests across the project’s chats. The book button in the composer opens built-in and saved prompt templates.
+- In **Browser**, take a **Baseline**, then **Compare** at the same viewport size. Vein keeps one baseline in memory and highlights changed pixels.
+- Automatic routing can favor lower-cost models within a provider for simple tasks or low remaining quota. Explicit model choices take priority.
+- After an interrupted turn, review the recovered prompt before resending. Resume queued requests separately.
 - **Pull requests** lists the open ones through `gh` and can open one from the current branch.
 
-It has a plain dark and light theme and follows the system unless you pick one under **Settings** → Appearance (`Ctrl+,`), along with accent color, text size and density.
+Vein follows the system theme unless you pick one under **Settings** → Appearance (`Ctrl+,`), along with accent color, text size and density.
 
 - **Mode** next to the agent has **Plan** and **Fast**. Fast is only offered for models that support it, and it uses up more of your limit.
 - **Issues** reads the open GitHub issues through `gh`. **Work on this** puts one into the message box; **New issue** creates one.
