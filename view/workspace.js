@@ -742,7 +742,7 @@ function updateTranscriptRow(row, message, item, live) {
       const suffix = `${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
       const preview = lines[0].length > 96 ? lines[0].slice(0, 96) + "…" : lines[0];
       updateText(heading, role === "thinking" ? (live ? "Thinking…" : `Thinking · ${suffix}`)
-        : `Agent activity: ${preview}${lines.length > 1 ? ` · ${suffix}` : ""}`);
+        : `${document.body.classList.contains("phone") ? "" : "Agent activity: "}${preview}${lines.length > 1 ? ` · ${suffix}` : ""}`);
       updateText(body, message.text);
     }
   } else {

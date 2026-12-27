@@ -2642,3 +2642,51 @@ body.remote :is(#panel-toggle, #new-session) { display: none !important; }
 }
 /* The level is shown, so a Full-access chat is not prompted blindly; it is changed on the PC. */
 body.remote #access-mode { pointer-events: none; }
+
+/* Phone layout (remote.js moves the title, chat menu, Stop and Send). Only what is needed now shows. */
+body.phone :is(.brand, #top-project, #git-badge, #app-menu, #active-model-badge, #run-status, .statusbar) { display: none !important; }
+body.phone .top { min-height: 0; background: var(--panel); }
+body.phone #conversation-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 16px; text-transform: none; letter-spacing: 0; }
+body.phone .section-head { display: none; }
+body.phone .section-head:has(#fork-select:not([hidden])) { display: flex; }
+body.phone.drawer .projects { top: calc(69px + env(safe-area-inset-top)); }
+/* Tool steps are a quiet single line each. */
+body.phone #conversation > .tool-entry, body.phone #conversation > .thinking-entry { border: 0; margin-block: 0; padding-block: 0; background: none; }
+body.phone :is(.tool-entry, .thinking-entry) > summary { line-height: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone #jump-latest { min-height: 44px; }
+
+body.phone .prompt-wrap #prompt { gap: 6px; padding: 8px; align-items: flex-end; }
+body.phone .prompt-wrap #prompt textarea { min-width: 0; min-height: 44px; max-height: 132px; resize: none; field-sizing: content; }
+body.phone :is(#phone-more, #stop, #send) { flex: none; height: 44px; min-height: 44px; }
+body.phone #phone-more { width: 44px; padding: 0; font-size: 22px; }
+body.phone #phone-more[aria-expanded="true"] { border-color: var(--line-strong); background: var(--surface); }
+body.phone #stop:disabled { display: none; }
+
+/* Closed, the options bar keeps only what warns or waits for an answer. */
+body.phone .composer-bar { padding: 0 8px; gap: 8px; }
+body.phone .composer-bar > * { display: none; margin-bottom: 8px; }
+body.phone .composer-bar > #access-group:has([data-access="full"]),
+body.phone .composer-bar > :is(#plan-build:not([hidden]), #plan-toggle[aria-pressed="true"]) { display: flex; }
+body.phone .options-open .composer-bar { display: grid; grid-template-columns: 1fr 1fr; align-items: end; max-height: 45vh; overflow-y: auto; }
+body.phone .options-open .composer-bar > :not([hidden], input, #voice-btn) { display: flex; }
+body.phone .options-open .composer-bar > .control-group { flex-direction: column; align-items: stretch; min-width: 0; }
+body.phone .options-open .composer-bar label { position: static; width: auto; height: auto; clip-path: none; font-size: 12px; color: var(--muted); }
+body.phone .options-open .composer-bar select { width: 100%; max-width: none; height: 44px; border-color: var(--line-strong); color: var(--paper); }
+body.phone .options-open .composer-bar > button { justify-content: center; align-items: center; height: 44px; border: 1px solid var(--line-strong); }
+body.phone .composer-bar #access-mode[data-access="full"] { height: 44px; }
+/* Closed, full access is a slim warning line rather than a control. */
+body.phone .prompt-wrap:not(.options-open) .composer-bar #access-mode[data-access="full"] { appearance: none; height: 24px; min-height: 24px; padding: 0 8px; font-size: 12px; }
+body.phone { --control: 44px; --row: 44px; }
+/* "Review this turn" opens the review panel, which a browser does not have. */
+body.remote .entry-review { display: none; }
+/* 100vh is taller than the screen in an iPhone home-screen app, which cut off the bottom. */
+body.phone { position: fixed; inset: 0; height: auto; }
+/* Only answers to the agent's question, in one row that scrolls sideways. */
+body.phone .quick-replies { flex-wrap: nowrap; overflow-x: auto; padding: 0 8px 8px; }
+body.phone .quick-replies > :not([data-kind="answer"], [data-kind="option"]) { display: none; }
+body.phone .quick-replies:not(:has([data-kind="answer"], [data-kind="option"])) { display: none; }
+body.phone .quick-replies > button { flex: none; }
+body.phone .prompt-wrap:not(.options-open) .composer-bar #access-mode[data-access="full"] {
+  -webkit-appearance: none; border: 0; background: none; height: 20px; min-height: 20px; padding: 0; }
+body.phone .prompt-wrap:not(.options-open) .composer-bar > #access-group { margin-bottom: 4px; }
