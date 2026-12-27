@@ -171,6 +171,8 @@ priv struct Project {
     waiting: bool = false
     attention: str = ""
     folded: bool = false
+    project_pinned: bool = false
+    chat_pinned: bool = false
     id: str = ""
     parent: str = ""
     title: str = ""

@@ -132,6 +132,18 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         }
         "saveAnimation" => save_animation(mut app, request)
         "deleteAnimation" => delete_animation(mut app, key)
+        "pinProject" | "pinChat" => {
+            if project_index(app, key) is .Some(found) {
+                if op == "pinProject" {
+                    if !app.saved.projects[found].parent.is_empty() { return }
+                    app.saved.projects[found].project_pinned = data == "1"
+                } else {
+                    app.saved.projects[found].chat_pinned = data == "1"
+                }
+                persist(app)
+                render(app)
+            }
+        }
         "fold" => {
             if project_index(app, key) is .Some(found) {
                 app.saved.projects[found].folded = data == "1"

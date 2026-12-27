@@ -30,6 +30,7 @@ async function smoke() {
     select(idOf(old));
     await wait(() => $("log").textContent.includes("Codex completed."), "The conversation did not come back");
     check(model.prefs.font_scale === 110 && document.documentElement.style.fontSize === "110%", "Text size did not come back");
+    check(model.projects[1].project_pinned && !model.projects[1].chat_pinned && model.projects[0].chat_pinned, "Independent pins did not survive restart");
     check(model.bookmarks.some(url => url.endsWith("/start.html")), "Bookmark did not survive restart");
     check(model.prefs.theme === "dark", "The theme did not come back");
     check($("diff").hidden && $("term").hidden, "Panels should start closed");
@@ -45,6 +46,12 @@ async function smoke() {
   await wait(() => shown === a, "Sidebar did not switch chats");
   check($("diff").hidden && $("term").hidden && $("picker").hidden, "Panels should start closed");
 
+  const pin = (kind, key) => [...$("chats").querySelectorAll(".pin")].find(node => node.dataset.kind === kind && node.dataset.key === key).click();
+  const filterChats = async label => {
+    await wait(() => { if (!openMenu) $("chat-filter").click(); return openMenu; }, "No chat filters");
+    [...openMenu.querySelectorAll(".item")].find(row => row.textContent === label).click();
+    await wait(() => !openMenu, "Chat filter menu stayed open");
+  };
   // Picker
   await wait(() => catalogs.get("codex")?.options.some(o => o.id === "fixture-codex-deep"), "Models did not load");
   press(document.body, "m", { ctrlKey: true });
@@ -142,6 +149,14 @@ async function smoke() {
   await wait(() => shown === b, "The project list did not switch");
   select(a);
   await wait(() => shown === a, "Could not go back to the first project");
+  pin("project", b);
+  await wait(() => $("chats").querySelector(".pick").dataset.key === b, "Pinned project did not move up");
+  check(!model.projects[1].chat_pinned && shown === a, "Pinning a project changed its chat or selection");
+  await filterChats("Pinned");
+  check($("chats").querySelectorAll(".pick").length === 1, "Pinned filter included an unpinned project");
+  await filterChats("Needs you");
+  $("chats").querySelector(".reset-filter").click();
+  check($("chats").querySelectorAll(".pick").length === 2, "Reset did not restore chats");
 
   // Skills the agent reports itself
   await wait(() => commands.some(c => c.cmd === "/fixture:codex-skill"), "The agent's own skills are missing");
@@ -359,6 +374,13 @@ async function smoke() {
   await approve("Fixture command 101", 0);
   await approve("Fixture command 102", 0);
   await wait(() => !busy(chat()), "The task chat did not finish");
+  const taskId = model.selected;
+  pin("chat", taskId);
+  await wait(() => $("chats").querySelectorAll(".pick")[1]?.dataset.key === taskId, "Pinned task did not move above the first chat");
+  pin("chat", taskId);
+  await wait(() => !chat().chat_pinned, "Could not unpin task");
+  pin("chat", a);
+  await wait(() => model.projects[0].chat_pinned && !model.projects[0].project_pinned, "Chat pin changed project pin");
   check(!$("board").hidden && $("board-list").textContent.includes("Say hello"), "Missing task board entry");
   check($("board-list").textContent.includes("Done"), "Finished task has no outcome: " + $("board-list").textContent);
   $("board-issues").click();
@@ -464,7 +486,7 @@ async function smoke() {
 
   // Right click, rename in our own dialog
   $("chats").querySelector(".chat.on").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 160 }));
-  check(openMenu?.textContent.includes("Rename"), "Right click did not open a menu");
+  check(openMenu?.textContent.includes("Rename") && openMenu.textContent.includes("Unpin chat"), "Right click did not open a menu");
   openMenu.querySelector(".item").click();
   await wait(() => document.querySelector(".ask[open] input"), "Rename did not ask");
   document.querySelector(".ask input").value = "Renamed here";

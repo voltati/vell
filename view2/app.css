@@ -88,6 +88,13 @@ kbd { font: .75rem var(--font); color: var(--faint); }
 #side { grid-column: 1; min-height: 0; width: 16rem; display: flex; flex-direction: column; padding: .5rem; background: var(--side); }
 #side > button { flex: none; display: flex; align-items: center; gap: .625rem; padding: 0 .625rem; text-align: left; font-weight: 500; color: var(--muted); }
 #side > button:hover { color: var(--text); }
+#side > #chat-filter { margin-top: .5rem; font-size: .8125rem; }
+#chats .pin { width: 1.625rem; opacity: 0; }
+#chats .pin svg { width: .875rem; height: .875rem; }
+#chats .pin[aria-pressed="true"] { opacity: 1; color: var(--text); }
+#chats .pin[aria-pressed="true"] svg { fill: currentColor; }
+#chats :is(.project, .chat):hover .pin, #chats .pin:focus-visible { opacity: 1; }
+#chats .reset-filter { white-space: normal; height: auto; padding: .5rem; color: var(--muted); }
 #chats { flex: 1; min-height: 0; overflow: auto; margin: .5rem -.5rem 0; padding: 0 .5rem; }
 .project { display: flex; align-items: center; gap: .625rem; height: 2rem; margin-top: .5rem; padding-left: .625rem; }
 .project > svg.line { color: var(--muted); }

@@ -302,6 +302,7 @@ function actions() {
     if (changedTurn(item)?.undo && !busy(item)) add("Undo the last turn's changes", () => act("checkpointPreview", { id: changedTurn(item).id }));
     if (changedTurn(item)) add("Second opinion on the last changes", () => act("secondOpinion"));
     add("Plan mode: turn " + (item.plan_mode ? "off" : "on"), () => act("planMode", { data: item.plan_mode ? "0" : "1" }));
+    for (const action of [pinAction(home, true), pinAction(item)]) add(action.label, action.run);
     add("Edit project", () => editLook(home), projectName(home));
     add("Terminal", () => showTerminal(), "Ctrl `");
     add("Change agent or model", () => togglePicker(true), "Ctrl M");

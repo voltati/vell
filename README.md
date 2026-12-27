@@ -107,6 +107,7 @@ bloodline /path/to/project-a /path/to/project-b
 
 `./run.sh --new` starts the rebuilt interface from `view2/`: chats on the left, one conversation, and everything else closed until you ask for it. It uses the same engine but its own state in `~/.local/state/blood-workspace-2`, so it can run next to the current one. Bring an earlier conversation over with `Ctrl+P` → **Continue an earlier session**.
 
+- Use the pin beside a project or chat to keep it at the top of its list. Right-click or use `Ctrl+P` to pin or unpin, too. **All chats** filters the sidebar by pinned items, active work or chats that need your input. A pinned project includes all its chats in the pinned view.
 - **Search** (`Ctrl+P`) in the sidebar suggests chats, commands and skills as you type.
 - The **side panel** (`Ctrl+Shift+B`) has Changes, Terminal, Browser, Context, Notes and Tasks.
 - Under the message box you pick the checkout or a new worktree, the branch, and what the agent may do.

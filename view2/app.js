@@ -60,19 +60,52 @@ function tickWork() {
   }
 }
 setInterval(tickWork, 1000);
+// A project's first chat shares its record, but has its own pin.
+function pinAction(item, project = false) {
+  const pinned = project ? item.project_pinned : item.chat_pinned;
+  return {
+    label: (pinned ? "Unpin " : "Pin ") + (project ? "project" : "chat"),
+    run: () => send(project ? "pinProject" : "pinChat", { key: idOf(item), data: pinned ? "0" : "1" })
+  };
+}
+function pinButton(item, project = false) {
+  const action = pinAction(item, project);
+  const button = el("button", { type: "button", className: "only pin", title: action.label,
+    ariaLabel: action.label + " " + (project ? projectName(item) : nameOf(item)), onclick: action.run }, svg("pin"));
+  button.setAttribute("aria-pressed", String(project ? item.project_pinned : item.chat_pinned));
+  button.dataset.key = idOf(item);
+  button.dataset.kind = project ? "project" : "chat";
+  return button;
+}
+const sidebarProjects = () => model.projects.filter(p => !p.parent).sort((a, b) => b.project_pinned - a.project_pinned);
+const chatFilters = { all: "All chats", pinned: "Pinned", active: "Active", input: "Needs you" };
+let chatFilter = "all";
+$("chat-filter").onclick = event => menu(event.currentTarget, Object.entries(chatFilters).map(([key, label]) => ({
+  label, toggle: true, on: key === chatFilter, run: () => { chatFilter = key; drawSide(); }
+})), { name: "Filter chats" });
+function matchesFilter(item, owner) {
+  if (chatFilter === "pinned") return owner.project_pinned || item.chat_pinned;
+  if (chatFilter === "active") return busy(item) || works.get(idOf(item))?.state === "waiting";
+  if (chatFilter === "input") return works.get(idOf(item))?.state === "input";
+  return true;
+}
 function drawSide() {
-  const key = JSON.stringify([model.selected, model.projects.map(p => [idOf(p), p.parent, p.root, p.label, p.icon, p.tint, nameOf(p), works.get(idOf(p))?.state, works.get(idOf(p))?.label])]);
+  const key = JSON.stringify([chatFilter, model.selected, model.projects.map(p => [idOf(p), p.project_pinned, p.chat_pinned, p.running, p.parent, p.root, p.label, p.icon, p.tint, nameOf(p), works.get(idOf(p))?.state, works.get(idOf(p))?.label])]);
   if (key === sideKey) return;
   sideKey = key;
-  const focused = document.activeElement?.closest?.("#chats") && document.activeElement.dataset.key;
+  const focused = document.activeElement.closest("#chats") ? document.activeElement.dataset : null;
+  $("chat-filter").replaceChildren(svg("filter"), chatFilters[chatFilter]);
   const rows = [];
-  for (const owner of model.projects.filter(item => !item.parent)) {
+  for (const owner of sidebarProjects()) {
     const id = idOf(owner);
+    const chats = [owner, ...model.projects.filter(other => other.parent === id)]
+      .filter(item => matchesFilter(item, owner)).sort((a, b) => b.chat_pinned - a.chat_pinned);
+    if (!chats.length) continue;
     rows.push(el("div", { className: "project", title: owner.root, oncontextmenu: event => projectMenu(event, owner) },
-      lookOf(owner), el("h2", { textContent: projectName(owner) }),
+      lookOf(owner), el("h2", { textContent: projectName(owner) }), pinButton(owner, true),
       el("button", { type: "button", className: "only", title: "Edit project", ariaLabel: `Edit ${projectName(owner)}`, onclick: () => editLook(owner) }, svg("edit")),
       el("button", { type: "button", className: "only icon i-plus", title: "New chat", ariaLabel: `New chat in ${projectName(owner)}`, onclick: () => newChat(id) })));
-    for (const item of [owner, ...model.projects.filter(other => other.parent === id)]) {
+    for (const item of chats) {
       const own = idOf(item), work = works.get(own), on = own === model.selected;
       const pick = el("button", { type: "button", className: "pick", title: nameOf(item), onclick: () => select(own) },
         el("span", { className: "name", textContent: nameOf(item) }));
@@ -81,15 +114,21 @@ function drawSide() {
       if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
       pick.dataset.key = own;
       if (on) pick.setAttribute("aria-current", "true");
-      const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick);
+      const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick, pinButton(item));
       // The first chat is the project itself; "Close project" in the command list removes it.
       if (item.parent) row.append(el("button", { type: "button", className: "close only icon i-close", ariaLabel: `Close ${nameOf(item)}`, onclick: () => closeChat(item) }));
       rows.push(row);
     }
   }
+  if (!rows.length && model.projects.length) rows.push(el("button", { type: "button", className: "reset-filter",
+    textContent: "No matches · Show all chats", onclick: () => { chatFilter = "all"; drawSide(); $("chat-filter").focus(); } }));
   $("chats").replaceChildren(...rows);
   tickWork();
-  if (focused) [...$("chats").querySelectorAll(".pick")].find(node => node.dataset.key === focused)?.focus();
+  if (focused?.key) {
+    const target = [...$("chats").querySelectorAll("[data-key]")].find(node =>
+      node.dataset.key === focused.key && node.dataset.kind === focused.kind);
+    (target || $("chat-filter")).focus();
+  }
 }
 function select(key) { if (key !== model.selected) { saveDraft(); send("select", { key }); } $("input").focus(); }
 function newChat(owner) {
@@ -103,12 +142,12 @@ function newChat(owner) {
 const spot = event => ({ x: event.clientX, y: event.clientY });
 function chatMenu(event, item) {
   event.preventDefault();
-  menu(event.currentTarget.querySelector(".pick"), [{ label: "Rename", run: () => renameChat(item) },
+  menu(event.currentTarget.querySelector(".pick"), [{ label: "Rename", run: () => renameChat(item) }, pinAction(item),
     item.parent && { label: "Close chat", danger: true, run: () => closeChat(item) }].filter(Boolean), { point: spot(event), name: nameOf(item) });
 }
 function projectMenu(event, owner) {
   event.preventDefault();
-  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, null,
+  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, pinAction(owner, true), null,
     { label: "Close project", danger: true, run: () => closeChat(owner, true) }], { point: spot(event), name: projectName(owner) });
 }
 async function renameChat(item) {
@@ -700,7 +739,7 @@ $("crumb").onclick = event => chooseProject(event);
 $("hello-project").onclick = event => chooseProject(event);
 function chooseProject(event) {
   const here = idOf(homeOf(chat()));
-  menu(event.currentTarget, [...model.projects.filter(p => !p.parent).map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
+  menu(event.currentTarget, [...sidebarProjects().map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
     null, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }], { name: "Projects" });
 }
 for (const id of ["agent", "model"]) dropdown($(id));
