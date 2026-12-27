@@ -1,0 +1,13 @@
+namespace fixing_bugs
+
+pub fn greet() -> str {
+    "hello from fixing_bugs\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "hello from fixing_bugs\n"
+}

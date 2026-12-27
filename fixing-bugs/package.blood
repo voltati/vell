@@ -1,0 +1,5 @@
+Package {
+    name: "fixing_bugs"
+    version: "0.1.0"
+    entry: "fixing_bugs.main"
+}
