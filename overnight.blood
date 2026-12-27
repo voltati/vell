@@ -213,6 +213,11 @@ fn local_step_nudge(step: u64, max_steps: u64, looking: u64) -> str {
     ""
 }
 
+/// Sent once after the checks pass: the model's own tests only show what it expected.
+fn local_review_prompt(task: str) -> str {
+    "The checks pass, but you wrote the new tests yourself, so they only show what you expected. Review your work against the task:\n\n$task\n\nTake it sentence by sentence. For each, work out by hand what an awkward input must give, add that as a test, and fix the code where it differs. Never change an expectation to match the output. If everything already holds, say so and stop."
+}
+
 fn git_head(root: str) -> str needs { std.sys.Process } {
     if capture(root, "git", ["rev-parse", "HEAD"]) is .Some(out) { return "${out.stdout.trim()}" }
     ""
@@ -225,6 +230,13 @@ fn run_diff_stat(root: str, base: str) -> str needs { std.sys.Process } {
         return excerpt(out.stdout.trim(), 4000)
     }
     ""
+}
+
+fn git_untracked(root: str) -> bool needs { std.sys.Process } {
+    if capture(root, "git", ["ls-files", "--others", "--exclude-standard"]) is .Some(out) {
+        return !out.stdout.trim().is_empty()
+    }
+    false
 }
 
 priv fn run_local_agent_sync(
@@ -437,15 +449,18 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 LocalMessage { role: "user", content: auto.prompt.clone() }
             ]
             let attempt: u64 = 0
+            let reviewed = false
             loop {
-                let res = run_local_agent_sync(work_root, binding, auto.model, auto.access_mode, ctx_limit, mut messages, binding.max_tool_steps)
+                let budget = if reviewed { std.num.min(binding.max_tool_steps, 40) } else { binding.max_tool_steps }
+                let res = run_local_agent_sync(work_root, binding, auto.model, auto.access_mode, ctx_limit, mut messages, budget)
                 report.steps += res.steps
                 report.prompt_tokens += res.prompt_tokens
                 report.completion_tokens += res.completion_tokens
                 transcript.push(res.transcript)
                 if !res.last_answer.is_empty() { report.summary = excerpt(res.last_answer, 4000) }
                 run_ok = res.ok
-                if !run_ok { break }
+                // An unfinished review does not undo work that passes the checks.
+                if !run_ok && !reviewed { break }
                 if auto.verify_cmd.is_empty() { break }
                 log_line("[bloodline] verifying: ${auto.verify_cmd}")
                 let v = run_shell_capture(work_root, auto.verify_cmd, 300)
@@ -453,7 +468,14 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 transcript.push("[verify exit=${v.exit_code}]\n${excerpt(v.output, 4000)}\n")
                 if v.exit_code == 0 {
                     log_line("[bloodline] verification passed")
-                    break
+                    run_ok = true
+                    let changed = !run_diff_stat(work_root, base_head).is_empty() || git_untracked(work_root)
+                    if reviewed || !changed { break }
+                    reviewed = true
+                    log_line("[bloodline] reviewing the work against the task")
+                    transcript.push("[review against the task]\n")
+                    messages.push(LocalMessage { role: "user", content: local_review_prompt(auto.prompt) })
+                    continue
                 }
                 log_line("[bloodline] verification failed (exit ${v.exit_code})")
                 if attempt >= auto.max_retries {

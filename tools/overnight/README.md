@@ -69,3 +69,7 @@ bloodline-autopilot "add a --version flag" --dir ~/code/app --verify "blood test
 Starts the server if needed, lets the model work on its own branch in a separate worktree,
 verifies, commits and writes a report. Your Bloodline settings and checkout stay as they are.
 Read the diff before merging: a small model can replace a file it was asked to add to.
+
+When the `--verify` command passes and files changed, the model gets the task once more and reviews its
+work against it (up to 40 steps), then the command runs again. `python3 -I tests/test_autopilot.py`
+tests this loop against a scripted model; build first.

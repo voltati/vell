@@ -1,0 +1,115 @@
+"""Runs the built headless loop against a scripted stand-in for the model server.
+
+    ./build.sh && python3 -I tests/test_autopilot.py
+"""
+import json
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BINARY = Path(__file__).resolve().parent.parent / "build" / "blood-workspace"
+TASK = "Create done.txt containing the word finished."
+
+
+def writes(path, content):
+    call = {"id": "c", "type": "function",
+            "function": {"name": "write_file", "arguments": json.dumps({"path": path, "content": content})}}
+    return {"content": "", "tool_calls": [call]}
+
+
+def says(text):
+    return {"content": text}
+
+
+class AutopilotTest(unittest.TestCase):
+    def run_autopilot(self, replies, verify, steps=60):
+        requests = []
+
+        class Model(BaseHTTPRequestHandler):
+            def reply(self, body):
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.reply({"data": [{"id": "local-model"}]})
+
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                message = replies.pop(0) if replies else says("Nothing more to do.")
+                self.reply({"choices": [{"message": dict(message, role="assistant")}], "usage": {}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        project, state, home = root / "project", root / "state", root / "home"
+        for folder in (project, state, home):
+            folder.mkdir()
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        git = lambda *args, cwd=project: subprocess.run(
+            ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+        git("init", "-q")
+        (project / "readme").write_text("x\n")
+        git("add", ".")
+        git("commit", "-qm", "start")
+        (state / "workspace.json").write_text(json.dumps({
+            "bindings": [{"id": "t", "label": "t", "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+                          "model": "local-model", "agentic": True, "timeout_sec": 60, "max_tool_steps": steps}],
+            "automations": [{"id": "t", "name": "t", "provider": "api:t", "prompt": TASK,
+                             "project_root": str(project), "use_worktree": True, "verify_cmd": verify,
+                             "max_retries": 0, "access_mode": "ask-vulnerable"}],
+        }))
+        run = subprocess.run([str(BINARY), "--run-automation", "t", str(state)], cwd=project, env=env,
+                             capture_output=True, text=True, timeout=120)
+        branch = git("branch", "--list", "overnight-*", "--format=%(refname:short)").strip()
+        files = git("ls-tree", "--name-only", branch).split() if branch else []
+        return run, requests, files
+
+    def test_a_passing_run_is_reviewed_once_against_the_task(self):
+        run, requests, files = self.run_autopilot(
+            [writes("done.txt", "finished"), says("Done."), writes("reviewed.txt", "y"), says("Checked.")],
+            "test -f done.txt")
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(len(requests), 4, run.stdout)
+        review = requests[2]["messages"][-1]
+        self.assertEqual(review["role"], "user")
+        self.assertIn(TASK, review["content"])
+        self.assertIn("reviewed.txt", files)
+
+    def test_a_run_that_changed_nothing_is_not_reviewed(self):
+        run, requests, _ = self.run_autopilot([says("No change needed.")], "true")
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(len(requests), 1, run.stdout)
+
+    def test_a_review_that_breaks_the_check_fails_the_run(self):
+        run, _, _ = self.run_autopilot(
+            [writes("done.txt", "finished"), says("Done."), writes("broken", "y"), says("Checked.")],
+            "test -f done.txt && ! test -f broken")
+        self.assertEqual(run.returncode, 1, run.stdout)
+
+    def test_a_review_that_runs_out_of_steps_keeps_a_passing_result(self):
+        unrun = says("<tool_call>\n<function=run_command>\n</function>\n</tool_call>")
+        run, _, files = self.run_autopilot(
+            [writes("done.txt", "finished"), says("Done."), writes("a", "1"), unrun],
+            "test -f done.txt", steps=1)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertIn("done.txt", files)
+
+
+if __name__ == "__main__":
+    unittest.main()
