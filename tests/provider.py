@@ -54,6 +54,7 @@ def codex():
                     "displayName": "Fixture Codex Deep",
                     "isDefault": False,
                     "hidden": False,
+                    "serviceTiers": [{"id": "priority", "name": "Fast"}],
                     "supportedReasoningEfforts": [
                         {"reasoningEffort": "medium", "description": "Balanced"},
                         {"reasoningEffort": "high", "description": "Deep"}
@@ -67,6 +68,11 @@ def codex():
                     "hidden": True
                 }
             ], nextCursor=None)
+        elif method == "skills/list":
+            result(request, data=[{"cwd": request["params"]["cwds"][0], "errors": [], "skills": [
+                {"name": "app-6a5b:fixture:codex-skill", "description": "Only the agent knows this one", "path": "/fixture/SKILL.md", "scope": "user", "enabled": True}]}] if request["id"] == 3 else [])
+            if request["id"] == 2:
+                send(method="skills/changed", params={})
         elif method in ("thread/start", "thread/resume"):
             params = request.get("params") or {}
             if params.get("model"):
@@ -77,9 +83,10 @@ def codex():
             if params.get("model"):
                 last_model = params["model"]
             last_effort = params.get("effort", "")
+            tier = params.get("serviceTier", "")
             for item in params.get("input", []):
                 text = item.get("text", "")
-                if text.startswith("Fix @main.txt") and "Keep drafts open, and check" in text:
+                if "Fix @main.txt" in text and "Keep drafts open, and check" in text:
                     assert "fixture attachment contents" in text, "Codex did not receive the attachment"
             result(request, turn={"id": "turn-workspace"})
             queue = [101, 102]
@@ -93,7 +100,7 @@ def codex():
             queue.remove(request["id"])
             if not queue:
                 update()
-                tag = f" [{last_model}{('/' + last_effort) if last_effort else ''}]"
+                tag = f" [{last_model}{('/' + last_effort) if last_effort else ''}{(' ' + tier) if tier else ''}]"
                 send(method="item/agentMessage/delta", params={"delta": "Codex completed." + tag})
                 send(method="turn/completed", params={"turn": {"status": "completed"}})
 
@@ -113,7 +120,7 @@ def claude():
             send(type="control_response", response={
                 "subtype": "success",
                 "request_id": request.get("request_id", ""),
-                "response": {"model": active_model}
+                "response": {"model": active_model, "commands": [{"name": "fixture:claude-skill", "description": "Claude knows this one", "source": "plugin"}] if req.get("subtype") == "initialize" else []}
             })
         elif request.get("type") == "user":
             send(type="system", subtype="init", session_id="claude-workspace", model=active_model)
@@ -191,7 +198,10 @@ def antigravity():
             pending = None
 
 
-if "exec" in sys.argv[1:]:
+if "exec" in sys.argv[1:] and "-o" in sys.argv:
+    sys.stdin.read()
+    Path(sys.argv[sys.argv.index("-o") + 1]).write_text("- First step\n- Second step\n")
+elif "exec" in sys.argv[1:]:
     sys.stdin.read()
     send(type="item.completed", item={"type": "agent_message", "text": "If saving fails, the draft stays open."})
 elif Path(sys.argv[0]).name == "agy" and len(sys.argv) > 1 and sys.argv[1] == "models":

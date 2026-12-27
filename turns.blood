@@ -70,6 +70,15 @@ priv fn plan_lead(project: Project) -> str {
     "Plan mode: investigate and answer with a short numbered plan. Do not create, edit or delete any file and do not run commands that change anything.\n\n"
 }
 
+/// Codex takes the speed with each turn; Claude Code only when it starts.
+priv fn set_fast_mode(mut project: Project, mut run: Connection, on: bool) needs { Desktop } {
+    if project.fast == on { return }
+    project.fast = on && (project.provider == "claude" || project.provider == "codex")
+    if project.fast { project.fast_used = true }
+    if project.provider != "claude" { return }
+    if project.running { run.needs_restart = true } else { restart_agent(project, mut run) }
+}
+
 priv fn set_plan_mode(mut project: Project, mut run: Connection, on: bool) needs { Desktop } {
     if on && !provider_capabilities(project.provider).plan {
         notice("Plan mode is not available for ${project.provider}.")

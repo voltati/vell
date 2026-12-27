@@ -19,6 +19,8 @@ priv extern service Desktop {
     fn lock_state(path: [u8]) -> i32 = "bw_lock_state"
     fn read_tail(path: [u8], mut output: [u8]) -> i64 = "bw_read_tail"
     fn copy(text: [u8]) = "bw_copy"
+    fn window(action: [u8]) = "bw_window"
+    fn frame(rect: [u8]) = "bw_frame"
     fn quit() = "bw_quit"
     fn shutdown() = "bw_shutdown"
 }

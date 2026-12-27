@@ -180,7 +180,8 @@ priv fn parse_claude_models(response: std.json.Cursor) -> Vec<ModelOption> {
             if !name.is_empty() { efforts.push(move name) }
         }
         let is_default = !preferred.is_empty() && resolved == preferred
-        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default, resolved: move resolved })
+        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default, resolved: move resolved,
+            fast: item.bool_or("supportsFastMode", false) ?? false })
     }
     move options
 }
@@ -202,7 +203,10 @@ priv fn parse_codex_models(result: std.json.Cursor) -> Vec<ModelOption> {
             let level = property(opt, "reasoningEffort")
             if !level.is_empty() && !efforts.contains(level) { efforts.push(move level) }
         }
-        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default })
+        let tiers = field(item, "serviceTiers")
+        let fast = false
+        while (tiers.next_elem() ?? .None) is .Some(tier) { if property(tier, "id") == "priority" { fast = true } }
+        options.push(ModelOption { id: move id, label: move label, efforts: move efforts, is_default: is_default, fast: fast })
     }
     move options
 }
@@ -554,6 +558,10 @@ priv fn launch_provider(mut project: Project, mut run: Connection, move snapshot
             args.push("--effort")
             args.push(project.effort.clone())
         }
+        if project.fast {
+            args.push("--settings")
+            args.push("{\"fastMode\":true}")
+        }
         if !run.pending_system_prompt.is_empty() {
             args.push("--append-system-prompt")
             args.push(run.pending_system_prompt.clone())
@@ -616,6 +624,9 @@ priv fn send_prompt(project: Project, mut run: Connection) needs { Desktop } {
             let extra = ""
             if !project.model.is_empty() { extra.push(",\"model\":${quote(project.model)}") }
             if !project.effort.is_empty() { extra.push(",\"effort\":${quote(project.effort)}") }
+            // The tier stays with the thread, so switching off has to be said too.
+            if project.fast { extra.push(",\"serviceTier\":\"priority\"") }
+            else if project.fast_used { extra.push(",\"serviceTier\":\"default\"") }
             rpc(key, 3, "turn/start", "{\"threadId\":$session,\"input\":${codex_input(run.prompt, run.images)}$extra}")
         }
     }
@@ -899,6 +910,7 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                 let reported = property(message, "model")
                 if !reported.is_empty() { project.active_model = reported.clone() }
                 merge_claude_catalog(mut catalogs, reported, message)
+                if project.fast && property(message, "fast_mode_state") == "off" { notice("Fast is not available for this model or account, so it runs at normal speed.") }
             }
         }
         "control_response" => {

@@ -36,7 +36,8 @@ typedef struct {
 
 static GQueue events = G_QUEUE_INIT;
 static GHashTable *children;
-static GtkWidget *window, *layout, *preview_box;
+static GtkWidget *window, *layout, *stack, *preview_box;
+static bool framed, frame_shown;
 static WebKitWebView *shell_view, *preview_view;
 static char *shell_uri, *preview_origin, *preview_address;
 static guint preview_retry;
@@ -188,6 +189,9 @@ int32_t bw_init(const char *directory, size_t length) {
     gtk_window_set_default_size(GTK_WINDOW(window), 1440, 900);
     gtk_widget_set_name(window, "bloodline");
     g_signal_connect(window, "delete-event", G_CALLBACK(closing), NULL);
+    // A display without a DPI makes WebKit lay the page out at a negative size.
+    GdkScreen *screen = gtk_widget_get_screen(window);
+    if (gdk_screen_get_resolution(screen) <= 0) gdk_screen_set_resolution(screen, 96);
     layout = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_container_add(GTK_CONTAINER(window), layout);
     shell_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "is-ephemeral", TRUE, NULL));
@@ -202,7 +206,9 @@ int32_t bw_init(const char *directory, size_t length) {
     // The interface is text and short transitions: drawing it on the CPU starts faster and uses less memory.
     webkit_settings_set_hardware_acceleration_policy(webkit_web_view_get_settings(shell_view),
                                                      WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
-    gtk_paned_pack1(GTK_PANED(layout), GTK_WIDGET(shell_view), TRUE, FALSE);
+    stack = gtk_overlay_new();
+    gtk_container_add(GTK_CONTAINER(stack), GTK_WIDGET(shell_view));
+    gtk_paned_pack1(GTK_PANED(layout), stack, TRUE, FALSE);
     preview_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_no_show_all(preview_box, TRUE);
     gtk_paned_pack2(GTK_PANED(layout), preview_box, TRUE, FALSE);
@@ -303,9 +309,35 @@ void bw_preview(const char *url, size_t length) {
     g_signal_connect(preview_view, "permission-request", G_CALLBACK(permission), NULL);
     gtk_box_pack_start(GTK_BOX(preview_box), GTK_WIDGET(preview_view), TRUE, TRUE, 0);
     gtk_widget_show(GTK_WIDGET(preview_view));
-    gtk_widget_show(preview_box);
-    gtk_paned_set_position(GTK_PANED(layout), gtk_widget_get_allocated_width(layout) * 55 / 100);
+    if (!framed) {
+        gtk_widget_show(preview_box);
+        gtk_paned_set_position(GTK_PANED(layout), gtk_widget_get_allocated_width(layout) * 55 / 100);
+    } else if (frame_shown) gtk_widget_show(preview_box);
     webkit_web_view_load_uri(preview_view, preview_address);
+}
+
+/* The rebuilt interface gives the preview a rectangle of its page, "x,y,width,height"; no width hides it.
+ * The preview stays a view of its own without the bridge, it only lies on top. */
+void bw_frame(const char *rect, size_t length) {
+    if (closed || !stack) return;
+    g_autofree char *value = copy_text(rect, length);
+    int x = 0, y = 0, width = 0, height = 0;
+    if (sscanf(value, "%d,%d,%d,%d", &x, &y, &width, &height) != 4) width = height = 0;
+    if (!framed) {
+        framed = true;
+        g_object_ref(preview_box);
+        gtk_container_remove(GTK_CONTAINER(layout), preview_box);
+        gtk_overlay_add_overlay(GTK_OVERLAY(stack), preview_box);
+        g_object_unref(preview_box);
+        gtk_widget_set_halign(preview_box, GTK_ALIGN_START);
+        gtk_widget_set_valign(preview_box, GTK_ALIGN_START);
+    }
+    frame_shown = width > 0 && height > 0 && x >= 0 && y >= 0;
+    if (!frame_shown) { gtk_widget_hide(preview_box); return; }
+    gtk_widget_set_margin_start(preview_box, x);
+    gtk_widget_set_margin_top(preview_box, y);
+    gtk_widget_set_size_request(preview_box, width, height);
+    if (preview_view) gtk_widget_show(preview_box);
 }
 
 static bool start_artery_picker(bool folder, bool multiple, const char *title) {
@@ -716,6 +748,27 @@ void bw_end_input(const char *key, size_t length) {
 }
 
 void bw_quit(void) { closed = true; }
+
+/* The rebuilt interface draws its own title bar and sends what happens on it. */
+void bw_window(const char *action, size_t length) {
+    if (closed || !window) return;
+    g_autofree char *name = copy_text(action, length);
+    GtkWindow *top = GTK_WINDOW(window);
+    if (!strcmp(name, "bar")) gtk_window_set_decorated(top, FALSE);
+    else if (!strcmp(name, "size")) {
+        if (gtk_window_is_maximized(top)) gtk_window_unmaximize(top); else gtk_window_maximize(top);
+    } else if (!strcmp(name, "move")) {
+        GdkWindow *surface = gtk_widget_get_window(window);
+        GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(window));
+        GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+        if (!surface || !pointer) return;
+        int x = 0, y = 0;
+        GdkModifierType held = 0;
+        gdk_window_get_device_position(surface, pointer, NULL, NULL, &held);
+        gdk_device_get_position(pointer, NULL, &x, &y);
+        if (held & GDK_BUTTON1_MASK) gtk_window_begin_move_drag(top, GDK_BUTTON_PRIMARY, x, y, GDK_CURRENT_TIME);
+    }
+}
 
 void bw_copy(const char *text, size_t length) {
     if (closed) return;

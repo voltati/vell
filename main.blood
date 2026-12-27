@@ -6,6 +6,7 @@ pub fn main() -> u8 {
         if arguments.len() == 3 && arguments[0] == "--snapshot" {
             return snapshot_worker(arguments[1], arguments[2])
         }
+        if arguments.len() == 2 && arguments[0] == "--usage" { return usage_worker(arguments[1]) }
         if arguments.len() >= 1 && arguments[0] == "--run-overnight" {
             let custom = arguments.get_cloned(1).unwrap_or("")
             return run_overnight_cli(custom)
@@ -32,6 +33,10 @@ pub fn main() -> u8 {
             let length = Desktop.next(mut buffer.items.slice_mut(0, 4194304))
             if length < 0 { break }
             let request = std.json.Cursor.new(buffer.view_of()[0..length.to_u64()])
+            let wall = std.sys.Clock.wall()
+            app.now = (wall.ns / 1000000000).to_u64()
+            app.zone = std.sys.Clock.zone_offset(wall) ?? 0
+            for run in mut app.connections { run.now = app.now }
             dispatch(mut app, request)
         }
         persist(app)
@@ -41,6 +46,7 @@ pub fn main() -> u8 {
         clean_stage(app.skill.stage_root)
         clean_stage(app.plugin.stage_root)
         clean_stage(app.agent_gen_req_dir)
+        clean_stage(app.notes_dir)
         for run in app.connections {
             clean_stage(run.snapshot_dir)
             clean_stage(run.explain_dir)
@@ -172,6 +178,17 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
                 else { "codex" }
             refresh_models(mut app, provider)
         }
+        "words" | "wordSave" | "wordDelete" | "wordsOn" | "wordsSeen" => word_action(mut app, op, key, data, request)
+        "docRead" | "docSave" | "designAdd" | "designDelete" => docs_action(mut app, op, data, request)
+        "recap" => emit("recap", "", std.json.encode(recap_rows(app.saved.projects, app.now)))
+        "projectLook" => {
+            set_project_look(mut app, key, request)
+            persist(app)
+            render(app)
+        }
+        "window" => Desktop.window(std.bytes.of_str(data))
+        "find" => emit("found", "", std.json.encode(find_chats(app.saved.projects, data)))
+        "browserFrame" => Desktop.frame(std.bytes.of_str(data))
         "copy" => Desktop.copy(std.bytes.of_str(excerpt(data, 500000)))
         "hidePreview" => Desktop.preview([])
         "quit" => Desktop.quit()
@@ -417,6 +434,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             stop_voice(mut app)
             return
         }
+        "voiceCancel" => {
+            cancel_voice(mut app)
+            return
+        }
         "accessMode" => {
             let mode = property(request, "mode")
             let before = app.saved.projects[index].access_mode.clone()
@@ -440,16 +461,39 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             emit("dictResults", app.saved.selected, std.json.encode(hits))
             return
         }
+        "skillHide" | "skillShow" => {
+            hide_skill(mut app, index, data, op == "skillHide")
+            return
+        }
+        "secondOpinion" => second_opinion(mut app, index)
+        "gitBranches" => {
+            emit_branches(app, index)
+            return
+        }
+        "gitSwitch" => {
+            switch_branch(mut app, index, data, request.bool_or("create", false) ?? false)
+            return
+        }
+        "notesTasks" => {
+            let notes = read_text_or_empty(notes_path(app.state_root, owner_id(app.saved.projects[index])))
+            emit("tasks", app.saved.selected, std.json.encode(note_tasks(notes)))
+            return
+        }
+        "startTasks" => start_tasks(mut app, index, request)
+        "limitCheck" => {
+            check_limits(mut app, index)
+            return
+        }
         "commands" => {
-            let commands = list_commands(app.saved.projects[index].root, app.saved.projects[index].provider)
-            emit("commands", app.saved.selected, std.json.encode(commands))
+            emit_commands(app, index)
+            request_skills(mut app, index, data == "refresh")
             return
         }
         "sessionList" | "sessionSearch" | "sessionOpen" => {
             history_action(mut app, index, op, data, request)
             return
         }
-        "gitPush" | "prCreate" | "prStatus" | "mcpList" | "mcpToggle" => {
+        "pulls" | "issues" | "issueCreate" | "gitPush" | "prCreate" | "prStatus" | "mcpList" | "mcpToggle" => {
             remote_action(mut app, index, op, data, request)
             return
         }
@@ -460,7 +504,18 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "prompt" => {
             let prompt_text = excerpt(data, 60000)
+            if habit_of(app.saved.projects, app.saved.habits, prompt_text) is .Some(habit) {
+                emit("habit", chat_id(app.saved.projects[index]), std.json.encode(habit))
+            }
             submit_prompt(mut app, index, prompt_text, property(request, "mode"))
+        }
+        "habitYes" | "habitNo" => {
+            habit_action(mut app, index, op, data, request)
+            return
+        }
+        "chromium" => {
+            open_chromium(app, data)
+            return
         }
         "exportMarkdown" => {
             let home = std.sys.Env.var("HOME").unwrap_or("")
@@ -555,7 +610,8 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "unqueue" => {
             let at = request.u64_or("at", 0) ?? 0
-            if at < app.saved.projects[index].queued.len() { let _removed = app.saved.projects[index].queued.try_remove(at) }
+            // The queue may have moved on since the button was drawn, so the text has to match.
+            if at < app.saved.projects[index].queued.len() && app.saved.projects[index].queued[at] == property(request, "from") { let _removed = app.saved.projects[index].queued.try_remove(at) }
         }
         "editQueued" => {
             let at = request.u64_or("at", 0) ?? 0
@@ -563,6 +619,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 drain_turns(mut app)
             }
         }
+        "fastMode" => set_fast_mode(mut app.saved.projects[index], mut app.connections[index], data == "1")
         "planMode" => set_plan_mode(mut app.saved.projects[index], mut app.connections[index], data == "1")
         "compact" => compact_context(mut app.saved.projects[index], mut app.connections[index])
         "approvalDecision" => {
@@ -597,6 +654,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             let tab = sanitize_tab_id(property(request, "tab"))
             Desktop.stop(std.bytes.of_str(terminal_key(chat_id(app.saved.projects[index]), tab)))
             forget_terminal(mut app.connections[index], tab)
+            return
+        }
+        "notesOpen" | "notesSave" | "notesAsk" | "notesStop" | "notesDone" => {
+            notes_action(mut app, index, op, data)
             return
         }
         "files" => {
@@ -640,6 +701,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             if focus == "codex" || focus == "all" { request_codex_quota(mut app, true) }
             if focus == "antigravity" || focus == "all" { request_antigravity_quota(mut app, true) }
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, true)))
+            return
+        }
+        "usagePage" => {
+            open_usage(mut app, request.u64_or("days", 7) ?? 7, request.bool_or("refresh", false) ?? false)
             return
         }
         "usagePlan" => {
@@ -819,6 +884,8 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         // path is "what.number:chat"
         let route = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
         let what = try { std.text.split_once(route.before, ".")? } catch { std.NotFound { .. } => return }
+        if pull_event(mut app, what.before, what.after, route.after, op, data) { return }
+        if issue_event(mut app, what.before, what.after, route.after, op, data) { return }
         if op == "childExit" { emit("remoteDone", route.after, "${what.before} $data") }
         else { emit("remoteLog", route.after, data) }
         return
@@ -834,6 +901,18 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     if kind == "usage" && path == "antigravity" {
         antigravity_quota_event(mut app, op, data)
+        return
+    }
+    if kind == "notes" {
+        notes_event(mut app, path, op, data)
+        return
+    }
+    if kind == "skills" {
+        skills_event(mut app, path, op, data)
+        return
+    }
+    if kind == "usage" && path == "tokens" {
+        usage_tokens_event(mut app, op, data)
         return
     }
     if kind == "usage" && path == "codex" {

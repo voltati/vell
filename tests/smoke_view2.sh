@@ -6,10 +6,30 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
 mkdir "$scratch/a" "$scratch/b" "$scratch/bin" "$scratch/home"
 export HOME="$scratch/home"
+# One reply, logged twice the way Claude Code does it, for the usage page.
+mkdir -p "$HOME/.claude/projects/fixture"
+for _ in 1 2; do
+    printf '{"type":"assistant","timestamp":"%s","message":{"id":"m1","model":"fixture-opus","usage":{"input_tokens":200,"cache_read_input_tokens":800,"output_tokens":500}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+done > "$HOME/.claude/projects/fixture/log.jsonl"
 cp -rL "$root/view2" "$scratch/view"
 cp "$root/tests/smoke_view2.js" "$scratch/view/smoke.js"
 sed -i '/<script defer src="panels.js"/a\  <script defer src="smoke.js"></script>' "$scratch/view/index.html"
 for agent in codex claude agy; do ln -s "$root/tests/provider.py" "$scratch/bin/$agent"; done
+cat > "$scratch/bin/gh" <<'GH'
+#!/bin/sh
+if [ "$1" = pr ]; then
+    printf '[{"number":12,"title":"Keep drafts","body":"","headRefName":"drafts","isDraft":true,"url":"https://example.invalid/12"}]'
+    exit 0
+fi
+printf '[{"number":7,"title":"Drafts vanish","body":"Steps **here**","labels":[{"name":"bug"}],"url":"https://example.invalid/7"}]'
+GH
+chmod +x "$scratch/bin/gh"
+# A microphone and a speech model that exist only here. The engine looks in ~/.local/bin before /usr/bin.
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/whisper"
+printf '#!/bin/sh\nfor last; do :; done\necho RIFF > "$last"\nexec sleep 60\n' > "$HOME/.local/bin/pw-record"
+printf '#!/bin/sh\nwhile [ "$1" != -f ]; do shift; done\necho "[BLANK_AUDIO] hello from the microphone" > "$2.txt"\n' > "$HOME/.local/bin/whisper-cli"
+chmod +x "$HOME/.local/bin/pw-record" "$HOME/.local/bin/whisper-cli"
+: > "$HOME/.local/share/whisper/ggml-base.bin"
 for project in a b; do
     folder="$scratch/$project"
     printf 'Original behavior.\n' > "$folder/main.txt"

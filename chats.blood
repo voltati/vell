@@ -69,7 +69,7 @@ priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs 
         provider: source.provider.clone(), model: source.model.clone(), effort: source.effort.clone(),
         agent_profile: source.agent_profile.clone(),
         access_mode: source.access_mode.clone(), env_mode: source.env_mode.clone(),
-        cloud_host: source.cloud_host.clone(), is_blood: source.is_blood, mcp_off: source.mcp_off.clone()
+        cloud_host: source.cloud_host.clone(), design: source.design.clone(), is_blood: source.is_blood, mcp_off: source.mcp_off.clone()
     })
     app.connections.push(Connection {})
     select_chat(mut app, id)
@@ -120,8 +120,24 @@ priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.jso
     render(app)
 }
 
+/// Name, icon and color of a project. They belong to its first chat.
+priv fn set_project_look(mut app: App, key: str, request: std.json.Cursor) {
+    let .Some(index) = project_index(app, key) else { return }
+    let owner = owner_id(app.saved.projects[index])
+    let .Some(home) = project_index(app, owner) else { return }
+    let icon = sanitize_setting(property(request, "icon"), 24)
+    let tint = property(request, "tint")
+    app.saved.projects[home].icon = move icon
+    let tints: Vec<str> = ["red", "orange", "yellow", "green", "cyan", "blue", "violet", "pink"]
+    app.saved.projects[home].tint = if tints.contains(tint) { move tint } else { "" }
+    app.saved.projects[home].label = sanitize_setting(property(request, "label"), 60)
+    // The design goes with every chat of the project.
+    let design = design_slug(property(request, "design"))
+    for chat in mut app.saved.projects { if owner_id(chat) == owner { chat.design = design.clone() } }
+}
+
 /// What the sidebar shows next to a chat: waiting for an answer, or finished while you were elsewhere.
-priv fn update_status(mut app: App, index: u64, was_busy: bool) {
+priv fn update_status(mut app: App, index: u64, was_busy: bool) needs { Desktop } {
     let run = app.connections[index]
     let waiting = !run.approvals.is_empty()
     app.saved.projects[index].waiting = waiting
@@ -130,6 +146,7 @@ priv fn update_status(mut app: App, index: u64, was_busy: bool) {
             else if run.stage == "active" || run.snapshot_phase == "after" { "running" } else { "pending" }
         app.saved.projects[index].attention = ""
     } else {
+        if was_busy { learn_from_reply(mut app, index) }
         if !app.saved.projects[index].queued.is_empty() { app.saved.projects[index].phase = "queued" }
         if was_busy && chat_id(app.saved.projects[index]) != app.saved.selected {
             app.saved.projects[index].attention = if run.failure { "failed" } else if run.cancelled { "" } else { "done" }

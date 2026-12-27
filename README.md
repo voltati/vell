@@ -105,9 +105,40 @@ bloodline /path/to/project-a /path/to/project-b
 
 ### the rebuilt interface
 
-`./run.sh --new` starts the rebuilt interface from `view2/`: chats on the left, one conversation, and everything else closed until you ask for it with `Ctrl+P`. It uses the same engine but its own state in `~/.local/state/blood-workspace-2`, so it can run next to the current one. Bring an earlier conversation over with `Ctrl+P` → **Continue an earlier session**.
+`./run.sh --new` starts the rebuilt interface from `view2/`: chats on the left, one conversation, and everything else closed until you ask for it. It uses the same engine but its own state in `~/.local/state/blood-workspace-2`, so it can run next to the current one. Bring an earlier conversation over with `Ctrl+P` → **Continue an earlier session**.
 
-One rule keeps it clean: a new feature never gets a permanent button. It goes into the command list first.
+- **Search** (`Ctrl+P`) in the sidebar suggests chats, commands and skills as you type.
+- The **side panel** (`Ctrl+Shift+B`) has Changes, Terminal, Browser, Context and Notes. The browser only opens sites that run on this computer.
+- Under the message box you pick the checkout or a new worktree, the branch, and what the agent may do.
+- `Ctrl+B` or the button at the top left folds the sidebar away.
+- A request you make a third time is offered as a skill. A yes puts the request for writing it into the box; you send it.
+- New sessions are told to check their skills before a task and to ask you before using one (Settings → Chat).
+- **Fun** (Settings → Appearance) swaps in sillier working words and splashes a few drops when a turn is done.
+- **Chromium** in the Browser tab opens the address in a real Chromium window with its own profile.
+- **Pull requests** lists the open ones through `gh` and can open one from the current branch.
+
+It has a plain dark and light theme and follows the system unless you pick one under **Settings** → Appearance (`Ctrl+,`), along with accent color, text size and density.
+
+- **Mode** next to the agent has **Plan** and **Fast**. Fast is only offered for models that support it, and it uses up more of your limit.
+- **Issues** reads the open GitHub issues through `gh`. **Work on this** puts one into the message box; **New issue** creates one.
+- **Notes** is a scratchpad per project, saved as Markdown under the state folder. **Ask AI** starts one read-only run of Claude Code or Codex.
+- **Skills** (or `/`) lists what the agent reports itself, including plugins.
+- **Dictionary** (in Settings or the search) explains your slang to the agent. When you use a word it cannot place, it asks, and then offers to save your explanation. Nothing is saved until you say yes.
+- The bar at the bottom of the message box shows how full the context is. Click it for the numbers.
+- The current effort sits beside the agent. Click it for the slider.
+- The microphone dictates into the message box with `pw-record` and `whisper-cli`, all on your computer. `Escape` cancels. It needs a model in `~/.local/share/whisper`; a `.en` model understands English only.
+- After a turn that changed files, **Undo** puts them back and **Second opinion** lets the other agent read the changes in plan mode. Undo works until the app is closed.
+- **Tasks** in the notes turns ticked list lines into chats, at most six at a time.
+- A warning appears above the message box when a Claude Code or Codex limit has 15% or less left.
+- **While you were away** (`Ctrl+R`) lists what every chat did in the last two days.
+- **Settings** has tabs for `context.md`, `design.md` and `soul.md`. `context.md` and `design.md` live in `~/.config/bloodline/`; a project can add its own design from `~/.config/bloodline/designs/` under **Edit project**. New sessions read them.
+- Only a short list of skills is offered (the Blood ones and a few everyday ones). The rest sit under **Hidden** in Skills, one click from coming back. Nothing is uninstalled.
+
+Its look and parts of its code come from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, [license](view2/vendor/t3code-LICENSE)); it is not affiliated with or endorsed by T3 Tools.
+
+**Usage** (`Ctrl+U`) shows what is left of your limits and the tokens per day and model. The tokens are read from the logs Claude Code and Codex keep on your computer; other agents are not counted. A running chat says how long it has been working.
+
+One rule keeps it clean: a new feature goes into an existing place (the sidebar foot, the side panel, the row under the box or Settings) or into the search.
 
 ## `▸` local model chats
 

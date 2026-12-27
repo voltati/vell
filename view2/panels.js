@@ -3,7 +3,7 @@
 
 /* Changes */
 let diffKey = "", wasBusy = false;
-const diffOpen = () => !$("diff").hidden;
+const diffOpen = () => !$("rpanel").hidden && !$("diff").hidden;
 function filesOf(diff) {
   const out = [];
   const lines = diff.split("\n");
@@ -31,8 +31,6 @@ function filesOf(diff) {
 /* A deleted "-- x" line followed by an added "++ y" line looks like a file header; a real one is followed by a hunk. */
 const inHunk = (lines, i) => !lines[i + 2]?.startsWith("@@");
 function drawDiff(item, switched) {
-  const count = (item.files || []).length;
-  $("diff-toggle").textContent = count ? `Changes ${count}` : "Changes";
   const finished = wasBusy && !busy(item) && !switched;
   wasBusy = busy(item);
   if (!diffOpen()) return;
@@ -59,22 +57,110 @@ function drawDiff(item, switched) {
   $("diff-files").scrollTop = top;
 }
 function showDiff(open = !diffOpen()) {
-  if (open === diffOpen()) return;
-  $("diff").hidden = $("diff-split").hidden = !open;
-  $("diff-toggle").setAttribute("aria-expanded", String(open));
-  if (!open) { if (chat()) $("input").focus(); return; }
-  diffKey = "";
-  drawDiff(chat(), false);
-  act("gitDiff", { scope: $("scope").value });
+  if (open) showPanel("diff"); else if (diffOpen()) showPanel(null);
 }
-$("diff-toggle").onclick = () => showDiff();
-$("diff-close").onclick = () => showDiff(false);
+
+/* The side panel: one place with tabs for everything that stays closed until asked for. */
+let panel = "diff";
+const panels = ["diff", "term", "browser", "ctx", "notes"];
+function showPanel(tab) {
+  if (tab && !chat()) return;
+  const before = $("rpanel").hidden ? "" : panel;
+  if (before === "notes" && tab !== "notes") saveNotes();
+  $("rpanel").hidden = $("diff-split").hidden = !tab;
+  for (const id of panels) $(id).hidden = id !== tab;
+  $("toggle-panel").setAttribute("aria-expanded", String(Boolean(tab)));
+  $("open-notes").setAttribute("aria-expanded", String(tab === "notes"));
+  if (tab) panel = tab;
+  for (const button of $("ptabs").querySelectorAll("[data-panel]")) { button.setAttribute("aria-selected", String(button.dataset.panel === tab)); button.tabIndex = button.dataset.panel === panel ? 0 : -1; }
+  if (before === "browser" && tab !== "browser") syncFrame();
+  if (!tab) { if (before && chat()) $("input").focus(); return; }
+  if (tab !== before) openPanel(tab);
+}
+function openPanel(tab) {
+  if (tab === "diff") { diffKey = ""; drawDiff(chat(), false); act("gitDiff", { scope: $("scope").value }); }
+  if (tab === "term") focusTerminal();
+  if (tab === "browser") openBrowser();
+  if (tab === "ctx") drawContext();
+  if (tab === "notes") { switchNotes(); $("notes-text").focus(); }
+}
+function switchPanel() {
+  for (const [key, item] of shells) item.node.hidden = key !== model.selected;
+  send("hidePreview");
+  if (!$("rpanel").hidden && panel !== "diff") openPanel(panel);
+}
+for (const button of $("ptabs").querySelectorAll("[data-panel]")) button.onclick = () => showPanel(button.dataset.panel);
+$("ptabs").onkeydown = event => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (!step || !event.target.dataset.panel) return;
+  event.preventDefault();
+  const next = panels[(panels.indexOf(event.target.dataset.panel) + step + panels.length) % panels.length];
+  showPanel(next);
+  $("ptabs").querySelector(`[data-panel="${next}"]`).focus();
+};
+$("toggle-panel").onclick = () => showPanel($("rpanel").hidden ? panel : null);
+$("panel-close").onclick = () => showPanel(null);
+
+/* Browser: a view of its own that only loads this computer. It lies on top of #frame. */
+let frameKey = "";
+function syncFrame() {
+  const covered = document.querySelector("dialog[open], .menu, #found-window:not([hidden])");
+  let rect = "";
+  if (!$("rpanel").hidden && !$("browser").hidden && !covered) {
+    const box = $("frame").getBoundingClientRect();
+    rect = [box.left, box.top, box.width, box.height].map(Math.round).join(",");
+  }
+  if (rect === frameKey) return;
+  frameKey = rect;
+  send("browserFrame", { data: rect });
+}
+new ResizeObserver(syncFrame).observe($("frame"));
+new MutationObserver(syncFrame).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden"] });
+window.addEventListener("resize", syncFrame);
+const browse = () => ({ type: "web", url: $("url").value.trim(), command: $("serve-command").value.trim() });
+function openBrowser() {
+  const item = chat();
+  $("url").value = item.preview_url || "";
+  $("serve-command").value = item.preview_command || "";
+  $("serve-log").textContent = "";
+  $("serve-go").textContent = item.preview_running ? "Stop" : "Run";
+  if (item.preview_url) act("previewShow", browse());
+  requestAnimationFrame(syncFrame);
+}
+$("address").onsubmit = event => {
+  event.preventDefault();
+  if (!$("url").value.trim()) return;
+  if (!/^https?:/.test($("url").value)) $("url").value = "http://" + $("url").value.trim();
+  act("previewShow", browse());
+  syncFrame();
+};
+$("serve").onsubmit = event => {
+  event.preventDefault();
+  act(chat().preview_running ? "previewStop" : "previewStart", browse());
+};
+
+/* Context */
+function drawContext() {
+  const item = chat();
+  if (!item) return;
+  const meter = meters.get(idOf(item)), attached = files.get(idOf(item)) || [];
+  const link = (label, run) => el("button", { type: "button", className: "outline", textContent: label, onclick: run });
+  $("ctx").replaceChildren(
+    ...(meter ? [el("h3", { textContent: `${meter.pct}% full` }), el("div", { className: "track " + meter.level }, el("i", { style: `width:${Math.max(meter.pct, 1)}%` })), el("p", { textContent: `${meter.text}, ${meter.free}` }),
+      el("dl", {}, ...meter.rows.map(row => el("div", {}, el("dt", { textContent: row.label }), el("dd", { textContent: row.value }))))] : []),
+    el("h3", { textContent: "Sent with every new session" }),
+    el("div", { className: "links" }, link("context.md", () => openSettings("context")), link("design.md", () => openSettings("design")), link("soul.md", () => openSettings("soul")), link("Dictionary", () => openWords())),
+    el("h3", { textContent: "Attached to the next message" }),
+    el("p", { textContent: attached.length ? attached.map(file => file.name).join(", ") : "Nothing." }),
+    el("div", { className: "links" }, link("Compact", () => act("compact")), link("Start over", () => act("newSession"))));
+}
+
 $("scope").onchange = event => { $("commit").hidden = event.target.value !== "uncommitted"; act("gitDiff", { scope: event.target.value }); };
-$("commit").onsubmit = event => {
+$("commit").onsubmit = async event => {
   event.preventDefault();
   const message = $("commit-text").value.trim();
   if (!message) { $("commit-text").focus(); return; }
-  if (busy(chat()) && !confirm("The agent is still working. Commit what is there now?")) return;
+  if (busy(chat()) && !await ask({ title: "Commit now?", text: "The agent is still working. This commits what is there at this moment.", action: "Commit" })) return;
   act("gitCommit", { message });
   $("commit-text").value = "";
 };
@@ -96,14 +182,27 @@ $("diff-split").onkeydown = event => {
 
 /* Terminal: one shell per chat */
 const shells = new Map();
-const termOpen = () => !$("term").hidden;
+const termOpen = () => !$("rpanel").hidden && !$("term").hidden;
+function termTheme() {
+  const css = getComputedStyle(document.documentElement), c = name => css.getPropertyValue("--" + name).trim();
+  return { background: c("bg"), foreground: c("text"), cursor: c("text"), cursorAccent: c("bg"), selectionBackground: c("accent") + "55",
+    black: c("raised"), red: c("red"), green: c("green"), yellow: c("yellow"), blue: c("accent"), magenta: c("violet"), cyan: c("cyan"), white: c("muted"),
+    brightBlack: c("faint"), brightRed: c("red"), brightGreen: c("green"), brightYellow: c("yellow"), brightBlue: c("accent"), brightMagenta: c("violet"), brightCyan: c("cyan"), brightWhite: c("text") };
+}
+let termKey = "";
+function paintTerminals() {
+  const theme = termTheme(), key = JSON.stringify(theme);
+  if (key === termKey) return;
+  termKey = key;
+  for (const item of shells.values()) item.term.options.theme = theme;
+}
 function shell(key) {
   if (shells.has(key)) return shells.get(key);
   const node = el("div");
   $("term").append(node);
   const term = new Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
     fontSize: Math.round(13 * (model.prefs.font_scale || 100) / 100), scrollback: 4000,
-    theme: { background: "#0a0a0a", foreground: "#f2f0eb", cursor: "#dc1f3a", selectionBackground: "#662132" } });
+    cursorStyle: "bar", cursorBlink: !document.documentElement.hasAttribute("data-still"), theme: termTheme() });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(node);
@@ -116,17 +215,13 @@ function shell(key) {
   shells.set(key, item);
   return item;
 }
-function syncTerminal() {
-  for (const [key, item] of shells) item.node.hidden = key !== model.selected;
-  if (termOpen() && !shells.has(model.selected)) act("terminalOpen", { tab: "1" });
+function focusTerminal() {
+  if (!shells.has(model.selected)) act("terminalOpen", { tab: "1" });
+  const item = shells.get(model.selected);
+  if (item) requestAnimationFrame(() => { item.node.hidden = false; item.fit.fit(); item.term.focus(); });
 }
 function showTerminal(open = !termOpen()) {
-  if (open === termOpen() || (open && !chat())) return;
-  $("term").hidden = !open;
-  if (!open) { if (chat()) $("input").focus(); return; }
-  syncTerminal();
-  const item = shells.get(model.selected);
-  if (item) requestAnimationFrame(() => { item.fit.fit(); item.term.focus(); });
+  if (open) showPanel("term"); else if (termOpen()) showPanel(null);
 }
 
 /* Command list */
@@ -138,23 +233,37 @@ function actions() {
     const home = model.projects.find(p => idOf(p) === (item.parent || idOf(item)));
     add("New chat", () => newChat(), "Ctrl N");
     add("Show changes", () => showDiff(), "Ctrl D");
+    add("Notes", () => showNotes(), "Ctrl J");
+    add("Issues on GitHub", openIssues, "Ctrl I");
+    add("Skills", openSkills, "Ctrl K");
+    if (changedTurn(item)?.undo && !busy(item)) add("Undo the last turn's changes", () => act("checkpointPreview", { id: changedTurn(item).id }));
+    if (changedTurn(item)) add("Second opinion on the last changes", () => act("secondOpinion"));
+    add("Plan mode: turn " + (item.plan_mode ? "off" : "on"), () => act("planMode", { data: item.plan_mode ? "0" : "1" }));
+    add("Edit project", () => editLook(home), projectName(home));
     add("Terminal", () => showTerminal(), "Ctrl `");
-    add("Change agent, model or access", () => togglePicker(true), "Ctrl M");
+    add("Change agent or model", () => togglePicker(true), "Ctrl M");
     add("Attach files", () => $("files").click());
-    add("Rename chat", () => { const title = prompt("Chat name", nameOf(item)); if (title?.trim()) send("renameChat", { key: idOf(item), data: title }); });
+    add("Dictate", dictate);
+    add("Rename chat", () => renameChat(item));
     add("Continue an earlier session", () => { sessions = []; act("sessionList"); openPalette("Loading sessions"); });
     if (!busy(item)) {
       add("Start over with an empty context", () => act("newSession"));
       if (can(item, "compact")) add("Compact context", () => act("compact"));
     } else add("Stop the agent", () => act("stop"));
     add("Copy conversation as Markdown", () => act("exportMarkdown"));
-    add("Push branch", () => { if (confirm("Push this branch to origin?")) act("gitPush"); });
+    add("Push branch", async () => { if (await ask({ title: "Push this branch?", text: `${gits.get(model.selected)?.branch || "The current branch"} goes to origin.`, action: "Push" })) act("gitPush"); });
     add("Refresh model list", () => send("listModels", { data: item.provider }));
     if (item.parent) add("Close chat", () => closeChat(item));
-    add("Close project", () => closeChat(home, true), folder(home.root));
+    add("Close project", () => closeChat(home, true), projectName(home));
   }
   add("Open folder", () => send("chooseProject"), "Ctrl O");
-  add("Hide or show sidebar", () => document.body.classList.toggle("no-side"), "Ctrl B");
+  add("Hide or show sidebar", toggleSide, "Ctrl B");
+  add("Side panel", () => $("toggle-panel").click(), "Ctrl Shift B");
+  add("Pull requests on GitHub", openPulls);
+  add("While you were away", openRecap, "Ctrl R");
+  add("Dictionary", () => openWords());
+  add("context.md, design.md, soul.md", () => openSettings("context"));
+  add("Usage", openUsage, "Ctrl U");
   add("Settings", openSettings, "Ctrl ,");
   add("Quit", () => send("quit"));
   return out;
@@ -163,7 +272,7 @@ function search() {
   const words = $("palette-input").value.toLowerCase().split(/\s+/).filter(Boolean);
   const all = sessions
     ? sessions.map(s => ({ label: s.title || s.id, hint: `${agentName(s.agent)}, ${s.when}`, run: () => act("sessionOpen", { agent: s.agent, id: s.id }) }))
-    : [...actions(), ...model.projects.filter(p => idOf(p) !== model.selected).map(p => ({ label: nameOf(p), hint: folder(p.root), run: () => select(idOf(p)) }))];
+    : [...actions(), ...model.projects.filter(p => idOf(p) !== model.selected).map(p => ({ label: nameOf(p), hint: projectName(p), run: () => select(idOf(p)) }))];
   results = all.filter(row => words.every(word => (row.label + " " + row.hint).toLowerCase().includes(word))).slice(0, 60);
   at = 0;
   drawResults();
@@ -183,40 +292,86 @@ function choose(i) {
   row.run();
 }
 function openPalette(waiting = "") {
-  if ($("settings").open) $("settings").close();
+  for (const id of sheets) if ($(id).open) $(id).close();
   if (!waiting) sessions = null;
   $("palette-input").value = "";
   if (!$("palette").open) $("palette").showModal();
   if (waiting) { results = []; $("palette-list").replaceChildren(el("p", { textContent: waiting })); } else search();
   $("palette-input").focus();
 }
-$("open-palette").onclick = () => openPalette();
 $("palette-input").oninput = search;
 $("palette-input").onkeydown = event => {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (step && results.length) { event.preventDefault(); at = (at + step + results.length) % results.length; drawResults(); }
   if (event.key === "Enter") { event.preventDefault(); choose(at); }
 };
-for (const id of ["palette", "settings"]) $(id).onmousedown = event => { if (event.target === $(id) && outside($(id), event)) $(id).close(); };
+const sheets = ["settings", "usage", "issues", "pulls", "skills", "words", "look", "tasklist", "recap"];
+for (const id of ["palette", ...sheets]) $(id).onmousedown = event => { if (event.target === $(id) && outside($(id), event)) $(id).close(); };
 function outside(node, event) {
   const box = node.getBoundingClientRect();
   return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
 }
 
+/* Usage: usage.blood counts and words everything, this only draws. After T3 Code's usage page (MIT, vendor/t3code-LICENSE). */
+let period = 7;
+const askUsage = (more = {}) => send("usagePage", { days: period, ...more });
+function openUsage() { if (!$("usage").open) $("usage").showModal(); askUsage(); }
+const dot = agent => el("i", { className: "dot " + agent });
+function drawUsage(page) {
+  period = page.days;
+  for (const button of $("period").children) button.setAttribute("aria-pressed", String(Number(button.dataset.days) === period));
+  $("limits").replaceChildren(...page.accounts.map(account => el("section", {},
+    el("h3", {}, agentName(account.agent), el("small", { textContent: [account.plan, account.note].filter(Boolean).join(", ") })),
+    ...account.limits.map(limit => {
+      const bar = el("div", { className: limit.left <= 10 ? "bar low" : "bar" }, el("i"));
+      bar.firstChild.style.width = limit.left + "%";
+      if (limit.time_left >= 0) { const tick = el("b"); tick.style.left = limit.time_left + "%"; bar.append(tick); }
+      const pace = limit.time_left < 0 ? "" : `The line marks even use: ${limit.time_left}% of the time is left.${limit.fast ? " You are ahead of it." : ""}`;
+      return el("div", { className: "limit", title: pace }, el("span", { textContent: limit.label }), bar, el("span", { textContent: `${limit.left}% left` }), el("small", { textContent: limit.resets }));
+    }))));
+  const note = page.loading && !page.bars.length ? "Reading the logs" : page.failed ? "The logs could not be read." : !page.bars.length ? "Nothing used in this period." : "";
+  if (note) { $("tokens").replaceChildren(el("p", { textContent: note })); return; }
+  const say = (day, bar) => `${day}: ${bar.total}${bar.parts.length > 1 ? ` (${bar.parts.map(p => `${agentName(p.agent)} ${p.tokens}`).join(", ")})` : ""}`;
+  $("tokens").replaceChildren(
+    el("dl", {}, ...page.figures.map(f => el("div", {}, el("dt", { textContent: f.label }), el("dd", { textContent: f.value })))),
+    el("div", { className: "days", role: "list", ariaLabel: "Tokens per day" }, ...page.bars.map(bar => {
+      const day = el("div", { className: "day", role: "listitem", tabIndex: 0, ariaLabel: say(bar.label, bar) }, ...bar.parts.map(part => {
+        const node = el("i", { className: part.agent });
+        node.style.height = part.share + "%";
+        return node;
+      }).reverse());
+      day.onmouseenter = day.onfocus = () => { $("tokens").querySelector(".said").textContent = say(bar.label, bar); };
+      return day;
+    })),
+    el("p", { className: "axis" }, el("span", { textContent: page.bars[0].label }), el("span", { className: "said" }), el("span", { textContent: "Today" })),
+    el("ul", { className: "legend" }, ...page.agents.map(row => el("li", {}, dot(row.agent), agentName(row.agent), el("small", { textContent: `${row.tokens}, ${row.share}%` })))),
+    el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Model" }), el("th", { textContent: "Tokens" }), el("th", { textContent: "Share" }))),
+      el("tbody", {}, ...page.models.map(row => el("tr", {}, el("td", {}, dot(row.agent), row.label || "Unknown"), el("td", { textContent: row.tokens }), el("td", { textContent: row.share ? row.share + "%" : "under 1%" }))))));
+}
+for (const button of $("period").children) button.onclick = () => { period = Number(button.dataset.days); askUsage(); };
+$("usage-close").onclick = () => $("usage").close();
+
 /* Settings */
-const settings = ["font_scale", "show_thinking", "notify", "high_contrast", "reduce_motion"];
+const settings = ["theme", "accent", "font_scale", "show_thinking", "notify", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "fun"];
 function drawSettings() {
   for (const name of settings) {
     const node = $("s-" + name), value = model.prefs[name];
-    if (node.type === "checkbox") node.checked = Boolean(value); else node.value = String(value);
+    if (node.type === "checkbox") node.checked = Boolean(value); else node.value = String(value ?? (name === "theme" ? "system" : ""));
   }
   $("bindings").replaceChildren(...(model.bindings || []).map(b => el("div", { className: "binding" },
     el("span", { textContent: `${b.label}, ${b.model || "default model"}`, title: b.base_url }),
-    el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${b.label}`, onclick: () => { if (confirm(`Remove ${b.label}?`)) send("deleteBinding", { key: b.id }); } }))));
+    el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${b.label}`, onclick: async () => { if (await ask({ title: `Remove ${b.label}?`, action: "Remove", danger: true })) send("deleteBinding", { key: b.id }); } }))));
 }
-function openSettings() { drawSettings(); if (!$("settings").open) $("settings").showModal(); }
+function openSettings(tab) {
+  drawSettings();
+  if (!$("settings").open) $("settings").showModal();
+  showTab(typeof tab === "string" ? tab : "general");
+}
 for (const name of settings) $("s-" + name).onchange = event =>
-  send("uiPrefs", { [name]: event.target.type === "checkbox" ? event.target.checked : Number(event.target.value) });
+  send("uiPrefs", { [name]: event.target.type === "checkbox" ? event.target.checked : name === "font_scale" ? Number(event.target.value) : event.target.value });
+$("keys").replaceChildren(...[["Search", "Ctrl P"], ["New chat", "Ctrl N"], ["Open folder", "Ctrl O"], ["Sidebar", "Ctrl B"], ["Side panel", "Ctrl Shift B"], ["Changes", "Ctrl D"], ["Terminal", "Ctrl `"], ["Notes", "Ctrl J"],
+  ["Agent and model", "Ctrl M"], ["Issues", "Ctrl I"], ["Skills", "Ctrl K"], ["Usage", "Ctrl U"], ["While you were away", "Ctrl R"], ["Settings", "Ctrl ,"], ["Allow, deny", "Alt Y, Alt N"]]
+  .flatMap(([what, keys]) => [el("dt", { textContent: what }), el("dd", {}, el("kbd", { textContent: keys }))]));
 $("settings-close").onclick = () => $("settings").close();
 $("binding").onsubmit = event => {
   event.preventDefault();
@@ -226,11 +381,17 @@ $("binding").onsubmit = event => {
   $("binding-add").open = false;
 };
 
+for (const node of $("settings").querySelectorAll("select")) dropdown(node, { end: true });
+dropdown($("scope"));
+
 /* Shortcuts */
 document.addEventListener("keydown", event => {
   const mod = event.ctrlKey || event.metaKey;
   if (mod && event.code === "Backquote") { event.preventDefault(); showTerminal(); return; }
   if ($("term").contains(document.activeElement)) return;
+  if (event.key === "Escape" && voice === "recording") { send("voiceCancel"); return; }
+  if (event.key === "Escape" && !$("meter-more").hidden) { openMeter(false); $("input").focus(); return; }
+  if (event.key === "Escape" && !$("effort-pop").hidden) { toggleEffort(false); $("input").focus(); return; }
   if (event.key === "Escape" && !$("picker").hidden) { togglePicker(false); $("input").focus(); return; }
   if (event.altKey && !mod && approval) {
     const buttons = [...$("approval").querySelectorAll("div button")];
@@ -238,9 +399,10 @@ document.addEventListener("keydown", event => {
     if (button) { event.preventDefault(); button.click(); }
     return;
   }
+  if (mod && event.shiftKey && event.key.toLowerCase() === "b" && chat()) { event.preventDefault(); $("toggle-panel").click(); return; }
   if (!mod || event.altKey || event.shiftKey) return;
-  const run = { p: () => $("palette").open ? $("palette").close() : openPalette(), n: () => newChat(), o: () => send("chooseProject"),
-    b: () => document.body.classList.toggle("no-side"), ",": openSettings,
+  const run = { p: () => $("palette").open ? $("palette").close() : document.querySelector("dialog[open]") || focusFind(), n: () => newChat(), o: () => send("chooseProject"),
+    b: toggleSide, ",": openSettings, u: openUsage, i: () => chat() && openIssues(), k: () => chat() && openSkills(), r: openRecap, j: () => chat() && showNotes(),
     d: () => chat() && showDiff(), m: () => chat() && togglePicker() }[event.key.toLowerCase()];
   if (!run || (document.querySelector("dialog[open]") && event.key.toLowerCase() !== "p")) return;
   event.preventDefault();
@@ -255,24 +417,45 @@ let remoteText = "";
 window.receive = message => {
   const here = message.key === model.selected, data = () => JSON.parse(message.data);
   switch (message.kind) {
+    // Comes right before every state and belongs to it.
+    case "work": setWorks(data()); break;
+    case "usage": drawUsage(data()); break;
+    case "meter": meters.set(message.key, data()); break;
+    case "words": drawWords(data()); break;
+    case "wordsSeen": if (here) drawCaught(data()); break;
+    case "previewLog": $("serve-log").textContent = ($("serve-log").textContent + message.data).slice(-600); break;
+    case "learned": learned.set(message.key, [...(learned.get(message.key) || []), data()]); drawLearn(); break;
+    case "habit": habits.set(message.key, data()); drawHabit(); break;
+    case "habitPrompt": if (here) { setInput(data()); } break;
+    case "branches": if (here) showBranches(data()); break;
+    case "pulls": if (here) drawPulls(data()); break;
+    case "found": drawFound(data()); break;
+    case "checkpointPlan": if (here) undoResult(data()); break;
+    case "limit": if (here) drawLimit(data()); break;
+    case "docs": drawDoc(data()); break;
+    case "recap": drawRecap(data()); break;
+    case "tasks": if (here) drawTasks(data()); break;
+    case "voiceState": drawVoice(message.data); break;
+    case "voiceText": addDictation(message.data); break;
+    case "issues": if (here) drawIssues(data()); break;
+    case "notes": drawNotes(message.key, data()); break;
     case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
     case "prefs": model.prefs = data(); applyPrefs(); drawLog(); break;
     case "chunk": stream(message.key, "agent", message.data, message.tab); break;
     case "thinking": stream(message.key, "thinking", message.data); break;
     case "approval": if (!message.key || here) drawApproval(data()); break;
-    case "notice": if (message.data) notice(message.data); break;
+    // The changes panel shows a refresh by itself.
+    case "notice": if (message.data && message.data !== "Refreshed Git diff.") notice(message.data); break;
     case "models": { const next = data(); catalogs.set(next.provider, next); if (chat()?.provider === next.provider) drawPicker(chat()); break; }
-    case "commands": if (here) commands = data(); break;
+    case "commands": if (here) { commands = data(); if ($("skills").open) drawSkills(); } break;
     case "mentionResults": if (here && wordAt()) { picked = 0; showSuggest(data().map(file => ({ label: file, file }))); } break;
-    case "gitBadge": if (here) { const git = data(); $("branch").textContent = git.branch ? git.branch + (git.dirty ? `, ${git.dirty} uncommitted` : "") : ""; } break;
+    case "gitBadge": gits.set(message.key, data()); if (here && chat()) drawUnder(chat()); break;
     case "sessions": sessions = data().sessions || []; if ($("palette").open) search(); break;
     case "remoteLog": if (here) remoteText += message.data; break;
     case "remoteDone": if (here) { notice(remoteText.trim().split("\n").at(-1) || "Done"); remoteText = ""; } break;
-    case "terminalReady": if (here) { $("term").hidden = false; const item = shell(message.key); syncTerminal(); requestAnimationFrame(() => { item.fit.fit(); item.term.focus(); }); } break;
+    case "terminalReady": if (here) { shell(message.key); if (termOpen()) focusTerminal(); } break;
     case "terminal": shell(message.key).term.write(Uint8Array.from(atob(message.data), c => c.charCodeAt(0))); syncHidden(); break;
     case "terminalExit": { const item = shells.get(message.key); if (item) { item.term.dispose(); item.node.remove(); shells.delete(message.key); } if (here) showTerminal(false); break; }
   }
 };
 function syncHidden() { for (const [key, item] of shells) item.node.hidden = key !== model.selected; }
-
-send("ready");

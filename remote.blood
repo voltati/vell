@@ -8,7 +8,9 @@ priv fn run_remote(mut app: App, index: u64, what: str, move command: Vec<str>) 
     app.history_seq += 1
     let key = "gh:$what.${app.history_seq}:$id"
     if !spawn(key, app.saved.projects[index].root, "log", move command) {
-        emit("remoteDone", id, "$what 127")
+        if what == "pulls" { emit("pulls", id, std.json.encode(pull_page("", "127"))) }
+        else if what.starts_with("issue") { emit("issues", id, std.json.encode(issue_page("", "127"))) }
+        else { emit("remoteDone", id, "$what 127") }
         return
     }
     // Nothing is typed into these; a waiting prompt would hang forever.
@@ -69,11 +71,97 @@ priv fn toggle_mcp(mut app: App, index: u64, name: str, off: bool) needs { Deskt
     }
 }
 
+@derive(std.Json)
+priv struct IssueRow {
+    number: u64
+    title: str
+    body: str
+    labels: Vec<str> = []
+    url: str = ""
+}
+
+@derive(std.Json)
+priv struct IssuePage {
+    error: str = ""
+    rows: Vec<IssueRow> = []
+}
+
+priv fn issue_page(output: str, status: str) -> IssuePage {
+    if status != "0" {
+        let text = output.trim()
+        if status == "127" { return IssuePage { error: "GitHub's command line tool gh is not installed." } }
+        if text.contains("auth login") { return IssuePage { error: "Sign in to GitHub first: run gh auth login in the terminal." } }
+        if text.contains("no git remotes") || text.contains("not a git repository") || text.contains("none of the git remotes") {
+            return IssuePage { error: "This project has no GitHub repository yet." }
+        }
+        if text.contains("disabled issues") { return IssuePage { error: "Issues are switched off for this repository." } }
+        return IssuePage { error: if text.is_empty() { "GitHub did not answer." } else { excerpt(text, 300) } }
+    }
+    let page = IssuePage {}
+    let list = std.json.Cursor.new(std.bytes.of_str(output))
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let row = IssueRow { number: json_u64_num(item, "number"), title: excerpt(property(item, "title"), 300), body: excerpt(property(item, "body"), 6000), url: property(item, "url") }
+        let labels = field(item, "labels")
+        while (labels.next_elem() ?? .None) is .Some(label) { row.labels.push(property(label, "name")) }
+        page.rows.push(move row)
+    }
+    move page
+}
+
+priv fn pull_event(mut app: App, what: str, run: str, chat: str, op: str, data: str) -> bool needs { Desktop } {
+    if what != "pulls" { return false }
+    if run != "${app.pull_run}" { return true }
+    if op != "childExit" {
+        if app.pull_buffer.len() < 1000000 { app.pull_buffer.push(data) }
+        return true
+    }
+    emit("pulls", chat, std.json.encode(pull_page(app.pull_buffer, data)))
+    app.pull_buffer = ""
+    true
+}
+
+/// Collects gh's answer, true when it belonged to the issues.
+priv fn issue_event(mut app: App, what: str, run: str, chat: str, op: str, data: str) -> bool needs { Desktop, std.sys.Fs } {
+    if what != "issues" && what != "issuenew" { return false }
+    // Asked again meanwhile: only the newest answer counts.
+    if run != "${app.issue_run}" { return true }
+    if op != "childExit" {
+        if app.issue_buffer.len() < 1000000 { app.issue_buffer.push(data) }
+        return true
+    }
+    let output = app.issue_buffer.clone()
+    app.issue_buffer = ""
+    if what == "issues" {
+        emit("issues", chat, std.json.encode(issue_page(output, data)))
+    } else if data == "0" {
+        notice("Issue created.")
+        if project_index(app, chat) is .Some(index) { remote_action(mut app, index, "issues", "", std.json.Cursor.new(std.bytes.of_str("{}"))) }
+    } else { emit("issues", chat, std.json.encode(IssuePage { error: issue_page(output, data).error })) }
+    true
+}
+
 priv fn remote_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
     match op {
         "gitPush" => run_remote(mut app, index, "push", move ["env", "GIT_TERMINAL_PROMPT=0", "git", "push", "-u", "origin", "HEAD"])
         "prCreate" => run_remote(mut app, index, "create", move ["gh", "pr", "create", "--fill"])
         "prStatus" => run_remote(mut app, index, "status", move ["gh", "pr", "view", "--json", "number,url,title,state,statusCheckRollup"])
+        "issues" => {
+            app.issue_buffer = ""
+            run_remote(mut app, index, "issues", move ["gh", "issue", "list", "--limit", "60", "--json", "number,title,body,labels,url"])
+            app.issue_run = app.history_seq
+        }
+        "pulls" => {
+            app.pull_buffer = ""
+            run_remote(mut app, index, "pulls", move ["gh", "pr", "list", "--limit", "60", "--json", "number,title,body,headRefName,isDraft,url"])
+            app.pull_run = app.history_seq
+        }
+        "issueCreate" => {
+            let title = excerpt(property(request, "title").trim(), 200)
+            if title.is_empty() { return }
+            app.issue_buffer = ""
+            run_remote(mut app, index, "issuenew", move ["gh", "issue", "create", "--title=$title", "--body=${excerpt(property(request, "body"), 20000)}"])
+            app.issue_run = app.history_seq
+        }
         "mcpList" => {
             let provider = app.saved.projects[index].provider.clone()
             if provider == "claude" { run_remote(mut app, index, "mcp", move ["claude", "mcp", "list"]) }

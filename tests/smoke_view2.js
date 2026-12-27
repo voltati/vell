@@ -11,26 +11,28 @@ const wait = (test, what) => new Promise((done, fail) => {
 const check = (ok, what) => { if (!ok) throw new Error(what); };
 const type = text => { $("input").focus(); $("input").value = text; $("input").setSelectionRange(text.length, text.length); $("input").dispatchEvent(new Event("input", { bubbles: true })); };
 const press = (node, key, more = {}) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
-const command = text => {
+const findFor = text => {
   press(document.body, "p", { ctrlKey: true });
-  $("palette-input").value = text;
-  $("palette-input").dispatchEvent(new Event("input"));
-  press($("palette-input"), "Enter");
+  $("find").value = text;
+  $("find").dispatchEvent(new Event("input"));
 };
+const command = text => { findFor(text); press($("find"), "Enter"); };
 const approve = async (text, button) => {
   await wait(() => $("approval").textContent.includes(text), `No approval for ${text}`);
   [...$("approval").querySelectorAll("div button")].at(button).click();
 };
-window.confirm = () => true;
 
 async function smoke() {
+  check(innerHeight > 300 && innerWidth > 300, `The display has no usable size: ${innerWidth}x${innerHeight}`);
   await wait(() => model.projects.length, "Projects did not open");
   if (model.projects.some(p => p.messages.length)) {
     const old = model.projects.find(p => p.messages.length);
     select(idOf(old));
     await wait(() => $("log").textContent.includes("Codex completed."), "The conversation did not come back");
     check(model.prefs.font_scale === 110 && document.documentElement.style.fontSize === "110%", "Text size did not come back");
+    check(model.prefs.theme === "dark", "The theme did not come back");
     check($("diff").hidden && $("term").hidden, "Panels should start closed");
+    check(model.projects.some(p => p.icon === "rocket") && !$("context").hidden, "The project look or context bar did not come back");
     check(!faults.length, faults.join("; "));
     send("testResult", { data: "VIEW2_RESTORE_OK" });
     send("quit");
@@ -45,14 +47,147 @@ async function smoke() {
   // Picker
   await wait(() => catalogs.get("codex")?.options.some(o => o.id === "fixture-codex-deep"), "Models did not load");
   press(document.body, "m", { ctrlKey: true });
+  const pickIn = async (id, label, inPicker = true) => {
+    const button = $(id).previousElementSibling;
+    // Right after a menu closed, a click on its own button only means "close".
+    await wait(() => { if (!openMenu) button.click(); return openMenu; }, `The ${id} menu did not open`);
+    const row = [...openMenu.querySelectorAll(".item")].findIndex(node => node.textContent.startsWith(label));
+    check(row >= 0, `${label} is not in the ${id} menu`);
+    openMenu.querySelectorAll(".item")[row].click();
+    await wait(() => !openMenu, `The ${id} menu stayed open`);
+    if (inPicker) check(!$("picker").hidden, `Choosing in ${id} closed the picker`);
+  };
+  check(!$("picker").hidden && document.activeElement === $("agent").previousElementSibling, "The picker did not open on the agent");
   $("model").value = "fixture-codex-deep";
   $("model").dispatchEvent(new Event("change"));
-  await wait(() => chat().model === "fixture-codex-deep" && [...$("effort").options].some(o => o.value === "high"), "Model was not set");
-  $("effort").value = "high";
-  $("effort").dispatchEvent(new Event("change"));
-  await wait(() => $("picker-toggle").textContent.includes("high"), "The picker does not show the effort");
+  await wait(() => chat().model === "fixture-codex-deep", "Model was not set");
+  const slide = async at => {
+    await wait(() => !$("effort").disabled && steps.length === 3, "The slider has the wrong stops: " + steps);
+    $("effort").value = at;
+    $("effort").dispatchEvent(new Event("input"));
+    $("effort").dispatchEvent(new Event("change"));
+  };
+  await slide(2);
+  await wait(() => chat().effort === "high" && $("effort-name").value === "High", "The slider does not show the effort");
+  await pickIn("agent", "Claude Code");
+  await wait(() => chat().provider === "claude" && $("picker-toggle").textContent.startsWith("Claude Code"), "The agent did not change");
+  await pickIn("agent", "Codex");
+  await wait(() => chat().provider === "codex", "The agent did not change back");
+  await pickIn("model", "Other");
+  check(!$("custom-row").hidden && document.activeElement === $("custom"), "Other did not ask for a model");
+  $("custom").value = "fixture-codex-deep";
+  press($("custom"), "Enter");
+  await wait(() => chat().model === "fixture-codex-deep" && $("custom-row").hidden, "The typed model was not set");
+  await slide(2);
+  await wait(() => chat().effort === "high", "Effort was not set");
   press(document.body, "Escape");
   check($("picker").hidden, "Escape did not close the picker");
+  check($("under").contains($("access")) && !$("picker").contains($("access")), "Access is not under the box");
+  await pickIn("access", "Full access", false);
+  await wait(() => chat().access_mode === "full" && $("access").previousElementSibling.classList.contains("hot"), "Access was not set from the menu");
+  await pickIn("access", "Ask before everything", false);
+  await wait(() => chat().access_mode === "ask-all", "Access was not set back");
+
+  check($("attach").nextElementSibling === $("voice") && $("voice").nextElementSibling === $("stop") && $("attach").querySelector("svg"), "Attach and microphone are not on the right");
+
+  // Dictation, against a recorder and a model that only pretend
+  type("Say:");
+  $("voice").click();
+  await wait(() => voice === "recording" && $("voice").ariaPressed === "true", "Recording did not start");
+  await new Promise(done => setTimeout(done, 300));
+  $("voice").click();
+  await wait(() => voice === "idle" && $("input").value === "Say: hello from the microphone", "No dictated text: " + $("input").value);
+  $("voice").click();
+  await wait(() => voice === "recording", "Recording did not start again");
+  press(document.body, "Escape");
+  await wait(() => voice === "idle", "Escape did not cancel the recording");
+  await new Promise(done => setTimeout(done, 300));
+  check($("input").value === "Say: hello from the microphone", "A cancelled recording added text");
+  type("");
+
+  // Dictation
+  type("Say:");
+  $("voice").click();
+  await wait(() => $("voice").ariaPressed === "true", "Recording did not start");
+  await new Promise(done => setTimeout(done, 300));
+  $("voice").click();
+  await wait(() => $("input").value === "Say: hello from the microphone" && voice === "idle", "No dictated text: " + $("input").value);
+  $("voice").click();
+  await wait(() => voice === "recording", "Recording did not start again");
+  press(document.body, "Escape");
+  await wait(() => voice === "idle", "Escape did not cancel the recording");
+  check($("input").value === "Say: hello from the microphone", "A cancelled recording added text");
+  type("");
+
+  // Mode
+  const modeRow = async label => { await wait(() => { if (!openMenu) $("mode").click(); return openMenu; }, "Mode did not open"); [...openMenu.querySelectorAll(".item")].find(n => n.textContent.startsWith(label)).click(); await wait(() => !openMenu, "Mode stayed open"); };
+  await modeRow("Fast");
+  await wait(() => chat().fast && $("mode").textContent === "Fast", "Fast was not set");
+  await modeRow("Plan");
+  await wait(() => $("mode").textContent === "Plan + Fast", "Plan was not set");
+  await modeRow("Plan");
+  await wait(() => $("mode").textContent === "Fast", "Plan was not unset");
+
+  // Project name, icon and the way to another project
+  editLook(homeOf(chat()));
+  $("look-icons").querySelector("[data-value=rocket]").click();
+  $("look-tints").querySelector("[data-value=green]").click();
+  $("look-name").value = "Moonbase";
+  $("look").querySelector("[type=submit]").click();
+  await wait(() => $("hello-project").textContent === "Moonbase" && $("chats").querySelector("svg[data-tint=green]"), "The project look did not change");
+  $("hello-project").click();
+  check(openMenu.textContent.includes("Moonbase") && openMenu.textContent.includes("Open folder"), "The project name opens no list");
+  [...openMenu.querySelectorAll(".item")][1].click();
+  await wait(() => shown === b, "The project list did not switch");
+  select(a);
+  await wait(() => shown === a, "Could not go back to the first project");
+
+  // Skills the agent reports itself
+  await wait(() => commands.some(c => c.cmd === "/fixture:codex-skill"), "The agent's own skills are missing");
+  check(commands.find(c => c.cmd === "/fixture:codex-skill").hidden, "A skill outside the keep list is offered");
+  $("open-skills").click();
+  check(!$("skill-rows").textContent.includes("codex-skill"), "A hidden skill is listed");
+  $("skills-hidden").click();
+  [...$("skill-rows").querySelectorAll(".skill")].find(row => row.textContent.startsWith("fixture:codex-skill")).querySelector(".only").click();
+  await wait(() => commands.find(c => c.cmd === "/fixture:codex-skill")?.hidden === false, "The skill cannot be brought back");
+  $("skills-hidden").click();
+  $("skills-find").value = "codex-skill";
+  $("skills-find").dispatchEvent(new Event("input"));
+  press($("skills-find"), "Enter");
+  check($("input").value.startsWith("/fixture:codex-skill"), "The skill was not put into the box");
+
+  // Dictionary
+  type("yoink it, my zorblax");
+  await wait(() => !$("caught").hidden && $("caught").textContent === "1", "yoink was not caught");
+  openWords();
+  $("word-form").elements.say.value = "zorblax";
+  $("word-form").elements.means.value = "a round thing";
+  $("word-form").requestSubmit();
+  await wait(() => $("word-rows").firstChild?.textContent === "zorblaxa round thing", "The word was not written down");
+  $("words").close();
+  askWords();
+  await wait(() => $("caught").textContent === "2", "The new word is not caught");
+  type("");
+
+  // Issues
+  $("open-issues").click();
+  await wait(() => $("issue-list").querySelector(".number")?.textContent === "#7", "No issues: " + $("issue-list").textContent);
+  $("issue-list").querySelector(".primary").click();
+  check($("input").value.startsWith("Work on GitHub issue #7: Drafts vanish"), "The issue is not in the box");
+  type("");
+
+  // Scratchpad: the helper runs only when called, its answer waits beside the notes
+  $("open-notes").click();
+  await wait(() => notesChat === a, "Notes did not open");
+  $("notes-text").value = "Idea one";
+  $("notes-text").dispatchEvent(new Event("input"));
+  $("notes-go").click();
+  await wait(() => $("notes-reply").querySelectorAll("li").length === 2, "The helper did not answer: " + $("notes-state").textContent);
+  check($("notes-text").value === "Idea one", "The helper changed the notes by itself");
+  $("notes-add").click();
+  await wait(() => $("notes-reply").hidden && $("notes-text").value.includes("- Second step"), "The answer was not added");
+  $("panel-close").click();
+  check($("rpanel").hidden && $("diff-split").hidden, "Notes did not close");
 
   // Drafts belong to their chat
   type("Half a thought");
@@ -72,16 +207,37 @@ async function smoke() {
   type("Fix @main.txt Keep drafts open, and check");
   hideSuggest();
   press($("input"), "Enter");
+  await wait(() => !$("think").hidden || chat().waiting, "Nothing says the agent works");
+  await wait(() => $("chats").querySelector(".mark.input")?.textContent === "Needs you", "The sidebar does not say the chat needs you");
+  check(works.get(a).timed, "The turn has no start time");
+  await new Promise(done => setTimeout(done, 1100));
   await approve("Fixture command 101", 0);
   check(nearEnd(), "The approval covered the newest message");
   check(!$("stop").hidden && $("log").querySelector(".you"), "A running turn is not visible");
   await approve("Fixture command 102", 0);
-  await wait(() => !busy(chat()) && $("log").querySelector(".agent")?.textContent.includes("fixture-codex-deep/high"), "The turn did not finish");
-  check($("stop").hidden && $("approval").hidden && !$("busy"), "The finished turn left controls behind");
+  await wait(() => !busy(chat()) && $("log").querySelector(".agent")?.textContent.includes("fixture-codex-deep/high priority"), "The turn did not finish");
+  check($("stop").hidden && $("approval").hidden && $("think").hidden, "The finished turn left controls behind");
+
+  check(/^Worked for \d+s$/.test($("busy")?.firstElementChild.textContent), "The finished turn does not say how long it took: " + $("busy")?.textContent);
+  check(!$("chats").querySelector(".time"), "A finished chat still counts");
+
+  await wait(() => !$("context").hidden, "No context bar after the first turn");
+  $("meter").click();
+  check($("meter-more").querySelectorAll("dd").length === 6 && !$("meter-more").hidden, "The context bar did not open");
+  press(document.body, "Escape");
+  check($("meter-more").hidden, "Escape did not close the context numbers");
+  $("meter").click();
+  $("effort-toggle").click();
+  check($("meter-more").hidden, "Opening effort left the context numbers open");
+  press(document.body, "Escape");
+  $("meter").click();
+  $("log").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  check($("meter-more").hidden, "A click elsewhere left the context numbers open");
 
   // Scrolling up is respected, everything else follows the newest message
   for (let i = 0; i < 40; i++) stream(a, "agent", "\n\nLine " + i, "");
   await wait(() => $("log").scrollHeight > $("log").clientHeight + 300 && nearEnd(), "The log did not follow the stream");
+  $("log").dispatchEvent(new WheelEvent("wheel", { deltaY: -900 }));
   $("log").scrollTop = 0;
   await wait(() => !$("latest").hidden, "Scrolling up was ignored");
   stream(a, "agent", " more", "");
@@ -90,8 +246,86 @@ async function smoke() {
   $("latest").click();
   await wait(nearEnd, "Jump to latest did not work");
 
-  // Changes and commit
-  $("diff-toggle").click();
+  check($("context").closest("#composer .row"), "The context bar is not in the row of the message box");
+  window.receive({ kind: "learned", key: model.selected, data: JSON.stringify({ say: "flibbery", means: "light and quick" }) });
+  check(!$("learn").hidden && $("learn").textContent.includes("light and quick"), "A proposed word is not asked about");
+  $("learn-no").click();
+  check($("learn").hidden, "A declined word stayed");
+  openSettings("appearance");
+  $("s-theme").closest("label").querySelector("b").click();
+  await new Promise(done => setTimeout(done, 100));
+  check(!openMenu, "A click on the row opened the dropdown");
+  $("s-theme").previousElementSibling.click();
+  check(openMenu, "The dropdown does not open on its own button");
+  press(openMenu, "Escape");
+  await wait(() => !openMenu, "The dropdown did not close");
+  $("settings-close").click();
+
+  // Effort sits beside the agent, outside its panel
+  check($("effort").closest("#composer .row") && !$("picker").contains($("effort")), "Effort is still inside the picker");
+  check($("effort-pop").hidden, "The slider shows without being asked for");
+  $("effort-toggle").click();
+  check(!$("effort-pop").hidden && $("effort-toggle").textContent === "High", "Effort did not drop down: " + $("effort-toggle").textContent);
+  press(document.body, "Escape");
+  check($("effort-pop").hidden, "Escape did not close effort");
+
+  // Undo puts the files back, after asking
+  await wait(() => $("undo") && $("second"), "No undo after a turn that changed files");
+  $("undo").click();
+  await wait(() => document.querySelector(".ask[open]"), "Undo did not ask");
+  check(document.querySelector(".ask p").textContent.includes("main.txt"), "Undo does not name the files");
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => $("busy").textContent.includes("Changes undone"), "Undo did not happen");
+  act("gitDiff", { scope: "uncommitted" });
+  await wait(() => !chat().files.length, "Files are still changed after undo: " + chat().files);
+
+  // A second opinion opens its own chat with the other agent, planning only
+  press(document.body, "d", { ctrlKey: true });
+  await wait(() => $("diff-files").textContent.includes("No changes here."), "Changes were not empty after undo");
+  press(document.body, "d", { ctrlKey: true });
+  command("second opinion");
+  await wait(() => chat().provider === "claude" && chat().title === "Second opinion" && chat().plan_mode, "No second opinion chat");
+  await approve("echo fixture", 0);
+  await wait(() => !busy(chat()) && $("log").textContent.includes("Claude completed."), "The second opinion did not finish");
+  command("close chat");
+  await wait(() => document.querySelector(".ask[open]"), "Close did not ask");
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => model.projects.length === 2, "The second opinion chat did not close");
+  select(a);
+  await wait(() => shown === a, "Could not go back");
+
+  // While you were away
+  press(document.body, "r", { ctrlKey: true });
+  await wait(() => $("recap-rows").querySelector(".recap")?.textContent.includes("Codex completed."), "The recap is empty: " + $("recap-rows").textContent);
+  $("recap").close();
+
+  // context.md, design.md with a project design, soul.md
+  command("context.md");
+  await wait(() => $("settings").open && !$("doc-text").disabled, "context.md did not open");
+  $("doc-text").value = "We ship on Fridays.";
+  $("doc-text").dispatchEvent(new Event("input"));
+  $("doc-save").click();
+  $("tabs").querySelector("[data-tab=design]").click();
+  await wait(() => !$("doc-text").disabled && $("design-list").children.length === 1, "design.md did not open");
+  $("design-new").elements.name.value = "Game UI";
+  $("design-new").requestSubmit();
+  await wait(() => design === "game-ui" && $("doc-text").value.startsWith("# Design: game-ui"), "No second design: " + $("doc-text").value);
+  $("tabs").querySelector("[data-tab=context]").click();
+  await wait(() => $("doc-text").value === "We ship on Fridays.", "context.md was not saved");
+  $("settings-close").click();
+  editLook(homeOf(chat()));
+  await wait(() => $("look-design").options.length === 2, "The project cannot choose a design");
+  $("look-design").value = "game-ui";
+  $("look").querySelector("[type=submit]").click();
+  await wait(() => chat().design === "game-ui", "The design was not set on the project");
+
+  // Changes and commit (the agent writes the files again)
+  type("Write the files again");
+  press($("input"), "Enter");
+  await approve("Fixture command 101", 0);
+  await approve("Fixture command 102", 0);
+  await wait(() => !busy(chat()), "The second turn did not finish");
+  press(document.body, "d", { ctrlKey: true });
   await wait(() => $("diff-files").querySelectorAll(".file").length === 3, "Changes did not list three files");
   check(["added.txt", "main.txt", "removed.txt"].every(name => [...$("diff-files").querySelectorAll(".path")].some(n => n.textContent === name)), "Wrong file names");
   $("commit-text").value = "Keep drafts open";
@@ -99,6 +333,94 @@ async function smoke() {
   await wait(() => $("diff-files").textContent.includes("No changes here."), "Commit left changes behind");
   press(document.body, "d", { ctrlKey: true });
   check($("diff").hidden, "Ctrl+D did not close the changes");
+
+  // Skills can be hidden and brought back
+  $("open-skills").click();
+  await wait(() => $("skill-rows").textContent.includes("codex-skill"), "No skill to hide");
+  act("skillHide", { data: "/fixture:codex-skill" });
+  await wait(() => !$("skill-rows").textContent.includes("codex-skill"), "The skill is still listed");
+  $("skills-hidden").click();
+  [...$("skill-rows").querySelectorAll(".skill")].find(row => row.textContent.startsWith("fixture:codex-skill")).querySelector(".only").click();
+  await wait(() => commands.find(c => c.cmd === "/fixture:codex-skill")?.hidden === false, "The skill did not come back");
+  $("skills").close();
+
+  // Notes become chats only when ticked
+  $("open-notes").click();
+  await wait(() => notesChat === a && !$("notes").hidden, "Notes did not open");
+  $("notes-text").value = "- [x] done already\n- Say hello";
+  $("notes-text").dispatchEvent(new Event("input"));
+  $("notes-split").click();
+  await wait(() => $("tasklist").open, "No task list");
+  check($("task-rows").children.length === 1 && $("task-go").disabled, "Wrong tasks: " + $("task-rows").textContent);
+  $("task-rows").querySelector("input").click();
+  $("task-go").click();
+  await wait(() => model.projects.length === 3 && chat().messages.some(m => m.text === "Say hello"), "The task did not become a chat");
+  await approve("Fixture command 101", 0);
+  await approve("Fixture command 102", 0);
+  await wait(() => !busy(chat()), "The task chat did not finish");
+  command("close chat");
+  await wait(() => document.querySelector(".ask[open]"), "Close did not ask");
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => model.projects.length === 2, "The task chat did not close");
+  select(a);
+  await wait(() => shown === a, "Could not go back");
+
+  // A nearly empty limit is said before it stops you
+  drawLimit({ text: "9% of your Weekly limit is left.", other: "claude" });
+  check(!$("limit").hidden && $("limit-switch").textContent === "Switch to Claude Code", "No limit warning");
+  $("limit-close").click();
+  check($("limit").hidden, "The warning stayed");
+
+  // Sidebar: folding it away is remembered, search types right into it
+  $("toggle-side").click();
+  await wait(() => model.prefs.sidebar_collapsed && !$("side").offsetWidth, "The sidebar did not fold away");
+  press(document.body, "b", { ctrlKey: true });
+  await wait(() => !model.prefs.sidebar_collapsed && $("side").offsetWidth, "The sidebar did not come back");
+  findFor("Keep drafts");
+  await wait(() => [...$("found").querySelectorAll("h4")].some(n => n.textContent === "Chats") && !$("found-window").hidden && !$("chats").hidden, "Search did not open its window: " + $("found").textContent);
+  press($("find"), "Escape");
+  check($("found-window").hidden, "Escape did not leave the search");
+  check($("crumb").textContent === "Moonbase" && !$("branch-btn").hidden && !$("head").textContent.includes("uncommitted"), "The title bar is wrong: " + $("head").textContent);
+
+  // The branch under the box
+  const menuRow = async (id, label) => { await wait(() => { if (!openMenu) $(id).click(); return openMenu; }, `${id} opened no menu`); const row = [...openMenu.querySelectorAll(".item")].find(n => n.textContent.startsWith(label)); check(row, `No ${label} in ${id}`); row.click(); };
+  await menuRow("branch-btn", "New branch");
+  await wait(() => document.querySelector(".ask[open] input"), "New branch did not ask");
+  document.querySelector(".ask input").value = "smoke-branch";
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => $("branch-btn").textContent.startsWith("smoke-branch"), "The branch did not change: " + $("branch-btn").textContent);
+  await wait(() => { if (!openMenu) $("env-btn").click(); return openMenu; }, "Environment opened no menu");
+  check(openMenu.textContent.includes("Local checkout") && openMenu.textContent.includes("New worktree"), "Environments are missing");
+  press(document.body, "Escape");
+
+  // Pull requests
+  $("open-pulls").click();
+  await wait(() => $("pull-list").querySelector(".number")?.textContent === "#12", "No pull requests: " + $("pull-list").textContent);
+  $("pull-list").querySelector(".primary").click();
+  check($("input").value.startsWith("Review GitHub pull request #12"), "The pull request is not in the box");
+  type("");
+
+  // The side panel and its tabs
+  $("toggle-panel").click();
+  check(!$("rpanel").hidden, "The side panel did not open");
+  for (const tab of ["ctx", "browser", "diff"]) {
+    $("ptabs").querySelector(`[data-panel=${tab}]`).click();
+    check(!$(tab).hidden && [...$("rpanel").children].filter(n => n.matches("section") && !n.hidden).length === 1, `The ${tab} tab did not open alone`);
+  }
+  $("ptabs").querySelector("[data-panel=ctx]").click();
+  check($("ctx").textContent.includes("design.md"), "Context says nothing: " + $("ctx").textContent);
+  $("toggle-panel").click();
+  check($("rpanel").hidden, "The side panel did not close");
+
+  // A request heard a third time is offered as a skill; a yes only fills the box
+  habits.set(a, { count: 3, text: "Fix the sidebar padding", name: "sidebar-padding" });
+  drawHabit();
+  check(!$("habit").hidden && $("habit").textContent.includes("3 times"), "No skill offer");
+  $("habit-yes").click();
+  await wait(() => document.querySelector(".ask[open] input")?.value === "sidebar-padding", "The skill name was not asked");
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => $("habit").hidden && $("input").value.includes("skills/sidebar-padding/SKILL.md"), "No request for the skill: " + $("input").value);
+  type("");
 
   // Command list
   command("new chat");
@@ -111,20 +433,54 @@ async function smoke() {
   select(a);
   await wait(() => shown === a, "Could not go back");
 
+  // Right click, rename in our own dialog
+  $("chats").querySelector(".chat.on").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 160 }));
+  check(openMenu?.textContent.includes("Rename"), "Right click did not open a menu");
+  openMenu.querySelector(".item").click();
+  await wait(() => document.querySelector(".ask[open] input"), "Rename did not ask");
+  document.querySelector(".ask input").value = "Renamed here";
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => $("title").textContent === "Renamed here", "The chat was not renamed");
+  const scope = $("scope").previousElementSibling;
+  check(scope.matches("button.select") && document.querySelectorAll("select:not([hidden])").length === 0, "A native dropdown is left");
+
   // Terminal
   press(document.body, "`", { ctrlKey: true, code: "Backquote" });
   await wait(() => shells.has(a) && !$("term").hidden, "The terminal did not open");
   send("terminalInput", { key: a, tab: "1", data: "echo VIEW2_$((40+2))\r" });
   await wait(() => { const lines = shells.get(a).term.buffer.active; for (let i = 0; i < lines.length; i++) if (lines.getLine(i).translateToString().startsWith("VIEW2_42")) return true; return false; }, "The shell did not answer");
+
   press(document.body, "`", { ctrlKey: true, code: "Backquote" });
   check($("term").hidden, "The terminal did not close");
 
+  // Usage
+  command("usage");
+  check($("usage").open, "Usage did not open");
+  await wait(() => $("tokens").querySelectorAll(".day").length === 7, "Seven days did not show: " + $("tokens").textContent);
+  check($("tokens").querySelector("dd").textContent === "1.5K" && $("tokens").querySelector("tbody").textContent.includes("fixture-opus"), "Wrong totals: " + $("tokens").textContent);
+  await wait(() => $("limits").querySelectorAll(".limit").length > 0 && !$("limits").textContent.includes("checking"), "No limits: " + $("limits").textContent);
+  $("period").lastElementChild.click();
+  await wait(() => $("tokens").querySelectorAll(".day").length === 30, "Thirty days did not show");
+  $("usage-close").click();
+
   // Settings
-  command("settings");
+  $("open-settings").click();
   check($("settings").open, "Settings did not open");
+  $("tabs").querySelector("[data-tab=appearance]").click();
+  for (const [name, value, seen] of [["accent", "green", () => document.documentElement.dataset.accent === "green"], ["compact", true, () => document.documentElement.hasAttribute("data-compact")]]) {
+    const node = $("s-" + name);
+    if (value === true) node.checked = true; else node.value = value;
+    node.dispatchEvent(new Event("change"));
+    await wait(seen, `${name} did not apply`);
+  }
   $("s-font_scale").value = "110";
   $("s-font_scale").dispatchEvent(new Event("change"));
   await wait(() => document.documentElement.style.fontSize === "110%", "Text size did not change");
+  for (const [theme, ground] of [["light", "#fcfcfc"], ["dark", "#000"]]) {
+    $("s-theme").value = theme;
+    $("s-theme").dispatchEvent(new Event("change"));
+    await wait(() => shells.get(a).term.options.theme.background === ground, `The ${theme} theme did not arrive`);
+  }
   $("settings-close").click();
 
   // Markdown stays text

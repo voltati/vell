@@ -1,0 +1,92 @@
+namespace workbench
+
+// Notices a request that keeps coming back, so it can become a skill. Nothing is written without a yes.
+
+/// The telling words of a request, each once.
+priv fn habit_words(text: str) -> Vec<str> {
+    let filler: Vec<str> = ["the", "and", "that", "this", "with", "for", "you", "can", "please", "make", "into", "from", "also",
+        "but", "not", "are", "is", "it", "of", "to", "in", "on", "my", "me", "an", "so", "do", "be", "we", "our"]
+    let out: Vec<str> = []
+    for word in dict_split_tokens(plain_words(text)) {
+        if !filler.contains(word) && !out.contains(word) { out.push(word.clone()) }
+        if out.len() >= 60 { break }
+    }
+    move out
+}
+
+/// Two requests are alike when at least half of all their words are in both.
+priv fn habit_alike(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() < 3 || b.len() < 3 { return false }
+    let both: u64 = 0
+    for word in a { if b.contains(word) { both += 1 } }
+    both * 2 >= a.len() + b.len() - both
+}
+
+@derive(std.Json)
+priv struct Habit {
+    count: u64
+    text: str
+    name: str
+}
+
+/// What to offer for a request, given everything asked before it. Buttons of the app are not habits.
+priv fn habit_of(projects: Vec<Project>, handled: Vec<str>, text: str) -> Option<Habit> {
+    if text.starts_with("/") || text.starts_with("Work on GitHub issue") || text.starts_with("Review GitHub pull request") { return .None }
+    let words = habit_words(text)
+    if words.len() < 3 { return .None }
+    for old in handled { if habit_alike(words, habit_words(old)) { return .None } }
+    let count: u64 = 1
+    for item in projects {
+        for message in item.messages {
+            if message.role == "you" && habit_alike(words, habit_words(message.text)) { count += 1 }
+        }
+    }
+    if count < 3 { return .None }
+    let first: Vec<str> = []
+    for word in words { if first.len() < 3 { first.push(word.clone()) } }
+    .Some(Habit { count, text: excerpt(text, 2000), name: design_slug(std.text.join(first, " ")) })
+}
+
+/// The request for the agent that writes the skill. It is put in the message box, to be read before sending.
+priv fn habit_prompt(provider: str, name: str, text: str) -> str {
+    let folder = if provider == "codex" { "~/.codex/skills" } else { "~/.claude/skills" }
+    "Create a skill at $folder/$name/SKILL.md for something I keep asking for. Give it a name and a description that says when to use it, then short steps. Ask me first if anything about it is unclear. This is how I asked:\n\n$text"
+}
+
+priv fn habit_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if app.saved.habits.len() < 200 { app.saved.habits.push(excerpt(data, 2000)) }
+    let name = design_slug(property(request, "name"))
+    if op == "habitYes" && !name.is_empty() {
+        emit("habitPrompt", chat_id(app.saved.projects[index]), std.json.encode(habit_prompt(app.saved.projects[index].provider, name, excerpt(data, 2000))))
+        // A new skill is one of the kept ones.
+        hide_skill(mut app, index, "/$name", false)
+        return
+    }
+    persist(app)
+}
+
+/// Only Chromium itself opens real sites; it is its own program with its own profile, without any way back into this app.
+priv fn web_address(url: str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://")) && url.len() < 2000 && !url.contains(" ") && !url.contains("\n")
+}
+
+priv fn open_chromium(app: App, url: str) needs { Desktop, std.sys.Fs } {
+    if !web_address(url) {
+        notice("Enter an address that starts with http:// or https://.")
+        return
+    }
+    for browser in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome-stable", "/usr/bin/brave"] {
+        if installed(browser) {
+            let profile = std.path.join(app.state_root, "chromium")
+            spawn("open", app.state_root, "log", ["/bin/sh", "-c", "exec setsid -f \"$$@\" >/dev/null 2>&1", "sh", browser.clone(), "--user-data-dir=$profile", "--app=$url"])
+            return
+        }
+    }
+    notice("Chromium is not installed.")
+}
+
+/// Added to what a new session reads.
+priv fn skill_note(on: bool) -> str {
+    if !on { return "" }
+    "<bloodline-skills-first>\nBefore you start or plan a task, check which of your skills fit it. If one would clearly help and the user did not ask for it, name it in one sentence and ask whether to use it, then wait. In a plan, list the skills you would use. Do not ask for small questions, or again after a no.\n</bloodline-skills-first>\n\n"
+}

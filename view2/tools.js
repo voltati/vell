@@ -1,0 +1,415 @@
+"use strict";
+/* Title bar, issues, notes, skills, dictionary and the look of a project. The engine decides, this draws. */
+
+/* Title bar */
+$("quit").onclick = () => { saveNotes(); saveDraft(); send("quit"); };
+$("bar").onmousedown = event => {
+  if (event.button || event.target.closest("button")) return;
+  event.preventDefault();
+  if (event.detail === 2) { send("window", { data: "size" }); return; }
+  // Only a drag moves the window, so a double click still arrives.
+  const { clientX, clientY } = event;
+  const move = next => { if (Math.hypot(next.clientX - clientX, next.clientY - clientY) > 4) { stop(); send("window", { data: "move" }); } };
+  const stop = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", stop); };
+  addEventListener("mousemove", move);
+  addEventListener("mouseup", stop);
+};
+
+/* Lower end of the sidebar */
+for (const [id, icon, run] of [["open-issues", "issue", () => openIssues()], ["open-pulls", "pull", () => openPulls()], ["open-notes", "notes", () => showNotes()], ["open-skills", "skills", () => openSkills()], ["open-settings", "settings", () => openSettings()], ["open-usage", "usage", () => openUsage()]]) {
+  $(id).prepend(svg(icon));
+  $(id).onclick = run;
+}
+for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close();
+const say = text => el("p", { className: "none", textContent: text });
+
+/* Issues */
+function openIssues() {
+  $("issue-form").hidden = true;
+  if (!$("issues").open) { $("issue-list").replaceChildren(say("Asking GitHub")); $("issues").showModal(); }
+  act("issues");
+}
+let issueSent = false;
+function drawIssues(page) {
+  if (page.error) { issueSent = false; $("issue-list").replaceChildren(say(page.error)); return; }
+  // What was typed is only cleared once GitHub took it.
+  if (issueSent) { issueSent = false; $("issue-form").reset(); }
+  $("issue-form").hidden = true;
+  $("issue-list").replaceChildren(...(page.rows.length ? page.rows.map(issue => {
+    const text = el("div", { className: "agent" });
+    if (issue.body.trim()) markdown(text, issue.body); else text.textContent = "No description.";
+    return el("details", {}, el("summary", {}, el("span", { className: "number", textContent: "#" + issue.number }), el("span", { className: "label", textContent: issue.title }), ...issue.labels.map(name => el("span", { className: "tag", textContent: name }))),
+      text, el("div", { className: "row" }, el("button", { type: "button", className: "primary", textContent: "Work on this", onclick: () => {
+        $("issues").close();
+        const have = $("input").value.trim();
+        setInput(`${have ? have + "\n\n" : ""}Work on GitHub issue #${issue.number}: ${issue.title}${issue.body.trim() ? "\n\n" + issue.body.trim() : ""}`);
+      } }), el("button", { type: "button", textContent: "Copy link", onclick: () => { send("copy", { data: issue.url }); notice("Link copied."); } })));
+  }) : [say("No open issues.")]));
+}
+$("issues-new").onclick = () => { $("issue-form").hidden = false; $("issue-form").elements.title.focus(); };
+$("issue-cancel").onclick = () => { $("issue-form").hidden = true; };
+$("issue-form").onsubmit = event => {
+  event.preventDefault();
+  const form = event.target;
+  act("issueCreate", { title: form.elements.title.value, body: form.elements.body.value });
+  issueSent = true;
+  $("issue-list").replaceChildren(say("Creating the issue"));
+};
+
+/* Notes: one Markdown file per project. The helper only runs when it is called. */
+let notesChat = "", notesDirty = false, notesTimer = 0, notesBusy = false;
+const notesOpen = () => !$("rpanel").hidden && !$("notes").hidden;
+function showNotes(open = !notesOpen()) {
+  if (open) showPanel("notes"); else if (notesOpen()) showPanel(null);
+}
+function saveNotes() {
+  clearTimeout(notesTimer);
+  if (!notesDirty) return;
+  send("notesSave", { chat: notesChat, data: $("notes-text").value });
+  notesDirty = false;
+  $("notes-state").textContent = "Saved";
+}
+function switchNotes() {
+  if (!notesOpen()) return;
+  saveNotes();
+  notesChat = model.selected;
+  act("notesOpen");
+}
+function drawNotes(owner, page) {
+  if (owner !== idOf(homeOf(chat())) && owner !== homeOf(chat())?.root) return;
+  if (!notesDirty && $("notes-text").value !== page.text) $("notes-text").value = page.text;
+  notesBusy = page.busy;
+  $("notes-state").textContent = page.busy ? `${agentName(page.agent)} is reading` : "";
+  $("notes-state").className = page.busy ? "live" : "";
+  $("notes-go").textContent = page.busy ? "Stop" : "Ask AI";
+  $("notes-reply").hidden = !page.reply;
+  if (page.reply) markdown($("notes-reply").firstElementChild, page.reply);
+  $("notes-add").onclick = () => {
+    const box = $("notes-text");
+    box.value = (box.value.trimEnd() ? box.value.trimEnd() + "\n\n" : "") + page.reply + "\n";
+    notesDirty = true;
+    saveNotes();
+    send("notesDone", { chat: notesChat });
+    box.scrollTop = box.scrollHeight;
+  };
+}
+$("notes-text").oninput = () => { notesDirty = true; $("notes-state").textContent = ""; clearTimeout(notesTimer); notesTimer = setTimeout(saveNotes, 600); };
+$("notes-text").onblur = saveNotes;
+$("notes-drop").onclick = () => send("notesDone", { chat: notesChat });
+$("notes-ask").onsubmit = event => {
+  event.preventDefault();
+  if (notesBusy) { send("notesStop", { chat: notesChat }); return; }
+  saveNotes();
+  send("notesAsk", { chat: notesChat, data: $("notes-question").value.trim() });
+  $("notes-question").value = "";
+};
+$("notes-use").onclick = () => {
+  const box = $("notes-text"), text = (box.value.slice(box.selectionStart, box.selectionEnd) || box.value).trim();
+  if (text) setInput(($("input").value.trim() ? $("input").value.trim() + "\n\n" : "") + text);
+};
+
+/* Skills. Only the kept ones are offered; the rest is one click away and nothing is uninstalled. */
+let showHidden = false;
+function openSkills() {
+  $("skills-find").value = "";
+  showHidden = false;
+  if (!$("skills").open) $("skills").showModal();
+  act("commands");
+  drawSkills();
+}
+function drawSkills() {
+  const parts = $("skills-find").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hidden = commands.filter(c => c.hidden).length;
+  $("skills-title").textContent = showHidden ? "Hidden" : commands.length ? `Skills (${commands.length - hidden})` : "Skills";
+  $("skills-hidden").textContent = showHidden ? "Back" : `Hidden (${hidden})`;
+  $("skills-hidden").setAttribute("aria-pressed", String(showHidden));
+  const list = commands.filter(c => Boolean(c.hidden) === showHidden && parts.every(part => (c.cmd + " " + c.desc).toLowerCase().includes(part)));
+  list.sort((a, b) => Number(b.skill) - Number(a.skill) || a.cmd.localeCompare(b.cmd));
+  const action = showHidden ? "Show again" : "Hide";
+  const rows = list.map(c => el("div", { className: "skill" },
+    el("button", { type: "button", title: c.desc, onclick: () => { $("skills").close(); setInput(`${c.cmd} ${$("input").value}`); } }, el("span", { className: "label", textContent: c.cmd.slice(1) }), el("small", { textContent: c.desc })),
+    el("button", { type: "button", className: "only", title: action, ariaLabel: `${action}: ${c.cmd.slice(1)}`, onclick: () => act(showHidden ? "skillShow" : "skillHide", { data: c.cmd }) }, svg(showHidden ? "check" : "hide"))));
+  $("skill-rows").replaceChildren(...(rows.length ? rows : [say(commands.length ? "Nothing matches." : `${agentName(chat().provider)} has no skills here.`)]));
+}
+$("skills-find").oninput = drawSkills;
+$("skills-find").onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); $("skill-rows").querySelector(".skill button")?.click(); } };
+$("skills-again").onclick = () => { act("commands", { data: "refresh" }); notice("Asking the agent again."); };
+$("skills-hidden").onclick = () => { showHidden = !showHidden; drawSkills(); };
+
+/* Notes to chats */
+$("notes-split").onclick = () => { saveNotes(); act("notesTasks"); };
+function drawTasks(list) {
+  if (!list.length) { notice("Write the tasks as list lines, starting with a dash or a number."); return; }
+  const count = () => {
+    const ticked = $("task-rows").querySelectorAll("input:checked").length;
+    $("task-go").textContent = `Start ${ticked} ${ticked === 1 ? "chat" : "chats"}`;
+    $("task-go").disabled = !ticked;
+    for (const box of $("task-rows").querySelectorAll("input:not(:checked)")) box.disabled = ticked >= 6;
+  };
+  $("task-rows").replaceChildren(...list.map(text => el("label", { className: "task" }, el("input", { type: "checkbox", value: text, onchange: count }), el("span", { textContent: text }))));
+  count();
+  $("tasklist").showModal();
+}
+$("task-go").onclick = () => {
+  const items = [...$("task-rows").querySelectorAll("input:checked")].map(box => box.value);
+  $("tasklist").close();
+  showNotes(false);
+  act("startTasks", { items });
+};
+
+/* While you were away */
+function openRecap() { if (!$("recap").open) $("recap").showModal(); send("recap"); }
+function drawRecap(rows) {
+  $("recap-rows").replaceChildren(...(rows.length ? rows.map(row => el("button", { type: "button", className: "recap", onclick: () => { $("recap").close(); select(row.id); } },
+    el("span", { className: "line1" }, el("b", { textContent: row.chat || row.project }), el("small", { textContent: [row.chat ? row.project : "", agentName(row.agent), row.files ? `${row.files} changed` : "", row.when].filter(Boolean).join(" · ") }), el("span", { className: "state " + row.state.split(" ")[0].toLowerCase(), textContent: row.state })),
+    el("span", { className: "text", textContent: row.text || "No answer yet." }))) : [say("Nothing happened in the last two days.")]));
+}
+
+/* context.md, design.md and soul.md */
+const hints = {
+  context: "Facts every agent should know. Sent along when a session starts.",
+  design: "One design for everything. A project can add its own on top: choose it under Edit project.",
+  soul: "How agents should think and talk."
+};
+let tab = "general", design = "", docDirty = false;
+function showTab(next) {
+  saveDoc();
+  tab = next;
+  design = "";
+  for (const button of $("tabs").children) { button.setAttribute("aria-selected", String(button.dataset.tab === next)); button.tabIndex = button.dataset.tab === next ? 0 : -1; if (button.dataset.tab === next) $("page-name").textContent = button.textContent; }
+  for (const page of $("settings").querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== next;
+  const doc = Boolean(hints[next]);
+  $("tab-doc").hidden = !doc;
+  $("designs").hidden = next !== "design";
+  $("design-delete").hidden = true;
+  if (!doc) return;
+  $("doc-hint").textContent = hints[next];
+  $("doc-text").value = "";
+  $("doc-text").disabled = true;
+  $("doc-state").textContent = "";
+  send("docRead", { doc: next });
+}
+function saveDoc() {
+  if (!docDirty) return;
+  send("docSave", { doc: tab, design, data: $("doc-text").value });
+  docDirty = false;
+  $("doc-state").textContent = "Saved. New sessions read it.";
+}
+function drawDoc(page) {
+  lastDesigns = page.designs;
+  if ($("look").open) fillDesigns($("look-design").value);
+  if (page.doc !== tab) return;
+  design = page.design;
+  $("doc-text").disabled = false;
+  if (!docDirty) $("doc-text").value = page.text;
+  $("doc-text").placeholder = page.path;
+  $("doc-text").title = page.path;
+  $("design-delete").hidden = tab !== "design" || !design;
+  $("design-list").replaceChildren(...["", ...page.designs].map(name => el("button", { type: "button", textContent: name || "Global", ariaPressed: String(name === design),
+    onclick: () => { saveDoc(); send("docRead", { doc: "design", design: name }); } })));
+}
+for (const button of $("tabs").children) button.onclick = () => showTab(button.dataset.tab);
+$("tabs").onkeydown = event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const all = [...$("tabs").children], next = all[(all.indexOf(event.target) + step + all.length) % all.length];
+  next.focus();
+  next.click();
+};
+$("doc-text").oninput = () => { docDirty = true; $("doc-state").textContent = "Not saved yet"; };
+$("doc-save").onclick = saveDoc;
+$("settings").addEventListener("close", saveDoc);
+$("design-new").onsubmit = event => {
+  event.preventDefault();
+  saveDoc();
+  send("designAdd", { doc: "design", design: event.target.elements.name.value });
+  event.target.reset();
+};
+$("design-delete").onclick = async () => {
+  if (!await ask({ title: `Delete the design "${design}"?`, text: "Its file is removed.", action: "Delete", danger: true })) return;
+  docDirty = false;
+  send("designDelete", { doc: "design", design });
+};
+let lastDesigns = [];
+function fillDesigns(value) {
+  options($("look-design"), [["", "Only the global one"], ...lastDesigns.map(name => [name, name])], value);
+}
+
+/* Dictionary */
+const askList = (op = "words", more = {}) => send(op, { query: $("words-find").value, ...more });
+function openWords(query = "") {
+  $("words-find").value = query;
+  if (!$("words").open) $("words").showModal();
+  askList();
+  $("words-find").focus();
+}
+function drawWords(page) {
+  $("words-title").textContent = `Dictionary (${page.total})`;
+  $("words-on").checked = page.on;
+  $("word-rows").replaceChildren(...(page.rows.length ? page.rows.map(row => {
+    const node = el("div", { className: "word" }, el("span", { className: "label", textContent: row.say, title: row.say }), el("span", { textContent: row.means }));
+    if (row.own) node.append(el("button", { type: "button", className: "only icon i-close", ariaLabel: `Remove ${row.say}`, onclick: () => askList("wordDelete", { key: row.say }) }));
+    return node;
+  }) : [say("Not in here yet. Add it above.")]));
+}
+$("words-find").oninput = () => askList();
+$("words-on").onchange = event => askList("wordsOn", { data: event.target.checked ? "1" : "0" });
+$("word-form").onsubmit = event => {
+  event.preventDefault();
+  const { say: word, means } = event.target.elements;
+  $("words-find").value = "";
+  askList("wordSave", { say: word.value, means: means.value });
+  event.target.reset();
+  word.focus();
+};
+
+/* Name, icon and color of a project */
+const tints = ["", "red", "orange", "yellow", "green", "cyan", "blue", "violet", "pink"];
+function editLook(owner) {
+  let icon = owner.icon || "folder", tint = owner.tint || "";
+  const paint = () => {
+    const now = svg(icon);
+    now.dataset.tint = tint;
+    $("look-now").replaceChildren(now);
+    for (const [box, value] of [[$("look-icons"), icon], [$("look-tints"), tint]]) for (const node of box.children) { node.setAttribute("aria-checked", String(node.dataset.value === value)); node.tabIndex = node.dataset.value === value ? 0 : -1; }
+  };
+  const radio = (value, name, inside, set) => {
+    const node = el("button", { type: "button", className: "only", title: name, ariaLabel: name, onclick: () => { set(value); paint(); } }, inside);
+    node.setAttribute("role", "radio");
+    node.dataset.value = value;
+    node.onkeydown = event => {
+      const next = { ArrowRight: node.nextSibling, ArrowLeft: node.previousSibling }[event.key];
+      if (next) { event.preventDefault(); next.focus(); next.click(); }
+    };
+    return node;
+  };
+  $("look-icons").replaceChildren(...looks.map(name => radio(name, name.replace(/-/g, " "), svg(name), value => { icon = value; })));
+  $("look-tints").replaceChildren(...tints.map(name => { const swatch = el("i"); swatch.dataset.tint = name; return radio(name, name || "neutral", swatch, value => { tint = value; }); }));
+  $("look-name").value = projectName(owner);
+  fillDesigns(owner.design || "");
+  if (owner.design && !lastDesigns.includes(owner.design)) options($("look-design"), [["", "Only the global one"], [owner.design, owner.design]], owner.design);
+  send("docRead", { doc: "design" });
+  $("look-name").placeholder = folder(owner.root);
+  $("look").querySelector("form").onsubmit = () => {
+    const label = $("look-name").value.trim();
+    send("projectLook", { key: idOf(owner), icon: icon === "folder" ? "" : icon, tint, design: $("look-design").value, label: label === folder(owner.root) ? "" : label });
+  };
+  paint();
+  $("look").showModal();
+}
+
+dropdown($("look-design"));
+
+/* Sidebar, settings entrances */
+$("toggle-side").append(svg("left"));
+$("toggle-panel").append(svg("right"));
+function toggleSide() { send("uiPrefs", { sidebar_collapsed: !model.prefs.sidebar_collapsed }); }
+$("toggle-side").onclick = toggleSide;
+$("settings-skills").onclick = () => { $("settings").close(); if (chat()) openSkills(); };
+$("settings-words").onclick = () => { $("settings").close(); openWords(); };
+
+/* A row that is opened by hand unfolds; rows that redraw themselves while an agent works stay still. */
+document.addEventListener("click", event => {
+  const row = event.target.closest?.("summary")?.parentElement;
+  if (!row || row.open) return;
+  row.classList.add("opening");
+  setTimeout(() => row.classList.remove("opening"), 250);
+});
+/* The browser view lies on top of its slot, so it is placed again once the panel has slid in. */
+$("rpanel").addEventListener("animationend", syncFrame);
+
+/* Pull requests */
+function openPulls() {
+  if (!$("pulls").open) { $("pull-list").replaceChildren(say("Asking GitHub")); $("pulls").showModal(); }
+  act("pulls");
+}
+function drawPulls(page) {
+  if (page.error) { $("pull-list").replaceChildren(say(page.error)); return; }
+  $("pull-list").replaceChildren(...(page.rows.length ? page.rows.map(pull => {
+    const text = el("div", { className: "agent" });
+    if (pull.body.trim()) markdown(text, pull.body); else text.textContent = "No description.";
+    const prompt = `Review GitHub pull request #${pull.number} (${pull.title}). Read it with gh pr view ${pull.number} and gh pr diff ${pull.number}, change nothing, and list real problems first.`;
+    return el("details", {}, el("summary", {}, el("span", { className: "number", textContent: "#" + pull.number }), el("span", { className: "label", textContent: pull.title }), ...(pull.draft ? [el("span", { className: "tag", textContent: "Draft" })] : []), el("span", { className: "tag", textContent: pull.branch })),
+      text, el("div", { className: "row" }, el("button", { type: "button", className: "primary", textContent: "Review this", onclick: () => { $("pulls").close(); setInput(prompt); } }),
+        el("button", { type: "button", textContent: "Copy link", onclick: () => { send("copy", { data: pull.url }); notice("Link copied."); } })));
+  }) : [say("No open pull requests.")]));
+}
+$("pull-new").onclick = async () => {
+  if (await ask({ title: "Open a pull request?", text: "The current branch is pushed, and the title and description come from its commits.", action: "Open" })) { act("prCreate"); $("pulls").close(); }
+};
+
+/* Search in the sidebar: chats from the engine, commands and skills from what is already here. */
+let finds = [], findAt = 0, foundChats = [];
+function focusFind() {
+  if (model.prefs.sidebar_collapsed && chat()) toggleSide();
+  document.body.classList.remove("no-side");
+  $("find").focus();
+  $("find").select();
+  openFind();
+}
+function askFind() { foundChats = []; send("find", { data: $("find").value }); drawFound(foundChats); }
+function drawFound(chats) {
+  foundChats = chats;
+  if (document.activeElement !== $("find")) return;
+  const query = $("find").value.trim().toLowerCase(), words = query.split(/\s+/).filter(Boolean);
+  const match = text => words.every(word => text.toLowerCase().includes(word));
+  const commandsFound = actions().filter(row => match(row.label + " " + row.hint)).map(row => ({ ...row, kind: "Commands" }));
+  const suggested = ["New chat", "While you were away", "Open folder", "Settings"];
+  const skills = query.length > 1 ? commands.filter(c => !c.hidden && match(c.cmd + " " + c.desc)).slice(0, 6).map(c => ({ kind: "Skills", label: c.cmd.slice(1), hint: c.desc, run: () => setInput(`${c.cmd} ${$("input").value}`) })) : [];
+  finds = [...chats.filter(row => !query ? row.id !== model.selected : true).slice(0, query ? 8 : 5).map(row => ({ kind: query ? "Chats" : "Recent", label: row.title || row.project, hint: row.text || row.project, run: () => select(row.id) })),
+    ...(query ? commandsFound.slice(0, 8) : commandsFound.filter(row => suggested.includes(row.label))), ...skills];
+  findAt = Math.min(findAt, Math.max(0, finds.length - 1));
+  paintFound();
+}
+function paintFound() {
+  let kind = "";
+  $("found").replaceChildren(...finds.flatMap((row, i) => {
+    const node = el("div", { className: "option", id: `f-${i}`, role: "option", onmousedown: event => { event.preventDefault(); useFound(i); } }, el("span", { textContent: row.label }), el("small", { textContent: row.hint || "" }));
+    node.setAttribute("aria-selected", String(i === findAt));
+    const head = row.kind === kind ? [] : [el("h4", { textContent: kind = row.kind })];
+    return [...head, node];
+  }));
+  if (!finds.length) $("found").replaceChildren(say("Nothing matches."));
+  else { $("find").setAttribute("aria-activedescendant", `f-${findAt}`); $(`f-${findAt}`).scrollIntoView({ block: "nearest" }); }
+}
+function closeFind() {
+  $("find").value = "";
+  $("found-window").hidden = true;
+  $("find").setAttribute("aria-expanded", "false");
+  $("find").removeAttribute("aria-activedescendant");
+}
+function useFound(i) {
+  const row = finds[i];
+  if (!row) return;
+  closeFind();
+  $("find").blur();
+  row.run();
+}
+/* The results are a window of their own beside the field, so the chats stay where they are. */
+function placeFound() {
+  const box = $("find").getBoundingClientRect(), side = $("side").getBoundingClientRect();
+  Object.assign($("found-window").style, { left: `${side.right + 8}px`, top: `${box.top}px` });
+}
+window.addEventListener("resize", () => { if (!$("found-window").hidden) placeFound(); });
+$("found-window").onmousedown = event => event.preventDefault();   // scrolling it keeps the field focused
+function openFind() {
+  if (!$("found-window").hidden) return;
+  $("found-window").hidden = false;
+  placeFound();
+  $("find").setAttribute("aria-expanded", "true");
+  findAt = 0;
+  if (chat()) act("commands");
+  askFind();
+}
+$("find").onfocus = openFind;
+$("find").onblur = closeFind;
+$("find").oninput = () => { findAt = 0; askFind(); };
+$("find").onkeydown = event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step && finds.length) { event.preventDefault(); findAt = (findAt + step + finds.length) % finds.length; paintFound(); }
+  if (event.key === "Enter") { event.preventDefault(); useFound(findAt); }
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFind(); $("input").focus(); }
+};
+send("window", { data: "bar" });
+send("ready");

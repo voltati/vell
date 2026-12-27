@@ -13,6 +13,7 @@ priv struct Message {
 
 @derive(std.Json)
 priv struct UiPrefs {
+    theme: str = "system"
     terminal_dock: str = "right"
     terminal_visible: bool = false
     terminal_width: u64 = 420
@@ -31,6 +32,14 @@ priv struct UiPrefs {
     notify: bool = true
     onboarded: bool = false
     free_presets_seeded: bool = false
+    words: bool = true
+    hidden_seeded: bool = false
+    skills_curated: bool = false
+    accent: str = ""
+    compact: bool = false
+    send_ctrl: bool = false
+    ask_skills: bool = true
+    fun: bool = true
 }
 
 @derive(std.Json)
@@ -62,6 +71,7 @@ priv struct ModelOption {
     efforts: Vec<str> = []
     is_default: bool = false
     resolved: str = ""
+    fast: bool = false
 }
 
 @derive(std.Json)
@@ -145,6 +155,14 @@ priv struct Project {
     queue_order: u64 = 0
     tasks: Vec<TaskItem> = []
     plan_mode: bool = false
+    fast: bool = false
+    /// Fast was on once, so a Codex thread may still hold the priority tier.
+    fast_used: bool = false
+    label: str = ""
+    icon: str = ""
+    tint: str = ""
+    design: str = ""
+    finished_at: u64 = 0
     queued: Vec<str> = []
     mcp_off: Vec<str> = []
     waiting: bool = false
@@ -173,6 +191,8 @@ priv struct Project {
     files: Vec<str> = []
     summary: str = ""
     running: bool = false
+    started_at: u64 = 0
+    worked_secs: u64 = 0
     explaining: bool = false
     preview_running: bool = false
     access_mode: str = "ask-all"
@@ -265,6 +285,9 @@ priv struct Saved {
     agent_profiles: Vec<AgentProfile> = []
     assistant: AssistantConfig = AssistantConfig {}
     alerts: Vec<AssistantAlert> = []
+    words: Vec<Word> = []
+    hidden_skills: Vec<str> = []
+    habits: Vec<str> = []   // requests already offered as a skill
 }
 
 @derive(std.Json)
@@ -295,6 +318,7 @@ priv struct TerminalTarget {
 }
 
 priv struct Connection {
+    now: u64 = 0
     snapshot_phase: str = ""
     failure: bool = false
     cancelled: bool = false
@@ -407,6 +431,28 @@ priv struct App {
     agy_usage_log: str = ""
     agy_usage_checked: bool = false
     agy_usage_pending: bool = false
+    // Seconds since 1970 when the current event arrived, and the local zone east of UTC.
+    now: u64 = 0
+    zone: i64 = 0
+    usage_days: u64 = 0
+    usage_rows: Vec<UsageRow> = []
+    usage_read_at: u64 = 0
+    usage_pending: bool = false
+    usage_failed: bool = false
+    notes_owner: str = ""
+    notes_agent: str = ""
+    notes_reply: str = ""
+    notes_buffer: str = ""
+    notes_dir: str = ""
+    notes_run: u64 = 0
+    notes_busy: bool = false
+    issue_buffer: str = ""
+    issue_run: u64 = 0
+    pull_buffer: str = ""
+    pull_run: u64 = 0
+    guard_at: u64 = 0
+    skill_lists: Vec<SkillList> = []
+    skill_probe_root: str = ""
     cached_files_root: str = ""
     cached_files: Vec<str> = []
     catalogs: Vec<ProviderModels> = []
@@ -451,6 +497,7 @@ priv fn clamp_u64(value: u64, lo: u64, hi: u64) -> u64 {
 }
 
 priv fn clamp_prefs(mut prefs: UiPrefs) {
+    if prefs.theme != "dark" && prefs.theme != "light" { prefs.theme = "system" }
     if prefs.terminal_dock != "bottom" { prefs.terminal_dock = "right" }
     prefs.terminal_width = clamp_u64(prefs.terminal_width, 240, 960)
     prefs.terminal_height = clamp_u64(prefs.terminal_height, 120, 640)
@@ -460,6 +507,7 @@ priv fn clamp_prefs(mut prefs: UiPrefs) {
 }
 
 priv fn update_prefs(mut app: App, request: std.json.Cursor) {
+    if (request.get_field("theme") ?? .None) is .Some(_) { app.saved.prefs.theme = property(request, "theme") }
     if (request.get_field("terminal_dock") ?? .None) is .Some(_) {
         app.saved.prefs.terminal_dock = property(request, "terminal_dock")
     }
@@ -493,6 +541,12 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     if (request.get_field("reduce_motion") ?? .None) is .Some(_) {
         app.saved.prefs.reduce_motion = request.bool_or("reduce_motion", app.saved.prefs.reduce_motion) ?? app.saved.prefs.reduce_motion
     }
+    if (request.get_field("ask_skills") ?? .None) is .Some(_) {
+        app.saved.prefs.ask_skills = request.bool_or("ask_skills", app.saved.prefs.ask_skills) ?? app.saved.prefs.ask_skills
+    }
+    if (request.get_field("fun") ?? .None) is .Some(_) {
+        app.saved.prefs.fun = request.bool_or("fun", app.saved.prefs.fun) ?? app.saved.prefs.fun
+    }
     if (request.get_field("wrap_code") ?? .None) is .Some(_) {
         app.saved.prefs.wrap_code = request.bool_or("wrap_code", app.saved.prefs.wrap_code) ?? app.saved.prefs.wrap_code
     }
@@ -504,6 +558,17 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     }
     if (request.get_field("auto_route") ?? .None) is .Some(_) {
         app.saved.prefs.auto_route = request.bool_or("auto_route", app.saved.prefs.auto_route) ?? app.saved.prefs.auto_route
+    }
+    if (request.get_field("accent") ?? .None) is .Some(_) {
+        let accent = property(request, "accent")
+        let known: Vec<str> = ["red", "orange", "green", "cyan", "violet", "pink"]
+        app.saved.prefs.accent = if known.contains(accent) { move accent } else { "" }
+    }
+    if (request.get_field("compact") ?? .None) is .Some(_) {
+        app.saved.prefs.compact = request.bool_or("compact", app.saved.prefs.compact) ?? app.saved.prefs.compact
+    }
+    if (request.get_field("send_ctrl") ?? .None) is .Some(_) {
+        app.saved.prefs.send_ctrl = request.bool_or("send_ctrl", app.saved.prefs.send_ctrl) ?? app.saved.prefs.send_ctrl
     }
     if (request.get_field("vim_mode") ?? .None) is .Some(_) {
         app.saved.prefs.vim_mode = request.bool_or("vim_mode", app.saved.prefs.vim_mode) ?? app.saved.prefs.vim_mode
@@ -737,6 +802,10 @@ priv fn open_app(directory: str) -> App needs { Desktop, std.sys.Fs } {
         seed_free_agent_profiles(directory, mut state.agent_profiles)
         state.prefs.free_presets_seeded = true
     }
+    if !state.prefs.skills_curated {
+        state.hidden_skills = default_hidden_skills()
+        state.prefs.skills_curated = true
+    }
     let connections: Vec<Connection> = []
     for project in mut state.projects {
         if project.id.is_empty() { project.id = project.root.clone() }
@@ -767,6 +836,10 @@ priv fn persist(app: App) needs { std.sys.Fs, Desktop } {
 }
 
 priv fn render(app: App) needs { Desktop } {
+    emit("work", "", std.json.encode([chat_work(project, app.now) for project in app.saved.projects]))
+    if project_index(app, app.saved.selected) is .Some(index) {
+        emit("meter", app.saved.selected, std.json.encode(context_meter(app.saved.projects[index])))
+    }
     emit("state", "", std.json.encode(app.saved))
     if project_index(app, app.saved.selected) is .Some(index) {
         let queue = app.connections[index].approvals
@@ -1527,6 +1600,7 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
         project.model = ""
         project.effort = ""
         project.active_model = ""
+        project.fast = false
         let shown = match name {
             "claude" => "Claude Code"
             "codex" => "Codex"

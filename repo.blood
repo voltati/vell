@@ -1,0 +1,115 @@
+namespace workbench
+
+// Branches and pull requests for the row under the message box and the sidebar, and search over chats.
+
+/// A name git cannot mistake for an option or a range.
+priv fn valid_branch(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 || name.starts_with("-") || name.starts_with("/") || name.contains("..") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c <= 32 || c == 126 || c == 94 || c == 58 || c == 63 || c == 42 || c == 91 || c == 92 { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct BranchList {
+    current: str = ""
+    names: Vec<str> = []
+}
+
+priv fn emit_branches(app: App, index: u64) needs { Desktop, std.sys.Process } {
+    let root = app.saved.projects[index].root.clone()
+    let view = BranchList {}
+    if capture(root, "git", ["branch", "--show-current"]) is .Some(name) { view.current = name.stdout.trim().clone() }
+    if capture(root, "git", ["for-each-ref", "--sort=-committerdate", "--count=40", "--format=%(refname:short)", "refs/heads"]) is .Some(list) {
+        for line in list.stdout.lines() { if !line.trim().is_empty() { view.names.push(line.trim().clone()) } }
+    }
+    emit("branches", chat_id(app.saved.projects[index]), std.json.encode(view))
+}
+
+/// git itself refuses when the switch would overwrite work, so nothing can get lost here.
+priv fn switch_branch(mut app: App, index: u64, name: str, create: bool) needs { Desktop, std.sys.Process } {
+    let root = app.saved.projects[index].root.clone()
+    for other in app.saved.projects {
+        if other.root == root && other.running { notice("An agent is working in this folder. Switch when it is done."); return }
+    }
+    if !valid_branch(name) { notice("That is not a usable branch name."); return }
+    let args: Vec<str> = if create { ["switch", "-c", name.clone()] } else { ["switch", name.clone()] }
+    // A large checkout or a hook can take a while; killing git halfway would leave a mess.
+    if capture_timed(root, "git", move args, 120000000000).is_some() {
+        notice("On branch $name.")
+        request_git_badge(mut app)
+    } else {
+        notice("Git would not switch. Commit or stash your changes first, or pick another name.")
+    }
+}
+
+@derive(std.Json)
+priv struct PullRow {
+    number: u64
+    title: str
+    body: str
+    branch: str = ""
+    draft: bool = false
+    url: str = ""
+}
+
+@derive(std.Json)
+priv struct PullPage {
+    error: str = ""
+    rows: Vec<PullRow> = []
+}
+
+priv fn pull_page(output: str, status: str) -> PullPage {
+    if status != "0" { return PullPage { error: issue_page(output, status).error } }
+    let page = PullPage {}
+    let list = std.json.Cursor.new(std.bytes.of_str(output))
+    while (list.next_elem() ?? .None) is .Some(item) {
+        page.rows.push(PullRow {
+            number: json_u64_num(item, "number"), title: excerpt(property(item, "title"), 300), body: excerpt(property(item, "body"), 6000),
+            branch: property(item, "headRefName"), draft: item.bool_or("isDraft", false) ?? false, url: property(item, "url")
+        })
+    }
+    move page
+}
+
+@derive(std.Json)
+priv struct FoundChat {
+    id: str
+    title: str
+    project: str
+    text: str = ""
+}
+
+/// Chats whose name or messages hold every word of the query. An empty query gives the latest ones.
+priv fn find_chats(projects: Vec<Project>, query: str) -> Vec<FoundChat> {
+    let parts = dict_split_tokens(query)
+    let out: Vec<FoundChat> = []
+    let next = projects.len()
+    while next > 0 {
+        next -= 1
+        let item = projects[next]
+        if out.len() >= 12 { break }
+        let name = item.title.clone()
+        let home = std.path.file_name(item.root) ?? item.root.clone()
+        let hit = ""
+        let found = has_all(parts, "$name $home")
+        if !found && !parts.is_empty() {
+            let at = item.messages.len()
+            while at > 0 {
+                at -= 1
+                let message = item.messages[at]
+                if (message.role == "you" || message.role == "agent") && has_all(parts, message.text) {
+                    found = true
+                    hit = excerpt(message.text.trim().replace("\n", " "), 120)
+                    break
+                }
+            }
+        }
+        if found && !(parts.is_empty() && item.messages.is_empty()) {
+            out.push(FoundChat { id: chat_id(item), title: move name, project: move home, text: move hit })
+        }
+    }
+    move out
+}

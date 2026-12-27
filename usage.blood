@@ -1,0 +1,393 @@
+namespace workbench
+
+// The usage page and the working status of the rebuilt interface. Both follow T3 Code
+// (MIT, view2/vendor/t3code-LICENSE). Everything is counted and worded here; the view only draws it.
+
+/// Tokens one model used on one local day. A month of logs folds into a few dozen of these.
+@derive(std.Json)
+priv struct UsageRow {
+    day: i64
+    agent: str
+    model: str
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+}
+
+@derive(std.Json)
+priv struct UsageLimit {
+    label: str
+    left: i64
+    /// Percent of the window that is still ahead, -1 when unknown.
+    time_left: i64 = -1
+    resets: str = ""
+    fast: bool = false
+}
+
+@derive(std.Json)
+priv struct UsageAccount {
+    agent: str
+    plan: str = ""
+    note: str = ""
+    limits: Vec<UsageLimit> = []
+}
+
+@derive(std.Json)
+priv struct UsageShare {
+    agent: str
+    label: str
+    tokens: str
+    share: u64
+}
+
+@derive(std.Json)
+priv struct UsageBar {
+    label: str
+    total: str
+    parts: Vec<UsageShare> = []
+}
+
+@derive(std.Json)
+priv struct UsageFigure {
+    label: str
+    value: str
+}
+
+@derive(std.Json)
+priv struct UsagePage {
+    days: u64
+    loading: bool = false
+    failed: bool = false
+    accounts: Vec<UsageAccount> = []
+    figures: Vec<UsageFigure> = []
+    bars: Vec<UsageBar> = []
+    agents: Vec<UsageShare> = []
+    models: Vec<UsageShare> = []
+}
+
+/// What the sidebar and the conversation say about a chat's work.
+@derive(std.Json)
+priv struct ChatWork {
+    id: str
+    state: str = ""
+    label: str = ""
+    /// Seconds the running turn has taken so far; the view counts on from here.
+    secs: u64 = 0
+    timed: bool = false
+    worked: str = ""
+}
+
+priv fn chat_work(project: Project, now: u64) -> ChatWork {
+    let work = ChatWork { id: chat_id(project) }
+    if project.running {
+        work.state = if project.waiting { "input" } else { "working" }
+        work.label = if project.waiting { "Needs you" } else if project.phase == "stopping" { "Stopping" } else { "Working" }
+        work.timed = project.started_at > 0
+        if work.timed { work.secs = now - std.num.min(now, project.started_at) }
+        return work
+    }
+    if project.worked_secs > 0 { work.worked = "Worked for ${short_duration(project.worked_secs)}" }
+    if !project.queued.is_empty() {
+        work.state = "waiting"
+        work.label = if project.queue_paused { "Paused" } else { "Waiting" }
+    } else if project.attention == "failed" {
+        work.state = "failed"
+        work.label = "Failed"
+    } else if project.attention == "done" {
+        work.state = "done"
+        work.label = "Done"
+    }
+    work
+}
+
+priv fn short_duration(secs: u64) -> str {
+    let options = humanize.DurationOptions { style: .Short }
+    humanize.duration_with(std.time.seconds(secs.to_i64()), options)
+}
+
+priv fn epoch_of(text: str) -> u64 {
+    let stamp = try { std.time.parse_rfc3339(text)? } catch { std.Malformed { .. } => return 0 }
+    if stamp.ns <= 0 { return 0 }
+    (stamp.ns / 1000000000).to_u64()
+}
+
+priv fn token_text(tokens: u64) -> str { humanize.compact(tokens.to_i64()) }
+
+priv fn percent_of(part: u64, whole: u64) -> u64 {
+    if whole == 0 { return 0 }
+    (part * 100 + whole / 2) / whole
+}
+
+priv fn window_label(minutes: u64) -> str {
+    if minutes == 10080 { return "Weekly" }
+    if minutes > 0 && minutes % 1440 == 0 { return "${minutes / 1440}-day" }
+    if minutes > 0 && minutes % 60 == 0 { return "${minutes / 60}-hour" }
+    "Limit"
+}
+
+/// A window whose reset has passed is full again, whatever the last reading said.
+priv fn usage_limit(move label: str, used: i64, window_min: u64, resets_at: u64, now: u64) -> UsageLimit {
+    if resets_at > 0 && resets_at <= now { return UsageLimit { label: move label, left: 100 } }
+    let limit = UsageLimit { label: move label, left: 100 - std.num.clamp(used, 0, 100) }
+    if resets_at == 0 { return limit }
+    let ahead = resets_at - now
+    limit.resets = "resets in ${short_duration(if ahead < 60 { 60 } else { ahead - ahead % 60 })}"
+    if window_min > 0 {
+        limit.time_left = std.num.min(percent_of(ahead, window_min * 60), 100).to_i64()
+        limit.fast = limit.time_left - limit.left > 5
+    }
+    limit
+}
+
+priv fn usage_account(live: ProviderLiveUsage, now: u64) -> UsageAccount {
+    let account = UsageAccount { agent: live.provider.clone(), plan: live.plan_type.clone() }
+    if live.primary_used_pct >= 0 {
+        let at = if live.primary_resets_at > 0 { live.primary_resets_at } else { epoch_of(live.primary_resets_iso) }
+        account.limits.push(usage_limit(window_label(live.primary_window_min), live.primary_used_pct, live.primary_window_min, at, now))
+    }
+    if live.secondary_used_pct >= 0 {
+        let at = if live.secondary_resets_at > 0 { live.secondary_resets_at } else { epoch_of(live.secondary_resets_iso) }
+        account.limits.push(usage_limit(window_label(live.secondary_window_min), live.secondary_used_pct, live.secondary_window_min, at, now))
+    }
+    for quota in live.quotas {
+        account.limits.push(usage_limit(quota.label.replace(" window", ""), quota.used_pct, 0, epoch_of(quota.resets_iso), now))
+    }
+    account
+}
+
+/// Claude Code keeps its last known limits in ~/.claude.json, so they carry their age.
+priv fn claude_account(text: str, now: u64) -> UsageAccount {
+    let live = ProviderLiveUsage { provider: "claude" }
+    parse_claude_cached_limits(text, mut live)
+    let account = usage_account(live, now)
+    let doc = std.json.Cursor.new(std.bytes.of_str(text))
+    let read_at = json_u64_num(field(doc, "cachedUsageUtilization"), "fetchedAtMs") / 1000
+    if read_at > 0 && now >= read_at + 60 { account.note = "as of ${short_duration((now - read_at) / 60 * 60)} ago" }
+    account
+}
+
+priv fn add_usage(mut rows: Vec<UsageRow>, day: i64, agent: str, model: str, used: TurnUsage) {
+    if used.input + used.output == 0 { return }
+    for row in mut rows {
+        if row.day == day && row.model == model && row.agent == agent {
+            row.input += used.input
+            row.output += used.output
+            row.cached += used.cached
+            return
+        }
+    }
+    rows.push(UsageRow { day: day, agent: agent.clone(), model: model.clone(), input: used.input, output: used.output, cached: used.cached })
+}
+
+priv fn local_day(epoch: u64, offset: i64) -> i64 { (epoch.to_i64() + offset) / 86400 }
+
+/// Claude Code writes one line per content block and repeats the message's usage on each,
+/// and a resumed session copies earlier lines. `seen` counts every message once.
+priv fn read_claude_line(line: str, since: i64, offset: i64, mut seen: Set<str>, mut rows: Vec<UsageRow>) {
+    if !line.contains("\"usage\"") || !line.contains("\"assistant\"") { return }
+    let doc = std.json.Cursor.new(std.bytes.of_str(line))
+    if property(doc, "type") != "assistant" { return }
+    let day = local_day(epoch_of(property(doc, "timestamp")), offset)
+    if day < since { return }
+    let message = field(doc, "message")
+    if anthropic_turn_usage(field(message, "usage")) is .Some(used) {
+        // An unfinished reply is written with zeros first; the real count follows under the same id.
+        if used.input + used.output == 0 { return }
+        let id = property(message, "id")
+        if !id.is_empty() && !seen.insert(move id) { return }
+        add_usage(mut rows, day, "claude", property(message, "model"), used)
+    }
+}
+
+/// Codex repeats its running total whenever limits change; only a new total is a new reply.
+priv fn read_codex_line(line: str, since: i64, offset: i64, mut model: str, mut total: u64, mut rows: Vec<UsageRow>) {
+    let turn = line.contains("\"turn_context\"")
+    if !turn && !line.contains("\"token_count\"") { return }
+    let doc = std.json.Cursor.new(std.bytes.of_str(line))
+    let payload = field(doc, "payload")
+    if turn && property(doc, "type") == "turn_context" {
+        model = property(payload, "model")
+        return
+    }
+    if property(payload, "type") != "token_count" { return }
+    let info = field(payload, "info")
+    let now = json_u64_num(field(info, "total_token_usage"), "total_tokens")
+    if now == 0 || now == total { return }
+    total = now
+    let day = local_day(epoch_of(property(doc, "timestamp")), offset)
+    if day < since { return }
+    let last = field(info, "last_token_usage")
+    add_usage(mut rows, day, "codex", model, TurnUsage {
+        input: json_u64_num(last, "input_tokens"),
+        output: json_u64_num(last, "output_tokens"),
+        cached: json_u64_num(last, "cached_input_tokens")
+    })
+}
+
+priv fn recent_logs(root: str, since: i64) -> Vec<str> needs { Desktop, std.sys.Fs } {
+    let all: Vec<str> = []
+    collect_jsonl_files(root, 0, mut all, 20000)
+    let recent: Vec<str> = []
+    for path in all {
+        let modified = try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { std.sys.IoError { .. } => continue }
+        if modified >= (since - 1) * 86400 { recent.push(path.clone()) }
+    }
+    recent
+}
+
+/// Runs as `bloodline --usage HOME` next to the app: a month of logs is too much to read in the window's own thread.
+priv fn usage_worker(home: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.wall()
+    let offset = std.sys.Clock.zone_offset(now) ?? 0
+    let since = local_day((now.ns / 1000000000).to_u64(), offset) - 29
+    let rows: Vec<UsageRow> = []
+    let seen: Set<str> = Set.new()
+    for path in recent_logs(std.path.join(home, ".claude/projects"), since) {
+        let text = read_log_text(path)
+        for line in text.lines() { read_claude_line(line, since, offset, mut seen, mut rows) }
+    }
+    for path in recent_logs(std.path.join(home, ".codex/sessions"), since) {
+        let text = read_log_text(path)
+        let model = ""
+        let total: u64 = 0
+        for line in text.lines() { read_codex_line(line, since, offset, mut model, mut total, mut rows) }
+    }
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(rows)}\n"))?
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}
+
+priv fn day_label(day: i64) -> str {
+    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let date = std.time.utc(std.time.Timestamp { ns: day * 86400000000000 }).date
+    "${names[date.month.to_u64() - 1]} ${date.day.to_u64()}"
+}
+
+priv fn add_share(mut list: Vec<UsageRow>, agent: str, model: str, tokens: u64) {
+    add_usage(mut list, 0, agent, model, TurnUsage { input: tokens })
+}
+
+priv fn shares_of(mut list: Vec<UsageRow>, whole: u64) -> Vec<UsageShare> {
+    list.sort_by(|a, b| b.input.cmp(a.input))
+    [UsageShare { agent: row.agent.clone(), label: row.model.clone(), tokens: token_text(row.input), share: percent_of(row.input, whole) } for row in list]
+}
+
+/// Fills the token part of the page: totals, one bar per day, and who used them.
+priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
+    let first = today - page.days.to_i64() + 1
+    let sum = TurnUsage {}
+    let agents: Vec<UsageRow> = []
+    let models: Vec<UsageRow> = []
+    let peak: u64 = 0
+    for day in first..today + 1 {
+        let total: u64 = 0
+        for row in rows {
+            if row.day != day { continue }
+            total += row.input + row.output
+            sum.input += row.input
+            sum.output += row.output
+            sum.cached += row.cached
+            add_share(mut agents, row.agent, "", row.input + row.output)
+            add_share(mut models, row.agent, row.model, row.input + row.output)
+        }
+        peak = std.num.max(peak, total)
+    }
+    if peak == 0 { return }
+    for day in first..today + 1 {
+        let total: u64 = 0
+        let bar = UsageBar { label: day_label(day), total: "" }
+        // Fixed order, so an agent keeps its place in every bar.
+        for agent in ["claude", "codex"] {
+            let tokens: u64 = 0
+            for row in rows { if row.day == day && row.agent == agent { tokens += row.input + row.output } }
+            if tokens == 0 { continue }
+            total += tokens
+            bar.parts.push(UsageShare { agent: agent.clone(), label: "", tokens: token_text(tokens), share: std.num.max(percent_of(tokens, peak), 1) })
+        }
+        bar.total = token_text(total)
+        page.bars.push(move bar)
+    }
+    let whole = sum.input + sum.output
+    page.figures = [
+        UsageFigure { label: "Total", value: token_text(whole) },
+        UsageFigure { label: "New input", value: token_text(sum.input - std.num.min(sum.cached, sum.input)) },
+        UsageFigure { label: "Cached input", value: token_text(sum.cached) },
+        UsageFigure { label: "Output", value: token_text(sum.output) }
+    ]
+    page.agents = shares_of(mut agents, whole)
+    page.models = shares_of(mut models, whole)
+}
+
+priv fn emit_usage(app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if app.usage_days == 0 { return }
+    let page = UsagePage { days: app.usage_days, loading: app.usage_pending, failed: app.usage_failed }
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let claude = claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
+    if !claude.limits.is_empty() { page.accounts.push(move claude) }
+    let codex = usage_account(app.codex_usage, app.now)
+    if app.codex_usage_pending { codex.note = "checking" }
+    if !codex.limits.is_empty() || app.codex_usage_pending { page.accounts.push(move codex) }
+    let agy = usage_account(ProviderLiveUsage { provider: "antigravity", quotas: app.agy_usage.clone() }, app.now)
+    if app.agy_usage_pending { agy.note = "checking" }
+    if !agy.limits.is_empty() || app.agy_usage_pending { page.accounts.push(move agy) }
+    usage_tokens(mut page, app.usage_rows, local_day(app.now, app.zone))
+    emit("usage", "", std.json.encode(page))
+}
+
+/// Opening the page reads again when the last reading is older than two minutes.
+priv fn open_usage(mut app: App, days: u64, refresh: bool) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    app.usage_days = if days == 30 { 30 } else { 7 }
+    let stale = refresh || app.now >= app.usage_read_at + 120
+    if stale && !app.usage_pending {
+        app.usage_read_at = app.now
+        app.usage_failed = false
+        request_codex_quota(mut app, true)
+        request_antigravity_quota(mut app, true)
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        app.usage_pending = spawn("usage:tokens", app.state_root, "lines", ["/proc/self/exe", "--usage", home])
+        app.usage_failed = !app.usage_pending
+    }
+    emit_usage(app)
+}
+
+priv fn usage_tokens_event(mut app: App, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if op == "childLine" {
+        app.usage_rows = try { std.json.decode<Vec<UsageRow>>(data)? } catch { std.json.Bad { .. } => return }
+    } else if op == "childExit" {
+        app.usage_pending = false
+        app.usage_failed = data != "0"
+        emit_usage(app)
+    }
+}
+
+/// How full the agent's memory is, with the numbers behind it.
+@derive(std.Json)
+priv struct ContextMeter {
+    pct: u64 = 0
+    level: str = ""
+    text: str = ""
+    free: str = ""
+    rows: Vec<UsageFigure> = []
+}
+
+priv fn context_meter(project: Project) -> ContextMeter {
+    let stats = project.stats
+    let limit = if stats.context_limit > 0 { stats.context_limit } else { default_context_limit(project.provider) }
+    let used = std.num.min(stats.context_used, limit)
+    let pct = percent_of(used, limit)
+    ContextMeter {
+        pct: pct,
+        level: if pct >= 90 { "full" } else if pct >= 70 { "high" } else { "" },
+        text: "${token_text(used)} of ${token_text(limit)}",
+        free: "${token_text(limit - used)} free",
+        rows: [
+            UsageFigure { label: "Messages", value: "${stats.turns}" },
+            UsageFigure { label: "Input", value: token_text(stats.input_tokens) },
+            UsageFigure { label: "From cache", value: token_text(stats.cached_tokens) },
+            UsageFigure { label: "Output", value: token_text(stats.output_tokens) },
+            UsageFigure { label: "Tool calls", value: "${stats.tool_calls}" },
+            UsageFigure { label: "Files changed", value: "${stats.total_files_changed}" }
+        ]
+    }
+}

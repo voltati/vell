@@ -8,19 +8,24 @@ priv fn voice_txt_path(app: App) -> str {
     std.path.join(app.state_root, "voice-input.wav.txt")
 }
 
-priv fn voice_recorder_command(wav: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env } {
+/// True for a symlink to a program too.
+priv fn installed(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn voice_recorder_command(wav: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env, std.sys.Fs } {
     let pw = resolve_tool("pw-record")
-    if kind(pw) == 2 || kind("/usr/bin/pw-record") == 2 {
+    if kind(pw) == 2 || installed("/usr/bin/pw-record") {
         let bin = if kind(pw) == 2 { pw } else { "/usr/bin/pw-record" }
         return .Some([bin, "--rate", "16000", "--channels", "1", wav.clone()])
     }
     let ar = resolve_tool("arecord")
-    if kind(ar) == 2 || kind("/usr/bin/arecord") == 2 {
+    if kind(ar) == 2 || installed("/usr/bin/arecord") {
         let bin = if kind(ar) == 2 { ar } else { "/usr/bin/arecord" }
         return .Some([bin, "-f", "S16_LE", "-r", "16000", "-c", "1", wav.clone()])
     }
     let pa = resolve_tool("parecord")
-    if kind(pa) == 2 || kind("/usr/bin/parecord") == 2 {
+    if kind(pa) == 2 || installed("/usr/bin/parecord") {
         let bin = if kind(pa) == 2 { pa } else { "/usr/bin/parecord" }
         return .Some([bin, "--rate=16000", "--channels=1", "--file-format=wav", wav.clone()])
     }
@@ -29,6 +34,11 @@ priv fn voice_recorder_command(wav: str) -> Option<Vec<str>> needs { Desktop, st
 
 priv fn voice_whisper_model() -> str needs { Desktop, std.sys.Env } {
     if std.sys.Env.var("HOME") is .Some(home) {
+        // A model that understands more than English wins.
+        for name in ["large-v3-turbo", "medium", "small"] {
+            let path = std.path.join(home, ".local/share/whisper/ggml-$name.bin")
+            if kind(path) == 2 { return path }
+        }
         let base_en = std.path.join(home, ".local/share/whisper/ggml-base.en.bin")
         if kind(base_en) == 2 { return base_en }
         let base = std.path.join(home, ".local/share/whisper/ggml-base.bin")
@@ -43,15 +53,20 @@ priv fn voice_whisper_model() -> str needs { Desktop, std.sys.Env } {
     ""
 }
 
-priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env } {
+priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { Desktop, std.sys.Env, std.sys.Fs } {
     let model_path = voice_whisper_model()
     let w_cli = resolve_tool("whisper-cli")
-    if kind(w_cli) == 2 || kind("/usr/bin/whisper-cli") == 2 {
+    if kind(w_cli) == 2 || installed("/usr/bin/whisper-cli") {
         let bin = if kind(w_cli) == 2 { w_cli } else { "/usr/bin/whisper-cli" }
         let args: Vec<str> = [bin]
         if !model_path.is_empty() {
             args.push("-m")
             args.push(model_path.clone())
+        }
+        // A model that knows more than English may find the language itself.
+        if !model_path.is_empty() && !model_path.ends_with(".en.bin") {
+            args.push("-l")
+            args.push("auto")
         }
         args.push("-f")
         args.push(wav.clone())
@@ -60,12 +75,17 @@ priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { De
         return .Some(args)
     }
     let w_cpp = resolve_tool("whisper-cpp")
-    if kind(w_cpp) == 2 || kind("/usr/bin/whisper-cpp") == 2 {
+    if kind(w_cpp) == 2 || installed("/usr/bin/whisper-cpp") {
         let bin = if kind(w_cpp) == 2 { w_cpp } else { "/usr/bin/whisper-cpp" }
         let args: Vec<str> = [bin]
         if !model_path.is_empty() {
             args.push("-m")
             args.push(model_path.clone())
+        }
+        // A model that knows more than English may find the language itself.
+        if !model_path.is_empty() && !model_path.ends_with(".en.bin") {
+            args.push("-l")
+            args.push("auto")
         }
         args.push("-f")
         args.push(wav.clone())
@@ -74,7 +94,7 @@ priv fn voice_stt_command(wav: str, out_dir: str) -> Option<Vec<str>> needs { De
         return .Some(args)
     }
     let w_py = resolve_tool("whisper")
-    if kind(w_py) == 2 || kind("/usr/bin/whisper") == 2 {
+    if kind(w_py) == 2 || installed("/usr/bin/whisper") {
         let bin = if kind(w_py) == 2 { w_py } else { "/usr/bin/whisper" }
         return .Some([bin, wav.clone(), "--model", "base", "--output_format", "txt", "--output_dir", out_dir.clone()])
     }
@@ -141,6 +161,14 @@ priv fn stop_voice(mut app: App) needs { Desktop } {
     app.voice_recording = false
     app.voice_pending_stt = true
     emit("voiceState", "", "transcribing")
+    Desktop.stop(std.bytes.of_str("voice:rec"))
+}
+
+/// Throws the recording away instead of writing it down.
+priv fn cancel_voice(mut app: App) needs { Desktop } {
+    if !app.voice_recording { return }
+    app.voice_recording = false
+    app.voice_pending_stt = false
     Desktop.stop(std.bytes.of_str("voice:rec"))
 }
 

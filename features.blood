@@ -97,6 +97,7 @@ priv struct CustomCommand {
     desc: str
     path: str
     skill: bool = false
+    hidden: bool = false
 }
 
 /// Reads "description:" from a Markdown header.
@@ -161,9 +162,9 @@ priv fn custom_command(commands: Vec<CustomCommand>, name: str) -> Option<u64> {
 }
 
 /// Claude Code expands its own commands. The other agents get the file's text.
-priv fn expand_command(root: str, provider: str, text: str) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
+priv fn expand_command(app: App, root: str, provider: str, text: str) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
     if provider == "claude" || !text.starts_with("/") { return text.clone() }
-    let commands = list_commands(root, provider)
+    let commands = commands_for(app, root, provider)
     let parts = text.split(" ")
     let name = parts.get_cloned(0).unwrap_or("")
     let rest = text[name.len()..text.len()].trim().clone()

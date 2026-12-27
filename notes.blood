@@ -1,0 +1,119 @@
+namespace workbench
+
+// A scratchpad per project, kept as a Markdown file. An agent only reads along when it is called:
+// one question, one read-only run, and its answer stays beside the notes until it is taken over.
+
+@derive(std.Json)
+priv struct NotesView {
+    text: str = ""
+    busy: bool = false
+    agent: str = ""
+    reply: str = ""
+    path: str = ""
+}
+
+priv fn notes_path(state_root: str, owner: str) -> str {
+    let name = ""
+    for i in 0..owner.len() {
+        let c = owner.byte(i)
+        let plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if plain { name.push(owner[i..i + 1]) } else if !name.ends_with("-") { name.push("-") }
+    }
+    // Two folders may differ only in signs that became a dash.
+    let sum: u64 = 7
+    for i in 0..owner.len() { sum = (sum * 31 + owner.byte(i).to_u64()) % 1000003 }
+    if name.len() > 120 { name = name[name.len() - 120..name.len()].clone() }
+    std.path.join(state_root, "notes/$name-$sum.md")
+}
+
+priv fn emit_notes(app: App, index: u64) needs { Desktop, std.sys.Fs } {
+    let owner = owner_id(app.saved.projects[index])
+    let path = notes_path(app.state_root, owner)
+    let mine = app.notes_owner == owner
+    emit("notes", owner, std.json.encode(NotesView {
+        text: read_text_or_empty(path), busy: mine && app.notes_busy, agent: if mine { app.notes_agent.clone() } else { "" },
+        reply: if mine { app.notes_reply.clone() } else { "" }, path: path.clone()
+    }))
+}
+
+priv fn notes_prompt(notes: str, talk: str, question: str) -> str {
+    let ask = if question.is_empty() { "Read the notes and help plan: what is unclear, what is missing, and which steps make sense next?" } else { question.clone() }
+    "You help with planning in a scratchpad. Look into the project if it helps, but change nothing and run nothing that changes files. Answer in short Markdown that can be pasted into the notes: a few points or steps, no introduction.\n\n${if talk.is_empty() { "" } else { "The latest messages of the chat:\n$talk\n\n" }}The notes:\n${if notes.is_empty() { "(empty)" } else { notes.clone() }}\n\nThe request:\n$ask"
+}
+
+/// The command line for one read-only question, empty when the agent has no such mode.
+priv fn notes_args(provider: str, prompt: str, reply_file: str) -> Vec<str> {
+    match provider {
+        "claude" => ["claude", "-p", prompt.clone(), "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--tools", "Read,Glob,Grep"]
+        "codex" => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-o", reply_file.clone(), prompt.clone()]
+        _ => []
+    }
+}
+
+priv fn ask_notes(mut app: App, index: u64, question: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if app.notes_busy {
+        notice("The notes helper is still working.")
+        return
+    }
+    let owner = owner_id(app.saved.projects[index])
+    let provider = app.saved.projects[index].provider.clone()
+    // Only these two can be held to reading. Other chats borrow Claude Code.
+    let agent = if provider == "codex" { "codex" } else { "claude" }
+    let notes = excerpt(read_text_or_empty(notes_path(app.state_root, owner)), 30000)
+    let words = words_lead(app.saved, "$notes $question", false)
+    let prompt = "$words${notes_prompt(notes, excerpt(chat_so_far(app.saved.projects[index].messages), 6000), excerpt(question, 4000))}"
+    app.notes_owner = owner.clone()
+    app.notes_agent = agent.clone()
+    app.notes_reply = ""
+    app.notes_buffer = ""
+    app.notes_run += 1
+    app.notes_dir = temp_dir("/tmp")
+    if app.notes_dir.is_empty() { return }
+    let key = "notes:${app.notes_run}"
+    app.notes_busy = spawn(key, app.saved.projects[index].root, "log", notes_args(agent, prompt, std.path.join(app.notes_dir, "reply.md")))
+    if app.notes_busy { Desktop.end_input(std.bytes.of_str(key)) } else { notice("Could not start $agent.") }
+    emit_notes(app, index)
+}
+
+priv fn notes_event(mut app: App, run: str, op: str, data: str) needs { Desktop, std.sys.Fs } {
+    if run != "${app.notes_run}" { return }
+    if op == "childLog" {
+        if app.notes_buffer.len() < 60000 { app.notes_buffer.push(data) }
+        return
+    }
+    if op != "childExit" { return }
+    // Codex prints its progress too; its answer alone is in the file.
+    let written = read_text_or_empty(std.path.join(app.notes_dir, "reply.md")).trim().clone()
+    clean_stage(app.notes_dir)
+    app.notes_dir = ""
+    if !app.notes_busy { return }
+    app.notes_busy = false
+    let reply = if written.is_empty() { app.notes_buffer.trim().clone() } else { move written }
+    app.notes_buffer = ""
+    app.notes_reply = if !reply.is_empty() { excerpt(reply, 20000) } else { "No answer came back." }
+    if project_index(app, app.notes_owner) is .Some(index) { emit_notes(app, index) }
+}
+
+priv fn notes_action(mut app: App, index: u64, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let owner = owner_id(app.saved.projects[index])
+    match op {
+        "notesSave" => {
+            if data.len() > 200000 { notice("The notes are too long to save. Shorten them to keep your last changes.") }
+            else if !write_text_safe(notes_path(app.state_root, owner), data) { notice("Could not save the notes.") }
+            return
+        }
+        "notesAsk" => {
+            ask_notes(mut app, index, data)
+            return
+        }
+        "notesStop" => {
+            if app.notes_busy {
+                Desktop.stop(std.bytes.of_str("notes:${app.notes_run}"))
+                app.notes_busy = false
+            }
+        }
+        "notesDone" => app.notes_reply = ""
+        _ => {}
+    }
+    emit_notes(app, index)
+}

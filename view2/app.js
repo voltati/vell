@@ -13,13 +13,21 @@ let commands = [];         // the project's own / commands and skills
 let approval = null;
 const catalogs = new Map();
 const drafts = new Map();
+const habits = new Map();  // chat -> a request worth making a skill of
+const learned = new Map(); // chat -> words waiting for a yes before they are saved
+const gits = new Map();    // chat -> branch and uncommitted count
 const files = new Map();   // chat -> attachments for the next message
 
 const idOf = item => item.id || item.root;
 const chat = () => model.projects.find(item => idOf(item) === model.selected);
 const act = (op, fields = {}) => send(op, { chat: model.selected, ...fields });
 const folder = path => path.split("/").filter(Boolean).at(-1) || path;
-const nameOf = item => item.title || (item.messages?.length ? folder(item.root) : "New chat");
+/* Notes from the app itself do not make a conversation. */
+const begun = item => Boolean(item?.messages?.some(m => m.role !== "status"));
+const nameOf = item => item.title || (begun(item) ? folder(item.root) : "New chat");
+const homeOf = item => model.projects.find(p => idOf(p) === (item?.parent || idOf(item))) || item;
+const projectName = item => homeOf(item)?.label || folder(item.root);
+const lookOf = item => { const node = svg(homeOf(item)?.icon || "folder"); if (homeOf(item)?.tint) node.dataset.tint = homeOf(item).tint; return node; };
 const agentName = id => agents[id] || model.bindings?.find(b => "api:" + b.id === id)?.label || id;
 const busy = item => Boolean(item?.running);
 const can = (item, what) => item?.capabilities?.[what] !== false;
@@ -34,38 +42,53 @@ function notice(text) {
 
 /* Sidebar */
 let sideKey = "";
-function mark(item) {
-  if (item.waiting) return ["needs you", true];
-  if (item.running) return ["working", false];
-  if (item.attention === "failed") return ["failed", true];
-  if (item.attention === "done") return ["done", false];
-  return ["", false];
+/* What a chat is doing is decided in usage.blood; here the seconds only count on. */
+const works = new Map();
+function setWorks(list) {
+  works.clear();
+  for (const work of list) works.set(work.id, { ...work, from: performance.now() - work.secs * 1000 });
 }
+function elapsed(work) {
+  if (!work?.timed) return "";
+  const secs = Math.floor((performance.now() - work.from) / 1000), minutes = Math.floor(secs / 60);
+  return secs < 60 ? `${secs}s` : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+function tickWork() {
+  for (const node of document.querySelectorAll("[data-timer]")) {
+    const text = elapsed(works.get(node.dataset.timer));
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+setInterval(tickWork, 1000);
 function drawSide() {
-  const key = JSON.stringify([model.selected, model.projects.map(p => [idOf(p), p.parent, p.root, nameOf(p), mark(p)])]);
+  const key = JSON.stringify([model.selected, model.projects.map(p => [idOf(p), p.parent, p.root, p.label, p.icon, p.tint, nameOf(p), works.get(idOf(p))?.state, works.get(idOf(p))?.label])]);
   if (key === sideKey) return;
   sideKey = key;
   const focused = document.activeElement?.closest?.("#chats") && document.activeElement.dataset.key;
   const rows = [];
   for (const owner of model.projects.filter(item => !item.parent)) {
     const id = idOf(owner);
-    rows.push(el("div", { className: "project", title: owner.root },
-      el("h2", { textContent: folder(owner.root) }),
-      el("button", { type: "button", textContent: "+", ariaLabel: `New chat in ${folder(owner.root)}`, onclick: () => newChat(id) })));
+    rows.push(el("div", { className: "project", title: owner.root, oncontextmenu: event => projectMenu(event, owner) },
+      lookOf(owner), el("h2", { textContent: projectName(owner) }),
+      el("button", { type: "button", className: "only", title: "Edit project", ariaLabel: `Edit ${projectName(owner)}`, onclick: () => editLook(owner) }, svg("edit")),
+      el("button", { type: "button", className: "only icon i-plus", title: "New chat", ariaLabel: `New chat in ${projectName(owner)}`, onclick: () => newChat(id) })));
     for (const item of [owner, ...model.projects.filter(other => other.parent === id)]) {
-      const own = idOf(item), [text, hot] = mark(item), on = own === model.selected;
+      const own = idOf(item), work = works.get(own), on = own === model.selected;
       const pick = el("button", { type: "button", className: "pick", title: nameOf(item), onclick: () => select(own) },
-        el("span", { className: "name", textContent: nameOf(item) }),
-        el("span", { className: hot ? "mark hot" : "mark", textContent: text }));
+        el("span", { className: "name", textContent: nameOf(item) }));
+      // Only a chat that waits for you says so in words; the rest is a symbol.
+      if (work?.state === "working") { const time = el("span", { className: "time", ariaHidden: "true" }); time.dataset.timer = own; pick.append(time); }
+      if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
       pick.dataset.key = own;
       if (on) pick.setAttribute("aria-current", "true");
-      const row = el("div", { className: on ? "chat on" : "chat" }, pick);
+      const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick);
       // The first chat is the project itself; "Close project" in the command list removes it.
-      if (item.parent) row.append(el("button", { type: "button", className: "close", textContent: "×", ariaLabel: `Close ${nameOf(item)}`, onclick: () => closeChat(item) }));
+      if (item.parent) row.append(el("button", { type: "button", className: "close only icon i-close", ariaLabel: `Close ${nameOf(item)}`, onclick: () => closeChat(item) }));
       rows.push(row);
     }
   }
   $("chats").replaceChildren(...rows);
+  tickWork();
   if (focused) [...$("chats").querySelectorAll(".pick")].find(node => node.dataset.key === focused)?.focus();
 }
 function select(key) { if (key !== model.selected) { saveDraft(); send("select", { key }); } $("input").focus(); }
@@ -73,15 +96,31 @@ function newChat(owner) {
   const item = chat();
   if (!item) { send("chooseProject"); return; }
   const home = owner || item.parent || idOf(item);
-  const unused = model.projects.find(p => (p.parent || idOf(p)) === home && !p.messages?.length && !busy(p));
+  const unused = model.projects.find(p => (p.parent || idOf(p)) === home && !begun(p) && !busy(p));
   if (unused) select(idOf(unused));
   else { saveDraft(); send("newChat", { key: home }); }
 }
-function closeChat(item, whole = false) {
+const spot = event => ({ x: event.clientX, y: event.clientY });
+function chatMenu(event, item) {
+  event.preventDefault();
+  menu(event.currentTarget.querySelector(".pick"), [{ label: "Rename", run: () => renameChat(item) },
+    item.parent && { label: "Close chat", danger: true, run: () => closeChat(item) }].filter(Boolean), { point: spot(event), name: nameOf(item) });
+}
+function projectMenu(event, owner) {
+  event.preventDefault();
+  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, null,
+    { label: "Close project", danger: true, run: () => closeChat(owner, true) }], { point: spot(event), name: projectName(owner) });
+}
+async function renameChat(item) {
+  const title = await ask({ title: "Rename chat", value: nameOf(item), action: "Rename" });
+  if (title) send("renameChat", { key: idOf(item), data: title });
+}
+async function closeChat(item, whole = false) {
   const id = idOf(item);
   const running = model.projects.some(p => (idOf(p) === id || (whole && p.parent === id)) && busy(p));
   if ((whole || running || item.messages?.length) &&
-    !confirm(whole ? `Close ${folder(item.root)} and all its chats? Your files stay.` : `Close "${nameOf(item)}"?${running ? " Its agent is still working." : ""}`)) return;
+    !await ask({ title: `Close ${whole ? projectName(item) : `"${nameOf(item)}"`}?`, action: "Close", danger: true,
+      text: (whole ? "All its chats close too. Your files stay." : "") + (running ? " An agent is still working." : "") })) return;
   send("closeProject", { key: id });
 }
 
@@ -100,22 +139,23 @@ function groupsOf(item) {
 }
 const line = text => text.trim().split("\n", 1)[0].slice(0, 160);
 function workBody(group) { return group.items.map(m => (m.role === "thinking" ? "Thinking\n" : "") + m.text.trim()).join("\n\n"); }
-function drawGroup(group, old, live) {
+function drawGroup(group, old) {
   if (old?.kind === group.kind) group.node = old.node;
   else group.node = group.kind === "work"
     ? el("details", { className: "work" }, el("summary"), el("pre", { tabIndex: 0 }))
     : el("div", { className: group.kind });
   const { node, kind } = group;
   if (kind === "work") {
-    const tools = group.items.filter(m => m.role === "tool").length, last = group.items.at(-1);
-    const label = live ? (last.role === "thinking" ? "Thinking" : line(last.text)) : tools ? `${tools} ${tools === 1 ? "step" : "steps"}` : "Thinking";
+    const tools = group.items.filter(m => m.role === "tool").length;
+    const label = tools ? `${tools} ${tools === 1 ? "step" : "steps"}` : "Thinking";
     if (node.firstChild.textContent !== label) node.firstChild.textContent = label;
-    node.classList.toggle("live", live);
     const fill = () => { if (node.open) { const text = workBody(group); if (node.lastChild.textContent !== text) node.lastChild.textContent = text; } };
-    node.ontoggle = fill;
+    node.ontoggle = () => { fill(); if (byHand()) { stuck = nearEnd(); $("latest").hidden = stuck; } };
     fill();
   } else if (old?.node !== node || old.text !== group.text) {
-    if (kind === "agent") markdown(node, group.text); else node.textContent = group.text;
+    if (kind === "agent") markdown(node, group.text);
+    else if (kind === "you") node.replaceChildren(el("div", { textContent: group.text }));
+    else node.textContent = group.text;
   }
 }
 let stuck = true;          // following the newest message
@@ -125,6 +165,7 @@ function drawLog() {
   if (!item) return;
   const log = $("log"), switched = shown !== idOf(item), follow = switched || stuck;
   if (switched) { groups = []; log.replaceChildren(); shown = idOf(item); }
+  $("chat").classList.toggle("fresh", !begun(item) && !busy(item));
   const next = groupsOf(item), working = busy(item) && !item.waiting;
   // The engine drops the oldest messages of a long chat; keep the rows that stayed.
   const same = (a, b) => a && b && a.kind === b.kind && (a.kind === "work" ? a.items[0].text === b.items[0].text : a.text === b.text);
@@ -134,17 +175,114 @@ function drawLog() {
   }
   next.forEach((group, i) => {
     const old = groups[i];
-    drawGroup(group, old, working && i === next.length - 1);
+    drawGroup(group, old);
     if (old && old.node !== group.node) old.node.replaceWith(group.node);
     else if (!old) log.insertBefore(group.node, $("busy"));
   });
   groups.slice(next.length).forEach(group => group.node.remove());
   groups = next;
-  const quiet = working && !["work", "agent"].includes(next.at(-1)?.kind);
-  if (quiet && !$("busy")) log.append(el("div", { id: "busy", textContent: "Working" }));
-  if (!quiet) $("busy")?.remove();
+  drawWork(item, working);
   if (follow) { stuck = true; log.scrollTop = log.scrollHeight; }
   $("latest").hidden = stuck;
+}
+const verbs = ["Thinking", "Sharpening the blade", "Brewing", "Untangling", "Summoning", "Connecting the veins", "Cooking", "Letting it simmer", "Reading the omens"];
+/* A turn ended well: a few drops jump out of the message box. */
+function splash() {
+  const box = $("composer").getBoundingClientRect();
+  const drops = el("div", { id: "splash", ariaHidden: "true" }, ...Array.from({ length: 18 }, (_, i) => {
+    const drop = el("i", {}), side = (i / 17 - .5);
+    drop.style.left = `${box.left + box.width / 2 + side * box.width * .5}px`;
+    drop.style.top = `${box.top}px`;
+    drop.style.setProperty("--x", `${side * 260 + (Math.random() - .5) * 60}px`);
+    drop.style.setProperty("--y", `${-40 - Math.random() * 110}px`);
+    return drop;
+  }));
+  document.body.append(drops);
+  setTimeout(() => drops.remove(), 900);
+}
+function drawHabit() {
+  const habit = habits.get(model.selected);
+  $("habit").hidden = !habit;
+  if (habit) $("habit").firstElementChild.textContent = `You have asked for something like this ${habit.count} times.`;
+}
+function answerHabit(op, fields = {}) {
+  const habit = habits.get(model.selected);
+  habits.delete(model.selected);
+  drawHabit();
+  act(op, { data: habit.text, ...fields });
+}
+function drawLearn() {
+  const word = learned.get(model.selected)?.[0];
+  $("learn").hidden = !word;
+  // The whole meaning is shown: it goes to agents with later prompts.
+  if (word) $("learn").firstElementChild.textContent = `Add to your dictionary? "${word.say}" means ${word.means}`;
+}
+function answerLearn(save) {
+  const word = learned.get(model.selected)?.shift();
+  if (word && save) act("wordSave", { say: word.say, means: word.means });
+  drawLearn();
+  $("input").focus();
+}
+$("learn-yes").onclick = () => answerLearn(true);
+$("learn-no").onclick = () => answerLearn(false);
+$("habit-no").onclick = () => answerHabit("habitNo");
+$("habit-yes").onclick = async () => {
+  const name = await ask({ title: "Name of the skill", value: habits.get(model.selected).name, action: "Write the request" });
+  if (name) answerHabit("habitYes", { name });
+};
+$("chromium").onclick = () => {
+  let url = $("url").value.trim();
+  if (url && !/^https?:/.test(url)) url = "https://" + url;
+  send("chromium", { data: url });
+};
+
+/* While the agent works, the row above the message box says what it is at. Afterwards the log ends with "Worked for 1m 12s". */
+function drawWork(item, working) {
+  const work = works.get(idOf(item)), last = groups.at(-1), step = last?.kind === "work" && last.items.at(-1);
+  if (model.prefs.fun && !working && !$("think").hidden && $("think").dataset.chat === idOf(item) && work?.worked) splash();
+  $("think").hidden = !working;
+  $("think").dataset.chat = idOf(item);
+  if (working) {
+    const now = step ? (step.role === "tool" ? line(step.text) : "Thinking") : last?.kind === "agent" ? "Writing" : "Thinking";
+    let text = work?.state === "working" && work.label !== "Working" ? work.label : now;
+    if (text === "Thinking" && model.prefs.fun) text = verbs[Math.floor(Date.now() / 4000) % verbs.length];
+    if ($("think-text").textContent !== text) $("think-text").textContent = text;
+    if (work?.timed) $("think-time").dataset.timer = idOf(item); else { delete $("think-time").dataset.timer; $("think-time").textContent = ""; }
+    tickWork();
+  }
+  const over = busy(item) ? "" : work?.worked || "";
+  const turn = busy(item) ? null : changedTurn(item);
+  if (!over && !turn) { $("busy")?.remove(); return; }
+  const node = $("busy") || el("div", { id: "busy" });
+  const key = [idOf(item), over, turn?.id, undone.has(turn?.id)].join("\0");
+  if (node.dataset.key !== key) {
+    node.dataset.key = key;
+    node.replaceChildren(el("span", { textContent: over }));
+    if (turn && undone.has(turn.id)) node.append(el("span", { textContent: "Changes undone" }));
+    else if (turn) {
+      if (turn.undo) node.append(el("button", { type: "button", id: "undo", title: "Put the files back to before this turn", onclick: () => act("checkpointPreview", { id: turn.id }) }, svg("undo"), `Undo ${turn.files} ${turn.files === 1 ? "file" : "files"}`));
+      node.append(el("button", { type: "button", id: "second", title: "Another agent reads these changes", onclick: () => act("secondOpinion") }, svg("second"), "Second opinion"));
+    }
+  }
+  if (node !== $("log").lastChild) $("log").append(node);
+}
+/* The last turn, when it changed files. Undo needs the snapshot, which only lives as long as the app. */
+const undone = new Set();
+function changedTurn(item) {
+  const last = item.reviews?.at(-1);
+  if (!last?.files?.length) return null;
+  return { id: last.id, files: last.files.length, undo: item.checkpoints?.at(-1)?.id === last.id };
+}
+async function confirmUndo(plan) {
+  if (!plan.ready) { notice(plan.message); return; }
+  const list = plan.rows.map(row => `${row.action}: ${row.path}`);
+  if (!await ask({ title: "Undo the last turn?", text: `${list.slice(0, 8).join("\n")}${list.length > 8 ? `\nand ${list.length - 8} more` : ""}\n\nThe conversation stays.`, action: "Undo", danger: true })) return;
+  act("checkpointRevert", { id: plan.id });
+  act("gitDiff", { scope: "uncommitted" });
+}
+function undoResult(plan) {
+  if (plan.rows?.length && plan.rows.every(row => row.status === "applied")) { undone.add(plan.id); drawLog(); }
+  else if (!undone.has(plan.id)) confirmUndo(plan);
 }
 let frame = 0;
 function stream(key, role, text, used) {
@@ -161,37 +299,131 @@ function stream(key, role, text, used) {
 function options(node, rows, value) {
   const key = JSON.stringify(rows);
   if (node.dataset.rows !== key) { node.dataset.rows = key; node.replaceChildren(...rows.map(([id, text]) => new Option(text, id))); }
-  node.value = value;
+  if (node.value !== value) node.value = value;
 }
 function drawPicker(item) {
   const catalog = catalogs.get(item.provider)?.options || [];
   options($("agent"), [...Object.entries(agents), ...(model.bindings || []).map(b => ["api:" + b.id, b.label])], item.provider);
   const rows = [["", item.active_model && !item.model ? `Default (${item.active_model})` : "Default"], ...catalog.map(o => [o.id, o.label])];
   if (item.model && !catalog.some(o => o.id === item.model)) rows.push([item.model, item.model]);
-  rows.push(["*", "Other…"]);
+  rows.push(["*", "Other"]);
   if ($("custom-row").hidden) options($("model"), rows, item.model || "");
   const found = catalog.find(o => o.id === (item.model || item.active_model)) || (!item.model && catalog.find(o => o.is_default));
   const levels = found?.efforts?.length ? found.efforts : efforts[item.provider] || [];
-  options($("effort"), [["", "Default"], ...levels.map(level => [level, level])], item.effort || "");
+  drawEffort(["", ...levels], item.effort || "");
   $("effort-row").hidden = !can(item, "effort") || !levels.length;
-  $("plan-row").hidden = !can(item, "plan");
-  $("plan").checked = Boolean(item.plan_mode);
-  $("access").value = item.access_mode;
+  $("effort-toggle").title = busy(item) ? "Effort can change when this turn is finished" : "Effort";
+  if ($("effort-row").hidden) toggleEffort(false);
+  drawMode(item, found);
+  if ($("access").value !== item.access_mode) $("access").value = item.access_mode;
   for (const id of ["agent", "model", "effort"]) $(id).disabled = busy(item);
-  const label = catalog.find(o => o.id === item.model)?.label || item.model || item.active_model;
-  const parts = [agentName(item.provider), label, item.effort, item.plan_mode && "Plan first"].filter(Boolean);
-  const nodes = [parts.join(" · ")];
-  if (item.access_mode === "full") nodes.push(" · ", el("span", { className: "hot", textContent: "Full access" }));
-  $("picker-toggle").replaceChildren(...nodes);
+  const label = catalog.find(o => o.id === (item.model || item.active_model))?.label || item.model || item.active_model;
+  const parts = [agentName(item.provider), label].filter(Boolean);
+  $("picker-toggle").replaceChildren(parts.join(" · "));
+  $("access").previousElementSibling?.classList.toggle("hot", item.access_mode === "full");
+}
+/* Effort: a slider over our own drawing. Every stop is one level, the first one leaves it to the agent. */
+let steps = [""], sliding = false;
+const levelName = level => level ? level === "xhigh" ? "Extra high" : level[0].toUpperCase() + level.slice(1) : "Default";
+function drawEffort(levels, value) {
+  if (sliding) return;
+  if (steps.join() !== levels.join() || !$("slide-stops").childElementCount) {
+    steps = levels;
+    $("effort").max = levels.length - 1;
+    $("slide-stops").replaceChildren(...levels.map(() => el("i")));
+  }
+  $("effort").value = Math.max(0, levels.indexOf(value));
+  paintEffort();
+}
+function paintEffort() {
+  const at = Number($("effort").value), last = steps.length - 1, name = levelName(steps[at]);
+  $("slide").style.setProperty("--at", last ? at / last : 0);
+  $("slide").classList.toggle("top", at === last && last > 0);
+  [...$("slide-stops").children].forEach((stop, i) => { stop.classList.toggle("on", i <= at); stop.style.transitionDelay = `${i * 25}ms`; });
+  if ($("effort-name").value === name) return;
+  const up = at > Number($("slide").dataset.at || 0);
+  $("slide").dataset.at = at;
+  $("effort").setAttribute("aria-valuetext", name);
+  $("effort-name").value = name;
+  $("effort-toggle").replaceChildren(name === "Default" ? "Effort" : name, svg("down"));
+  $("effort-toggle").ariaLabel = `Effort: ${name}`;
+  // Restarts the little roll and the squash.
+  for (const [node, kind] of [[$("effort-name"), up ? "up" : "sink"], [$("slide-thumb"), "hop"]]) { node.className = ""; void node.offsetWidth; node.className = kind; }
+}
+function toggleEffort(open = $("effort-pop").hidden) {
+  if (open === !$("effort-pop").hidden) return;
+  $("effort-pop").hidden = !open;
+  $("effort-toggle").setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  togglePicker(false);
+  openMeter(false);
+  // Same rule as the agent panel: below the box in an empty chat, above it otherwise.
+  const box = $("composer").getBoundingClientRect(), tall = $("effort-pop").offsetHeight + 16;
+  $("effort-pop").classList.toggle("down", innerHeight - box.bottom >= tall && $("chat").classList.contains("fresh"));
+  if (!$("effort").disabled) $("effort").focus();
+}
+/* Mode: how the agent goes about it. */
+function drawMode(item, found) {
+  const names = [item.plan_mode && "Plan", item.fast && "Fast"].filter(Boolean);
+  $("mode").replaceChildren(svg(item.fast ? "fast" : item.plan_mode ? "plan" : "mode"), names.join(" + ") || "Mode");
+  $("mode").classList.toggle("on", names.length > 0);
+  $("mode").onclick = () => menu($("mode"), [
+    { label: "Plan", hint: can(item, "plan") ? "Think first, change nothing" : `${agentName(item.provider)} has no plan mode`, icon: svg("plan"), toggle: true, on: item.plan_mode, off: !can(item, "plan"), run: () => act("planMode", { data: item.plan_mode ? "0" : "1" }) },
+    { label: "Fast", hint: found?.fast || item.fast ? "Quicker answers, uses more of your limit" : "Not with this model", icon: svg("fast"), toggle: true, on: item.fast, off: !found?.fast && !item.fast, run: () => act("fastMode", { data: item.fast ? "0" : "1" }) }
+  ], { name: "Mode" });
+}
+/* How full the context is, counted in usage.blood. */
+const meters = new Map();
+function drawMeter(item) {
+  const meter = meters.get(idOf(item));
+  $("context").hidden = !meter;
+  if (!meter) return;
+  $("context").className = meter.level;
+  $("meter").querySelector(".track i").style.width = Math.max(meter.pct, 1) + "%";
+  $("meter").ariaLabel = $("meter").title = `Context ${meter.pct}% full, ${meter.text}`;
+  $("meter-more").querySelector("p").textContent = `Context: ${meter.text}`;
+  $("meter-free").textContent = meter.free;
+  $("meter-more").querySelector("dl").replaceChildren(...meter.rows.map(row => el("div", {}, el("dt", { textContent: row.label }), el("dd", { textContent: row.value }))));
+  $("meter-compact").disabled = busy(item);
+  $("meter-compact").hidden = !can(item, "compact");
+}
+function openMeter(open = $("meter-more").hidden) {
+  $("meter-more").hidden = !open;
+  $("meter").setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  togglePicker(false);
+  toggleEffort(false);
+  const box = $("composer").getBoundingClientRect(), tall = $("meter-more").offsetHeight + 16;
+  $("meter-more").classList.toggle("down", innerHeight - box.bottom >= tall && $("chat").classList.contains("fresh"));
 }
 let queueKey = "";
+let limitAsked = 0;
+const dismissed = new Set();
+function checkLimits(force) {
+  if (!chat() || (!force && performance.now() - limitAsked < 60000)) return;
+  limitAsked = performance.now();
+  act("limitCheck");
+}
+function drawLimit(warning) {
+  // Without the countdown, which changes on its own.
+  const about = warning.text?.split(", it ")[0];
+  const show = Boolean(about) && !dismissed.has(about);
+  $("limit").hidden = !show;
+  if (!show) return;
+  $("limit").firstElementChild.textContent = warning.text;
+  $("limit-switch").hidden = !warning.other || busy(chat());
+  $("limit-switch").textContent = `Switch to ${agentName(warning.other)}`;
+  $("limit-switch").onclick = () => { act("provider", { data: warning.other }); $("limit").hidden = true; setTimeout(() => checkLimits(true), 300); };
+  $("limit-close").onclick = () => { dismissed.add(about); $("limit").hidden = true; $("input").focus(); };
+}
+let wasWorking = false;
 function drawDock(item) {
   drawPicker(item);
+  if (wasWorking && !busy(item)) checkLimits(true);
+  wasWorking = busy(item);
   $("stop").hidden = !busy(item);
   $("stop").disabled = item.phase === "stopping";
-  const used = item.stats?.context_used || 0, limit = item.stats?.context_limit || 0;
-  const share = limit ? Math.min(100, Math.round(used / limit * 100)) : 0;
-  $("context").textContent = share >= 60 ? `Context ${share}% full` : "";
+  drawMeter(item);
   const tasks = busy(item) ? item.tasks || [] : [];
   $("tasks").hidden = !tasks.length;
   if (tasks.length) {
@@ -206,13 +438,15 @@ function drawDock(item) {
   $("queue").hidden = !waiting.length;
   $("queue").replaceChildren(...waiting.map((text, at) => {
     const row = el("div", {}, el("span", { textContent: `${item.queue_paused ? "Paused" : "Next"}: ${line(text)}`, title: text }),
-      el("button", { type: "button", textContent: "Edit", onclick: () => {
+      el("button", { type: "button", textContent: "Edit", onclick: async () => {
         // Taking it back into the box is the edit.
-        if ($("input").value.trim() && !confirm("Replace what you are typing with this message?")) return;
-        act("unqueue", { at });
+        if ($("input").value.trim() && !await ask({ title: "Replace what you are typing?", text: "The waiting message goes back into the box.", action: "Replace" })) return;
+        if (chat() && idOf(chat()) !== idOf(item)) return;
+        if (chat()?.queued?.[at] !== text) { notice("That message has already been sent."); return; }
+        act("unqueue", { at, from: text });
         setInput(text);
       } }),
-      el("button", { type: "button", textContent: "Remove", onclick: () => act("unqueue", { at }) }));
+      el("button", { type: "button", textContent: "Remove", onclick: () => act("unqueue", { at, from: text }) }));
     return row;
   }));
 }
@@ -281,6 +515,16 @@ async function attach(list) {
   }
   if (key === model.selected) drawChips();
 }
+/* Words from the dictionary in what is being typed. */
+let wordTimer = 0;
+function askWords() { if (chat() && $("input").value.trim() && !$("input").value.startsWith("/")) act("wordsSeen", { data: $("input").value }); else drawCaught([]); }
+function drawCaught(list) {
+  if (!$("input").value.trim()) list = [];
+  $("caught").hidden = !list.length;
+  $("caught").replaceChildren(svg("words"), String(list.length));
+  $("caught").ariaLabel = $("caught").title = `${list.length} of your words get explained to the agent`;
+  $("caught").onclick = () => menu($("caught"), [...list.map(word => ({ label: word.say, hint: word.means, run: () => openWords(word.say) })), null, { label: "Open dictionary", icon: svg("words"), run: () => openWords() }], { up: true, end: true, name: "Your words" });
+}
 function submit() {
   const item = chat(), key = model.selected, list = files.get(key) || [];
   const text = $("input").value.trim();
@@ -298,6 +542,7 @@ function submit() {
   drawChips();
   hideSuggest();
   setInput("");
+  drawCaught([]);
   stuck = true;
   $("log").scrollTop = $("log").scrollHeight;
 }
@@ -340,14 +585,16 @@ function suggest() {
   picked = 0;
   if (/^\/\S*$/.test(value)) {
     const query = value.toLowerCase();
-    showSuggest(commands.filter(c => c.cmd.toLowerCase().startsWith(query)).slice(0, 40).map(c => ({ label: c.cmd, hint: c.desc })));
+    const offered = commands.filter(c => !c.hidden);
+    const starts = c => c.cmd.toLowerCase().startsWith(query);
+    showSuggest([...offered.filter(starts), ...offered.filter(c => !starts(c) && c.cmd.toLowerCase().includes(query.slice(1)))].slice(0, 60).map(c => ({ label: c.cmd, hint: c.desc })));
   } else if (word) act("mentionFiles", { data: word[1] });
   else hideSuggest();
 }
 
 $("composer").onsubmit = event => { event.preventDefault(); submit(); };
-$("input").oninput = () => { grow(); suggest(); };
-$("input").onfocus = () => { if (chat()) act("commands"); };
+$("input").oninput = () => { grow(); suggest(); clearTimeout(wordTimer); wordTimer = setTimeout(askWords, 350); };
+$("input").onfocus = () => { if (chat()) { act("commands"); checkLimits(); } };
 $("input").onblur = () => { hideSuggest(); saveDraft(); };
 $("input").onkeydown = event => {
   if (event.isComposing) return;
@@ -357,25 +604,63 @@ $("input").onkeydown = event => {
     if (event.key === "Tab" || (event.key === "Enter" && suggestions[picked].label !== $("input").value.trim())) { event.preventDefault(); useSuggestion(picked); return; }
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); hideSuggest(); return; }
   }
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
+  if (event.key === "Enter" && !event.shiftKey && (!model.prefs.send_ctrl || event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
 };
 $("input").onpaste = event => { const list = [...event.clipboardData.files]; if (list.length) { event.preventDefault(); attach(list); } };
 $("composer").ondragover = event => event.preventDefault();
 $("composer").ondrop = event => { if (event.dataTransfer.files.length) { event.preventDefault(); attach([...event.dataTransfer.files]); } };
 $("files").onchange = event => { attach([...event.target.files]); event.target.value = ""; };
 $("stop").onclick = () => act("stop");
+$("attach").append(svg("attach"));
+$("attach").onclick = () => $("files").click();
+
+/* Dictation: voice.blood records and transcribes, this only shows where it is. */
+let voice = "idle", voiceChat = "";
+$("voice").append(svg("mic"));
+function dictate() {
+  if (!chat() || voice === "transcribing") return;
+  if (voice === "recording") { send("voiceStop"); return; }
+  voiceChat = model.selected;
+  send("voiceStart");
+}
+function drawVoice(next) {
+  voice = next || "idle";
+  $("voice").className = "only " + voice;
+  $("voice").ariaLabel = $("voice").title = { idle: "Dictate", recording: "Stop recording", transcribing: "Writing it down" }[voice];
+  $("voice").ariaPressed = String(voice === "recording");
+  $("voice").disabled = voice === "transcribing";
+  $("input").placeholder = { idle: "Ask for anything", recording: "Listening. Click the microphone when you are done", transcribing: "Writing it down" }[voice];
+}
+function addDictation(raw) {
+  // The engine marks silence and noises in brackets.
+  const text = raw.replace(/\[[^\]]*\]|\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (!text) { notice("Nothing was heard."); return; }
+  // It belongs to the chat it was spoken into, even after switching away.
+  const add = have => have.trim() ? `${have.trimEnd()} ${text}` : text;
+  const key = voiceChat || model.selected;
+  if (key === model.selected) { setInput(add($("input").value)); askWords(); }
+  else drafts.set(key, add(drafts.get(key) || ""));
+}
+$("voice").onclick = dictate;
 $("latest").onclick = () => { $("log").scrollTop = $("log").scrollHeight; $("latest").hidden = true; };
-// Only scrolling up stops the following; a late scroll event after a layout change must not.
-let lastTop = 0;
+// Only the reader's own hand stops the following. The browser also moves the log when its content or height changes.
+let hand = -Infinity;
+const byHand = () => performance.now() - hand < 400;
+for (const kind of ["wheel", "touchmove", "keydown"]) $("log").addEventListener(kind, () => { hand = performance.now(); }, { passive: true });
+$("log").addEventListener("mousedown", () => { hand = Infinity; $("log").dataset.mouse = ""; });
+$("log").addEventListener("blur", () => { delete $("log").dataset.mouse; });
+window.addEventListener("mouseup", () => { if (hand === Infinity) hand = performance.now(); });
 $("log").onscroll = () => {
-  const top = $("log").scrollTop;
-  if (nearEnd()) stuck = true; else if (top < lastTop) stuck = false;
-  lastTop = top;
+  if (nearEnd()) stuck = true; else if (byHand()) stuck = false;
   $("latest").hidden = stuck;
 };
 // An approval or a taller message box shrinks the log; keep the newest message in sight.
 new ResizeObserver(() => { if (stuck) $("log").scrollTop = $("log").scrollHeight; }).observe($("log"));
 $("new-chat").onclick = () => newChat();
+// The browser's own menu has nothing for this app, except on text.
+document.addEventListener("contextmenu", event => {
+  if (!event.target.closest("input, textarea, #term") && !String(getSelection())) event.preventDefault();
+});
 $("open-folder").onclick = () => send("chooseProject");
 
 /* Agent, model and access */
@@ -383,59 +668,132 @@ function togglePicker(open = $("picker").hidden) {
   $("picker").hidden = !open;
   $("picker-toggle").setAttribute("aria-expanded", String(open));
   $("custom-row").hidden = true;
-  if (open) { drawPicker(chat()); $("agent").disabled ? $("access").focus() : $("agent").focus(); }
+  if (!open) return;
+  toggleEffort(false);
+  openMeter(false);
+  drawPicker(chat());
+  const box = $("composer").getBoundingClientRect(), above = box.top - 16, below = innerHeight - box.bottom - 16, tall = $("picker").offsetHeight;
+  // An empty chat has its box in the middle; elsewhere there is only room above.
+  $("picker").classList.toggle("down", below >= tall || below > above);
+  $("picker").querySelector("button:not(:disabled)").focus();
 }
 $("picker-toggle").onclick = () => togglePicker();
-$("agent").onchange = event => act("provider", { data: event.target.value });
+$("effort-toggle").onclick = () => toggleEffort();
+$("agent").onchange = event => { $("custom-row").hidden = true; act("provider", { data: event.target.value }); };
 $("model").onchange = event => {
   $("custom-row").hidden = event.target.value !== "*";
   if (event.target.value === "*") $("custom").focus();
   else act("setModel", { model: event.target.value, effort: "" });
 };
 $("custom").onkeydown = event => {
-  if (event.key !== "Enter") return;
+  if (event.key !== "Enter" || event.isComposing) return;
   event.preventDefault();
-  if (!event.target.value.trim()) return;
-  act("setModel", { model: event.target.value.trim(), effort: "" });
+  const value = event.target.value.trim();
+  if (!value) return;
+  act("setModel", { model: value, effort: "" });
   event.target.value = "";
   $("custom-row").hidden = true;
-  $("model").focus();
+  $("model").previousElementSibling.focus();
 };
-$("effort").onchange = event => act("setModel", { model: chat().model, effort: event.target.value });
+$("effort").oninput = () => { sliding = true; paintEffort(); };
+$("effort").onchange = () => { sliding = false; act("setModel", { model: chat().model, effort: steps[Number($("effort").value)] || "" }); };
 $("access").onchange = event => act("accessMode", { mode: event.target.value });
-$("plan").onchange = event => act("planMode", { data: event.target.checked ? "1" : "0" });
+$("meter").onclick = () => openMeter();
+$("meter-compact").onclick = () => act("compact");
+$("meter-usage").onclick = () => { openMeter(false); openUsage(); };
+$("crumb").onclick = event => chooseProject(event);
+$("hello-project").onclick = event => chooseProject(event);
+function chooseProject(event) {
+  const here = idOf(homeOf(chat()));
+  menu(event.currentTarget, [...model.projects.filter(p => !p.parent).map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
+    null, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }], { name: "Projects" });
+}
+for (const id of ["agent", "model"]) dropdown($(id));
+dropdown($("access"), { up: true, end: true });
+
+/* Under the box: where the agent works, on which branch, and what it may do. */
+function drawUnder(item) {
+  const tree = item.root !== homeOf(item).root;
+  $("env-btn").replaceChildren(svg(tree ? "branch" : "laptop"), tree ? "Worktree" : "Local", svg("down"));
+  const git = gits.get(idOf(item));
+  $("branch-btn").hidden = !git?.branch;
+  if (git?.branch) {
+    $("branch-btn").replaceChildren(svg("branch"), el("span", { className: "label", textContent: git.branch }), ...(git.dirty ? [el("small", { textContent: `±${git.dirty}` })] : []), svg("down"));
+    $("branch-btn").title = git.dirty ? `${git.branch}, ${git.dirty} uncommitted` : git.branch;
+  }
+}
+$("env-btn").onclick = () => {
+  const item = chat(), home = homeOf(item), tree = item.root !== home.root;
+  menu($("env-btn"), [
+    { label: "Local checkout", hint: folder(home.root), icon: svg("laptop"), toggle: true, on: !tree, run: () => newChat(idOf(home)) },
+    { label: "New worktree", hint: "Own folder and branch", icon: svg("branch"), run: async () => {
+      const branch = await ask({ title: "Branch for the new worktree", value: "", action: "Create" });
+      if (branch) send("newChat", { key: idOf(home), branch });
+    } }
+  ], { up: true, name: "Where the agent works" });
+};
+$("branch-btn").onclick = () => act("gitBranches");
+function showBranches(list) {
+  const git = gits.get(model.selected);
+  menu($("branch-btn"), [
+    ...list.names.map(name => ({ label: name, toggle: true, on: name === list.current, run: () => { if (name !== list.current) act("gitSwitch", { data: name }); } })), null,
+    { label: "New branch", icon: svg("branch"), run: async () => { const name = await ask({ title: "Name of the new branch", value: "", action: "Create" }); if (name) act("gitSwitch", { data: name, create: true }); } },
+    git?.dirty ? { label: `Show ${git.dirty} uncommitted`, icon: svg("changes"), run: () => showDiff(true) } : false
+  ].filter(row => row !== false), { up: true, name: "Branches" });
+}
 document.addEventListener("mousedown", event => {
-  if (!$("picker").hidden && !event.target.closest("#picker, #picker-toggle")) togglePicker(false);
+  if (!$("picker").hidden && !event.target.closest("#picker, #picker-toggle, .menu")) togglePicker(false);
+  if (!event.target.closest("#effort-row")) toggleEffort(false);
+  if (!event.target.closest("#context")) openMeter(false);
 });
 
 /* State from the engine */
+const systemLight = matchMedia("(prefers-color-scheme: light)");
 function applyPrefs() {
   const p = model.prefs || {}, html = document.documentElement;
   html.style.fontSize = (p.font_scale || 100) + "%";
   html.dataset.contrast = p.high_contrast ? "high" : "";
   html.toggleAttribute("data-still", Boolean(p.reduce_motion));
+  html.dataset.accent = p.accent || "";
+  html.toggleAttribute("data-compact", Boolean(p.compact));
+  html.toggleAttribute("data-wrap", Boolean(p.wrap_code));
+  document.body.classList.toggle("no-side", Boolean(p.sidebar_collapsed));
+  $("toggle-side").setAttribute("aria-expanded", String(!p.sidebar_collapsed));
+  html.toggleAttribute("data-light", p.theme === "light" || (p.theme !== "dark" && systemLight.matches));
+  paintTerminals();
 }
+systemLight.onchange = applyPrefs;
 function drawState(next) {
   model = next;
   applyPrefs();
   const item = chat(), switched = shown !== model.selected;
   drawSide();
   $("empty").hidden = Boolean(item);
-  $("chat").hidden = $("head").hidden = !item;
+  $("chat").hidden = $("head").hidden = $("toggle-panel").hidden = !item;
   $("side").hidden = !item;
-  if (!item) { shown = ""; showDiff(false); showTerminal(false); return; }
+  if (!item) { shown = ""; showPanel(null); return; }
   if (switched) {
     if (!$("picker").hidden) togglePicker(false);
+    toggleEffort(false);
+    openMeter(false);
     hideSuggest();
     $("input").value = drafts.get(model.selected) ?? item.draft ?? "";
     commands = [];
-    $("branch").textContent = "";
     act("commands");
+    $("limit").hidden = true;
+    checkLimits(true);
   }
   $("title").textContent = nameOf(item);
+  drawHabit();
+  drawLearn();
+  $("crumb").replaceChildren(lookOf(item), projectName(item));
+  drawUnder(item);
+  $("hello-project").textContent = projectName(item);
   drawLog();
   drawDock(item);
   if (switched) { grow(); drawChips(); $("log").scrollTop = $("log").scrollHeight; $("latest").hidden = true; if (document.activeElement === document.body) $("input").focus(); }
   drawDiff(item, switched);
-  if (switched) syncTerminal();
+  if (switched) { askWords(); switchPanel(); }
+  else if (!$("ctx").hidden) drawContext();
+  $("serve-go").textContent = item.preview_running ? "Stop" : "Run";
 }

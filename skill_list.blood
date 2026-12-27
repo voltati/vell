@@ -1,0 +1,165 @@
+namespace workbench
+
+// Every skill and command an agent really has. Claude Code and Codex answer that themselves,
+// including plugins and synced skills that lie in no skill folder. It costs no tokens.
+
+priv struct SkillList {
+    provider: str
+    root: str
+    items: Vec<CustomCommand>
+}
+
+/// Commands of Claude Code that only make sense in its own terminal, or that have a control here.
+priv fn terminal_only(name: str) -> bool {
+    if name.starts_with("_") { return true }
+    let names: Vec<str> = ["clear", "config", "output-style", "effort", "fast", "focus", "heapdump", "mcp", "import", "model", "color", "agents",
+        "workflow-launch-exec", "reload-plugins", "reload-skills", "rename", "autocompact", "auto-mode-setup",
+        "usage-credits", "extra-usage", "list-agents", "doctor"]
+    names.contains(name)
+}
+
+priv fn parse_claude_skills(response: std.json.Cursor) -> Vec<CustomCommand> {
+    let out: Vec<CustomCommand> = []
+    let list = field(response, "commands")
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let name = property(item, "name")
+        let source = property(item, "source")
+        if name.is_empty() || (source.is_empty() && terminal_only(name)) { continue }
+        let desc = property(item, "description")
+        let ending = property(item, "descriptionEnding")
+        if !ending.is_empty() && desc.ends_with(ending) { desc = desc[0..desc.len() - ending.len()].clone() }
+        out.push(CustomCommand { cmd: "/$name", desc: excerpt(desc, 200), path: "", skill: !source.is_empty() })
+    }
+    move out
+}
+
+priv fn parse_codex_skills(result: std.json.Cursor) -> Vec<CustomCommand> {
+    let out: Vec<CustomCommand> = []
+    let data = field(result, "data")
+    while (data.next_elem() ?? .None) is .Some(entry) {
+        let list = field(entry, "skills")
+        while (list.next_elem() ?? .None) is .Some(item) {
+            if !(item.bool_or("enabled", true) ?? true) { continue }
+            let name = property(item, "name")
+            // Connected apps are listed under a long number.
+            if name.starts_with("app-") {
+                name = try { std.text.split_once(name, ":")?.after.clone() } catch { std.NotFound { .. } => name.clone() }
+            }
+            if name.is_empty() || custom_command(out, "/$name").is_some() { continue }
+            out.push(CustomCommand { cmd: "/$name", desc: excerpt(property(item, "description"), 200), path: property(item, "path"), skill: true })
+        }
+    }
+    move out
+}
+
+priv fn known_skills(app: App, root: str, provider: str) -> Option<u64> {
+    for i in 0..app.skill_lists.len() {
+        if app.skill_lists[i].provider == provider && app.skill_lists[i].root == root { return .Some(i) }
+    }
+    .None
+}
+
+/// The folders at once, the agent's own answer as soon as it is there.
+priv fn commands_for(app: App, root: str, provider: str) -> Vec<CustomCommand> needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let out = list_commands(root, provider)
+    if known_skills(app, root, provider) is .Some(at) {
+        for item in app.skill_lists[at].items {
+            if custom_command(out, item.cmd).is_none() { out.push(item.clone()) }
+        }
+    }
+    move out
+}
+
+priv fn request_skills(mut app: App, index: u64, refresh: bool) needs { Desktop } {
+    let provider = app.saved.projects[index].provider.clone()
+    let root = app.saved.projects[index].root.clone()
+    if (provider != "claude" && provider != "codex") || !app.skill_probe_root.is_empty() { return }
+    if !refresh && known_skills(app, root, provider).is_some() { return }
+    let key = "skills:$provider"
+    let started = if provider == "claude" {
+        spawn(key, root, "lines", ["timeout", "25s", "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"])
+    } else { spawn(key, root, "lines", ["timeout", "6s", "codex", "app-server"]) }
+    if !started { return }
+    app.skill_probe_root = root
+    if provider == "claude" {
+        send_line(key, "{\"type\":\"control_request\",\"request_id\":\"skills\",\"request\":{\"subtype\":\"initialize\"}}")
+    } else { rpc(key, 1, "initialize", "{\"clientInfo\":{\"name\":\"bloodline-skills\",\"version\":\"1\"}}") }
+}
+
+priv fn skills_event(mut app: App, provider: str, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if op == "childExit" {
+        let asked = app.skill_probe_root.clone()
+        app.skill_probe_root = ""
+        // An agent that gave no answer is not asked again and again; Refresh does that.
+        if known_skills(app, asked, provider).is_none() { app.skill_lists.push(SkillList { provider: provider.clone(), root: move asked, items: [] }) }
+        // The chat may have moved to another agent or folder meanwhile.
+        if selected(app) is .Some(index) { request_skills(mut app, index, false) }
+        return
+    }
+    if op != "childLine" { return }
+    let key = "skills:$provider"
+    let message = std.json.Cursor.new(std.bytes.of_str(data))
+    let items: Vec<CustomCommand> = []
+    let done = true
+    if provider == "claude" {
+        if property(message, "type") != "control_response" { return }
+        items = parse_claude_skills(field(field(message, "response"), "response"))
+    } else {
+        let id = message.u64_or("id", 0) ?? 0
+        if id == 1 {
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}")
+            rpc(key, 2, "skills/list", "{\"cwds\":[${quote(app.skill_probe_root)}]}")
+            return
+        }
+        // The first answer lacks the plugins; Codex says when they are loaded.
+        if property(message, "method") == "skills/changed" {
+            rpc(key, 3, "skills/list", "{\"cwds\":[${quote(app.skill_probe_root)}]}")
+            return
+        }
+        if id != 2 && id != 3 { return }
+        items = parse_codex_skills(field(message, "result"))
+        done = id == 3
+    }
+    let root = app.skill_probe_root.clone()
+    if known_skills(app, root, provider) is .Some(at) { app.skill_lists[at].items = move items }
+    else { app.skill_lists.push(SkillList { provider: provider.clone(), root: move root, items: move items }) }
+    if done { Desktop.stop(std.bytes.of_str(key)) }
+    if selected(app) is .Some(index) { emit_commands(app, index) }
+}
+
+/// Rules are read in this order: "!/name" shows one command, "/name" hides it, "!/start*" shows all
+/// that begin so, and "*" hides the rest. That way a new pack stays out until it is asked for.
+priv fn hidden_by(rules: Vec<str>, cmd: str) -> bool {
+    if rules.contains("!$cmd") { return false }
+    if rules.contains(cmd) { return true }
+    for rule in rules {
+        if rule.starts_with("!") && rule.ends_with("*") && cmd.starts_with(rule[1..rule.len() - 1]) { return false }
+    }
+    rules.contains("*")
+}
+
+/// What shows at the start: Blood, design, and the few tools that are used to get code finished.
+priv fn default_hidden_skills() -> Vec<str> {
+    ["*", "!/blood*", "!/bediz", "!/ui-consistency", "!/leons-design-language:*", "!/frontend-design:*", "!/humanizer:*",
+        "!/superpowers:brainstorming", "!/superpowers:systematic-debugging", "!/superpowers:writing-plans",
+        "!/superpowers:verification-before-completion", "!/installed-skills:git-ship-clean", "!/installed-skills:root-cause-debug",
+        "!/installed-skills:deploy-security-guard", "!/code-review", "!/simplify", "!/security-review", "!/init",
+        "!/compact", "!/context", "!/usage"]
+}
+
+priv fn hide_skill(mut app: App, index: u64, cmd: str, hide: bool) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if !cmd.starts_with("/") || cmd.len() > 120 { return }
+    let kept: Vec<str> = []
+    for known in app.saved.hidden_skills { if known != cmd && known != "!$cmd" { kept.push(known.clone()) } }
+    if kept.len() < 500 { kept.push(if hide { cmd.clone() } else { "!$cmd" }) }
+    app.saved.hidden_skills = move kept
+    persist(app)
+    emit_commands(app, index)
+}
+
+priv fn emit_commands(app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let project = app.saved.projects[index]
+    let items = commands_for(app, project.root, project.provider)
+    for item in mut items { item.hidden = hidden_by(app.saved.hidden_skills, item.cmd) }
+    emit("commands", chat_id(project), std.json.encode(items))
+}
