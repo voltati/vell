@@ -412,31 +412,12 @@ document.addEventListener("toggle", event => {
   panel.style.top = `${below + panel.offsetHeight > window.innerHeight - 8 ? Math.max(8, anchor.top - panel.offsetHeight - 4) : below}px`;
 }, true);
 
-byId("sidebar-add").onclick = () => send("chooseProject");
-
 function showPanel(shown) {
   byId("workgrid").classList.toggle("no-panel", !shown);
   byId("panel-toggle").setAttribute("aria-pressed", String(shown));
-  if (!shown) byId("workgrid").dataset.narrowView = "conversation";
   localStorage.setItem("panel", shown ? "1" : "0");
 }
-byId("panel-toggle").onclick = () => {
-  const grid = byId("workgrid");
-  if (compactWorkspace()) {
-    showPanel(true);
-    grid.dataset.narrowView = "review";
-    byId(`tab-${currentTab}`).focus();
-  } else {
-    showPanel(grid.classList.contains("no-panel"));
-  }
-};
-const backBtn = byId("conversation-back");
-if (backBtn) {
-  backBtn.onclick = () => {
-    byId("workgrid").dataset.narrowView = "conversation";
-    byId("panel-toggle").focus();
-  };
-}
+byId("panel-toggle").onclick = () => showPanel(byId("workgrid").classList.contains("no-panel"));
 showPanel(localStorage.getItem("panel") !== "0");
 
 /* Plan mode, the agent's task list, waiting messages and context use. */
@@ -698,7 +679,6 @@ function jumpToActivity(states) {
   const id = idOf(items[(at + 1) % items.length]);
   if (states.includes("waiting") || states.includes("failed")) {
     attentionTarget = id;
-    byId("workgrid").dataset.narrowView = "conversation";
   }
   if (id !== root()) send("select", { key: id });
   else focusAttention();
@@ -730,12 +710,14 @@ function renderActivity(next) {
 
   const automations = next.automations || [];
   const active = automations.filter(item => item.enabled && item.schedule !== "manual");
-  const foot = byId("sidebar-automations");
-  foot.hidden = !automations.length;
   const running = automations.filter(item => item.last_status === "running").length;
-  updateText(foot, `Automations: ${active.length} scheduled${running ? ` · ${running} running` : ""}`);
+  const tabEl = byId("tab-automations");
+  if (tabEl) {
+    const count = automations.length;
+    tabEl.textContent = count ? `Automations (${count})` : "Automations";
+    tabEl.title = `${active.length} scheduled${running ? ` · ${running} running` : ""}`;
+  }
 }
-byId("sidebar-automations").onclick = () => tab("automations");
 byId("new-chat").onclick = () => {
   const item = project();
   if (!item) { send("chooseProject"); return; }

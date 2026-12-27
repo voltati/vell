@@ -122,7 +122,7 @@ sudo tailscale up
 tailscale serve --bg 8787
 ```
 
-Install Tailscale on the Mac or iPhone and sign in to the same account. In Bloodline choose `⋯` → **Remote control**, switch it on, open the address `tailscale serve` printed and enter the password shown. On an iPhone, *Share* → *Add to Home Screen*.
+Install Tailscale on the Mac or iPhone and sign in to the same account. In Bloodline choose **Settings** → **Remote control**, switch it on, open the address `tailscale serve` printed and enter the password shown. On an iPhone, *Share* → *Add to Home Screen*.
 
 - Remote is off after every restart of Bloodline.
 - It listens on `127.0.0.1` only. Never use `tailscale funnel`: anyone who gets in can run commands on this PC.

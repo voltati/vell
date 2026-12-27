@@ -264,21 +264,36 @@ function fitActiveTerminal() {
 }
 
 /* Tabs with WAI-ARIA keyboard support */
+const workbenchMeta = {
+  changes: ["Changes", "Review edits, run Blood checks, commit, and open PRs."],
+  code: ["Code", "Browse, search, edit, and save project files."],
+  live: ["Live preview", "Run the app or website and watch its process log."],
+  agents: ["Agents", "Profiles, creators, watchers, and assistant inbox."],
+  swarm: ["Swarm", "Coordinate parallel sub-agents and launch squads."],
+  automations: ["Automations", "Schedule repeatable agent tasks."],
+  refs: ["References", "Reference images and which projects see them."],
+  media: ["Media studio", "Preview files, animate presets, and export frames."],
+  motion: ["Motion studio", "Design Blood spring and easing animations."],
+  stats: ["Stats", "Context pressure, provider quota, forecast, and usage."]
+};
 function tab(name, { restore = false } = {}) {
   if (!byId("pane-" + name)) name = "changes";
   if (!restore) {
     showPanel(true);
-    byId("workgrid").dataset.narrowView = "review";
     if (name !== currentTab) saveChatView(root(), { inspector_tab: name });
   }
   currentTab = name;
+  const meta = workbenchMeta[name] || workbenchMeta.changes;
+  const titleEl = byId("inspection-title");
+  const descEl = byId("inspection-desc");
+  if (titleEl) titleEl.textContent = meta[0];
+  if (descEl) descEl.textContent = meta[1];
   document.querySelectorAll("#inspection-tabs .tab").forEach(item => {
     const active = item.dataset.tab === name;
     item.classList.toggle("selected", active);
     item.setAttribute("aria-selected", String(active));
     item.tabIndex = active ? 0 : -1;
-    // A tab from "More" is only in the bar while it is open.
-    if ("more" in item.dataset) item.hidden = !active;
+    if (active) item.scrollIntoView({ block: "nearest", inline: "nearest" });
     const pane = byId("pane-" + item.dataset.tab);
     pane.hidden = !active;
     if (active) {
@@ -352,10 +367,6 @@ function renderModelPickers(item) {
   byId("effort-group").hidden = !can(item, "effort", efforts.length > 0);
   effortSelect.disabled = busy(item);
 
-  const badge = byId("active-model-badge");
-  const shownModel = item.active_model || item.model;
-  updateText(badge, shownModel ? (item.effort ? `${shownModel} · ${item.effort}` : shownModel) : "");
-  badge.hidden = !shownModel;
 }
 
 /* Multi-tab Terminal Manager */
@@ -489,7 +500,7 @@ function getTerminal(rootPath, tabId = "1") {
 }
 
 function openNewTerminalTab(rootPath) {
-  if (!rootPath) return;
+  if (!rootPath || document.body.classList.contains("remote")) return; // terminal is local-only (see body.remote rules in style.css)
   const next = (termCounter.get(rootPath) || 0) + 1;
   termCounter.set(rootPath, next);
   const id = String(next);
@@ -524,6 +535,7 @@ function disposeTerminal(rootPath, tabId = "1") {
 }
 
 function toggleTerminalPanel(forceShow = null) {
+  if (document.body.classList.contains("remote")) return; // terminal is local-only (see body.remote rules in style.css)
   const current = prefs().terminal_visible;
   const next = forceShow === null ? !current : forceShow;
   savePrefs({ terminal_visible: next }, true);
@@ -1121,6 +1133,7 @@ function renderState(next) {
   applyPrefs();
 
   const item = project();
+  document.body.classList.toggle("no-project", !item);
   byId("empty").hidden = Boolean(item);
   byId("workspace").hidden = !item;
   if (changed) {
@@ -1230,9 +1243,7 @@ function renderState(next) {
   const autoCount = (next.automations || []).length;
   byId("tab-automations").textContent = autoCount ? `Automations (${autoCount})` : "Automations";
   const refCount = (next.refs || []).filter(r => refAppliesHere(r, item.root)).length;
-  const refsLabel = refCount ? `Refs (${refCount})` : "Refs";
-  byId("tab-refs").textContent = refsLabel;
-  byId("more-tabs").querySelector('[value="refs"]').textContent = refsLabel;
+  byId("tab-refs").textContent = refCount ? `References (${refCount})` : "References";
   if (item.running) {
     const qr = byId("quick-replies");
     if (qr) qr.hidden = true;
@@ -2037,7 +2048,7 @@ byId("fork-select").onchange = event => {
 byId("toggle-thinking").onclick = () => savePrefs({ show_thinking: !prefs().show_thinking }, true);
 byId("export-md").onclick = () => send("exportMarkdown");
 if (byId("dict-open")) byId("dict-open").onclick = event => openPromptDictionary(event.currentTarget);
-byId("cmd-palette-open").onclick = byId("composer-commands").onclick = event => openCommandPalette(event.currentTarget);
+byId("cmd-palette-open").onclick = event => openCommandPalette(event.currentTarget);
 byId("pref-auto-route").onchange = event => savePrefs({ auto_route: event.target.checked }, true);
 byId("pref-vim-mode").onchange = event => savePrefs({ vim_mode: event.target.checked }, true);
 byId("subagent-clear").onclick = () => send("subagentClear");
@@ -2163,11 +2174,6 @@ byId("terminal-dock").onclick = () => {
 document.querySelectorAll("#inspection-tabs .tab").forEach(item => {
   item.onclick = () => tab(item.dataset.tab);
 });
-byId("more-tabs").onchange = event => {
-  const name = event.target.value;
-  event.target.value = "";
-  tab(name);
-};
 setupTablistKeys(
   byId("inspection-tabs"),
   () => [...document.querySelectorAll("#inspection-tabs .tab:not([hidden])")],
@@ -3318,41 +3324,20 @@ const promptTemplates = [
 ];
 
 let paletteIndex = 0;
-const pinnable = [
-  ["Terminal", () => toggleTerminalPanel()],
-  ["Changes", () => tab("changes")],
-  ["Agents", () => tab("agents")]
-];
-let pinnedActions = new Set(["Terminal", "Changes", "Agents"]);
-try {
-  const savedPins = JSON.parse(localStorage.getItem("bloodline.pinned-actions"));
-  if (Array.isArray(savedPins)) pinnedActions = new Set(savedPins);
-} catch {}
-function paintPinnedActions() {
-  byId("workbar-terminal").hidden = !pinnedActions.has("Terminal");
-  byId("pinned-actions").replaceChildren(...pinnable.filter(([name]) => name !== "Terminal" && pinnedActions.has(name))
-    .map(([name, run]) => button(name, run)));
-}
-paintPinnedActions();
 function paletteActions() {
+  const remote = document.body.classList.contains("remote");
   const list = [
     { label: "Attach files", group: "Prompt", run: () => byId("attach-image").click() },
-    ...pinnable.map(([name]) => ({
-      label: (pinnedActions.has(name) ? "Unpin " : "Pin ") + name, group: "Toolbar",
-      run: () => {
-        if (pinnedActions.has(name)) pinnedActions.delete(name); else pinnedActions.add(name);
-        try { localStorage.setItem("bloodline.pinned-actions", JSON.stringify([...pinnedActions])); } catch {}
-        paintPinnedActions();
-      }
-    })),
     { label: "New project (Blood / Bloodyframes / Git)", group: "Project", run: () => byId("new-project-open").click() },
     { label: "New session", group: "Session", run: () => send("newSession") },
     { label: "Fork conversation", group: "Session", run: () => send("fork", { title: "" }) },
     { label: "Export conversation as Markdown", group: "Session", run: () => send("exportMarkdown") },
     { label: "Toggle thinking process", group: "View", run: () => savePrefs({ show_thinking: !prefs().show_thinking }, true) },
     { label: "Toggle auto-route model", group: "Models", run: () => savePrefs({ auto_route: !prefs().auto_route }, true) },
-    { label: "Show or hide Terminal", group: "Layout", run: () => toggleTerminalPanel() },
-    { label: "Dock terminal: Right / Bottom", group: "Layout", run: () => byId("terminal-dock").click() },
+    ...(remote ? [] : [
+      { label: "Show or hide Terminal", group: "Layout", run: () => toggleTerminalPanel() },
+      { label: "Dock terminal: Right / Bottom", group: "Layout", run: () => byId("terminal-dock").click() },
+    ]),
     { label: "Toggle Projects sidebar", group: "Layout", run: () => byId("sidebar-toggle").click() },
     { label: "Open Changes tab", group: "Tab", run: () => tab("changes") },
     { label: "Open Code tab", group: "Tab", run: () => tab("code") },

@@ -165,6 +165,14 @@ async function smoke() {
     row.textContent.includes("Claude Code") && row.textContent.includes("125 tokens")),
     "Claude usage disappeared or moved to Antigravity after switching providers");
 
+  for (const shown of [false, true]) {
+    byId("panel-toggle").click();
+    if (byId("workgrid").classList.contains("no-panel") === shown
+      || byId("panel-toggle").getAttribute("aria-pressed") !== String(shown)) {
+      throw new Error("Panel button did not toggle the workbench panel");
+    }
+  }
+
   tab("live");
   send("previewStart", { type: "web", command: "python3 -m http.server " + smokePort + " --bind 127.0.0.1",
     url: "http://127.0.0.1:" + smokePort + "/" });
