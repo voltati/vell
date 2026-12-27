@@ -12,7 +12,9 @@
 #include <unistd.h>
 
 #define MAX_MESSAGE (4u * 1024u * 1024u)
-#define PASSWORD_LENGTH 24
+#define TOKEN_LENGTH 24
+#define SYLLABLES 5
+#define OWN_PASSWORD_MIN 8
 #define MAX_FAILURES 5
 #define LOCKOUT (60 * G_USEC_PER_SEC)
 
@@ -41,31 +43,48 @@ static WebSink deliver_to;
 static unsigned failures;
 static gint64 locked_until;
 
-/* 24 characters of a 64-letter alphabet, so every byte maps without bias. */
+static bool random_bytes(unsigned char *bytes, size_t length, GError **error) {
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    bool ok = fd >= 0 && read(fd, bytes, length) == (ssize_t)length;
+    if (fd >= 0) close(fd);
+    if (!ok) g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_IO, "Cannot read /dev/urandom.");
+    return ok;
+}
+
+/* 24 characters of a 64-letter alphabet, so every byte maps without bias. Used for session cookies. */
 static char *random_token(GError **error) {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    unsigned char bytes[PASSWORD_LENGTH];
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    bool ok = fd >= 0 && read(fd, bytes, sizeof bytes) == (ssize_t)sizeof bytes;
-    if (fd >= 0) close(fd);
-    if (!ok) {
-        g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_IO, "Cannot read /dev/urandom.");
-        return NULL;
-    }
-    char *token = g_malloc0(PASSWORD_LENGTH + 1);
-    for (size_t i = 0; i < PASSWORD_LENGTH; ++i) token[i] = alphabet[bytes[i] & 63];
+    unsigned char bytes[TOKEN_LENGTH];
+    if (!random_bytes(bytes, sizeof bytes, error)) return NULL;
+    char *token = g_malloc0(TOKEN_LENGTH + 1);
+    for (size_t i = 0; i < TOKEN_LENGTH; ++i) token[i] = alphabet[bytes[i] & 63];
     return token;
 }
 
+/* Five syllables such as "makotirufa": 30 bits, typed on a phone without switching keyboards. The login
+ * allows five tries a minute, so guessing takes centuries. */
+static char *random_password(GError **error) {
+    static const char consonants[] = "bdfghjkmnprstvwz", vowels[] = "aeiu";
+    unsigned char bytes[SYLLABLES];
+    if (!random_bytes(bytes, sizeof bytes, error)) return NULL;
+    char *password_text = g_malloc0(2 * SYLLABLES + 1);
+    for (size_t i = 0; i < SYLLABLES; ++i) {
+        password_text[2 * i] = consonants[(bytes[i] >> 2) & 15];
+        password_text[2 * i + 1] = vowels[bytes[i] & 3];
+    }
+    return password_text;
+}
+
+/* A password written into the file by hand is kept when it is long enough. */
 static char *load_password(const char *state_dir, GError **error) {
     g_autofree char *file = g_build_filename(state_dir, "remote-password", NULL);
     char *value = NULL;
     if (g_file_get_contents(file, &value, NULL, NULL)) {
         g_strchomp(value);
-        if (strlen(value) == PASSWORD_LENGTH) return value;
+        if (strlen(value) >= OWN_PASSWORD_MIN) return value;
         g_free(value);
     }
-    value = random_token(error);
+    value = random_password(error);
     if (!value) return NULL;
     g_mkdir_with_parents(state_dir, 0700);
     if (!g_file_set_contents_full(file, value, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error)) {

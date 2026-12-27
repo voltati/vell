@@ -242,14 +242,30 @@ class Web(unittest.TestCase):
         self.assertEqual(other.returncode, 1)
         self.assertTrue(other.stderr.strip())
 
+    def restart_with_password(self, text):
+        self.stop()
+        with open(os.path.join(self.state, "remote-password"), "w") as f:
+            f.write(text)
+        self.start()
+
     def test_password_file_mode(self):
         before = self.password()
-        self.assertEqual(len(before), 24)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "remote-password")).st_mode), 0o600)
         self.stop()
         self.start()
         self.assertEqual(self.password(), before)
 
+    def test_new_password_is_easy_to_type(self):
+        self.assertRegex(self.password(), r"\A(?:[bdfghjkmnprstvwz][aeiu]){5}\Z")
+
+    def test_own_password_is_kept(self):
+        self.restart_with_password("blue-kettle-9\n")
+        self.assertEqual(self.login("blue-kettle-9")[0], 303)
+
+    def test_short_password_is_replaced(self):
+        self.restart_with_password("1234")
+        self.assertNotEqual(self.password(), "1234")
+        self.assertEqual(self.login("1234")[0], 401)
 
 if __name__ == "__main__":
     unittest.main()

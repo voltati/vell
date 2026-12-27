@@ -120,7 +120,7 @@ Install Tailscale on the Mac or iPhone and sign in to the same account. In Blood
 
 - Remote is off after every restart of Bloodline.
 - It listens on `127.0.0.1` only. Never use `tailscale funnel`: anyone who gets in can run commands on this PC.
-- To get a new password, switch Remote off, delete `remote-password` in `~/.local/state/blood-workspace/` and switch it on again.
+- To get a new password, switch Remote off, delete `remote-password` in `~/.local/state/blood-workspace/` and switch it on again. To choose your own (at least 8 characters), write it into that file instead.
 - The terminal, file pickers, preview, voice and settings stay on the PC. The phone and the PC share the open chat.
 
 ## `▸` shortcuts
