@@ -148,6 +148,19 @@ async function smoke() {
   send("explain");
   await wait(() => contains("change-summary", "If saving fails"), "Plain language output did not arrive");
 
+  tab("stats");
+  await wait(() => contains("live-provider-usage", "0% used") && contains("live-provider-usage", "Window expired"),
+    "Codex fresh quota and expired-window handling did not render");
+  if (contains("live-provider-usage", "96%")) throw new Error("Displayed an expired quota percentage");
+  const providerFilter = byId("stats-provider-select");
+  providerFilter.value = "all";
+  providerFilter.dispatchEvent(new Event("change"));
+  await wait(() => contains("live-provider-usage", "Fixture Gemini") && contains("live-provider-usage", "20% used"),
+    "Antigravity account usage did not render in All providers");
+  await wait(() => [...byId("provider-breakdown").children].some(row =>
+    row.textContent.includes("Claude Code") && row.textContent.includes("125 tokens")),
+    "Claude usage disappeared or moved to Antigravity after switching providers");
+
   tab("live");
   send("previewStart", { type: "web", command: "python3 -m http.server " + smokePort + " --bind 127.0.0.1",
     url: "http://127.0.0.1:" + smokePort + "/" });

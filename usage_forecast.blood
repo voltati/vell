@@ -6,6 +6,7 @@ priv struct UsagePlan {
     window_hours: u64 = 5
     turns_per_hour: u64 = 12
     elapsed_minutes: u64 = 0
+    used_tokens: u64 = 0
 }
 
 @derive(std.Json)
@@ -53,7 +54,7 @@ priv fn compute_usage_forecast(stats: ProjectStats, plan: UsagePlan) -> UsageFor
     let pace = if plan.turns_per_hour > 0 { plan.turns_per_hour } else { 12 }
     let window_mins = hours * 60
 
-    let used = stats.input_tokens + stats.output_tokens
+    let used = plan.used_tokens
     let remaining = if used >= limit { 0 } else { limit - used }
     let used_pct = std.num.min((used * 100) / limit, 100)
     let avg_turn = average_turn_tokens(stats)
@@ -103,7 +104,7 @@ priv fn compute_usage_forecast(stats: ProjectStats, plan: UsagePlan) -> UsageFor
     }
 
     let advice = if remaining == 0 {
-        "Quota window depleted. Wait ${format_duration_minutes(refill_in_minutes)} for refill or switch provider."
+        "The planning budget is spent. Adjust the starting use or the budget to model another window."
     } else if context_turns_left < quota_turns_left && context_turns_left <= 6 {
         "Context reservoir will fill before quota ($context_turns_left turns left). Run /fork or /new soon."
     } else if risk_level == "critical" {

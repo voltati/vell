@@ -439,7 +439,8 @@ test "Usage forecast calculator predicts depletion and refill windows" {
         window_limit_tokens: 500000,
         window_hours: 5,
         turns_per_hour: 10,
-        elapsed_minutes: 90
+        elapsed_minutes: 90,
+        used_tokens: 200000
     }
     let fc = compute_usage_forecast(stats, plan)
     assert fc.used_tokens == 200000
@@ -453,27 +454,39 @@ test "Usage forecast calculator predicts depletion and refill windows" {
     assert fc.refill_in_minutes == 210
     assert fc.refill_label == "in 3h 30m"
     assert fc.risk_level == "watch"
-    let empty_plan = UsagePlan { window_limit_tokens: 100000, window_hours: 5, turns_per_hour: 10, elapsed_minutes: 60 }
+    let empty_plan = UsagePlan { window_limit_tokens: 100000, window_hours: 5, turns_per_hour: 10, elapsed_minutes: 60, used_tokens: 200000 }
     let depleted = compute_usage_forecast(stats, empty_plan)
     assert depleted.risk_level == "depleted"
     assert depleted.depletes_label == "Depleted"
+    assert compute_usage_forecast(stats, UsagePlan {}).used_pct == 0
 }
 
-test "Live provider usage parser extracts Codex tokens and rate limits" {
-    let usage = ProviderLiveUsage { provider: "codex" }
-    let best_reset: u64 = 0
+test "Codex historical tokens and current account quotas use separate inputs" {
     let s_in: u64 = 0
     let s_out: u64 = 0
     let s_cached: u64 = 0
     let sample = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":18392,\"cached_input_tokens\":13056,\"output_tokens\":90}},\"rate_limits\":{\"primary\":{\"used_percent\":65.0,\"window_minutes\":300,\"resets_at\":1798298971},\"secondary\":{\"used_percent\":10.0,\"window_minutes\":10080,\"resets_at\":1798885771},\"plan_type\":\"plus\"}}}"
-    parse_codex_usage_line(sample, mut usage, mut best_reset, mut s_in, mut s_out, mut s_cached)
+    parse_codex_usage_line(sample, mut s_in, mut s_out, mut s_cached)
     assert s_in == 18392
     assert s_out == 90
     assert s_cached == 13056
-    assert usage.primary_used_pct == 65
-    assert usage.secondary_used_pct == 10
-    assert usage.primary_resets_at == 1798298971
+    let live = "{\"rateLimits\":{\"limitId\":\"other\",\"primary\":{\"usedPercent\":90}},\"rateLimitsByLimitId\":{\"codex\":{\"limitId\":\"codex\",\"planType\":\"plus\",\"primary\":{\"usedPercent\":0,\"windowDurationMins\":300,\"resetsAt\":1798376039},\"secondary\":{\"usedPercent\":1,\"windowDurationMins\":10080}}}}"
+    let usage = parse_codex_account_quota(std.json.Cursor.new(std.bytes.of_str(live)))
+    assert usage.primary_used_pct == 0
+    assert usage.secondary_used_pct == 1
+    assert usage.primary_resets_at == 1798376039
     assert usage.plan_type == "plus"
+}
+
+test "Antigravity account usage preserves groups and converts remaining quota" {
+    let result = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"name\":\"Remaining\",\"window\":\"5h\",\"remaining_fraction\":1},{\"name\":\"Remaining\",\"window\":\"weekly\",\"remaining_fraction\":0.172}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"name\":\"Remaining\",\"window\":\"5h\",\"remaining_fraction\":0,\"reset_time\":\"2026-12-27T18:00:00Z\"},{\"name\":\"Unknown\"}]}]}}}"
+    let quotas = parse_antigravity_quota(result)
+    assert quotas.len() == 3
+    assert quotas[0].used_pct == 0
+    assert quotas[1].used_pct == 83
+    assert quotas[2].used_pct == 100
+    assert quotas[2].label == "Claude and GPT models · 5-hour window"
+    assert quotas[2].resets_iso == "2026-12-27T18:00:00Z"
 }
 
 test "Claude cached usage utilization parser extracts 5h and 7d percentages" {

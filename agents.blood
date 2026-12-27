@@ -649,8 +649,6 @@ priv fn finalize_review(mut project: Project, mut run: Connection, after: Snapsh
     turn_end(mut project, mut run)
     project.stats.total_files_changed += project.files.len()
     if project.stats.context_limit == 0 { project.stats.context_limit = default_context_limit(project.provider) }
-    let turn_total = project.stats.input_tokens + project.stats.output_tokens
-    record_turn_sample(mut project.stats, turn_total)
     if project.files.is_empty() {
         project.summary = if run.complete_snapshot && after.complete && !run.skipped_source && !after.skipped {
             "The agent run ended with no detected source changes."
@@ -718,16 +716,17 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
             "turn/plan/updated" => set_tasks(mut project, field(parameters, "plan"))
             "thread/tokenUsage/updated" => {
                 let usage = field(parameters, "tokenUsage")
-                let total_obj = field(usage, "total")
-                let inp = total_obj.u64_or("inputTokens", 0) ?? 0
-                let out = total_obj.u64_or("outputTokens", 0) ?? 0
-                let cached = total_obj.u64_or("cachedInputTokens", 0) ?? 0
+                let last = field(usage, "last")
+                if project.running && !project.active_prompt.is_empty() &&
+                    (usage.get_field("total") ?? .None) is .Some(total_obj) {
+                    let total = codex_turn_usage(total_obj)
+                    let before = run.codex_usage_before.unwrap_or(added_usage(codex_turn_usage(last), total))
+                    run.codex_usage_before = .Some(before)
+                    run.reported_usage = .Some(added_usage(before, total))
+                }
                 let ctx_win = usage.u64_or("modelContextWindow", 0) ?? 0
-                if inp > 0 { project.stats.input_tokens = inp }
-                if out > 0 { project.stats.output_tokens = out }
-                if cached > 0 { project.stats.cached_tokens = cached }
                 if ctx_win > 0 { project.stats.context_limit = ctx_win }
-                let last_total = field(usage, "last").u64_or("totalTokens", 0) ?? 0
+                let last_total = last.u64_or("totalTokens", 0) ?? 0
                 if last_total > 0 { project.stats.context_used = last_total }
                 run.streaming_only = true
             }
@@ -1021,12 +1020,7 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
         }
         "result" => {
             if (message.get_field("usage") ?? .None) is .Some(usage) {
-                let inp = usage.u64_or("input_tokens", 0) ?? 0
-                let out = usage.u64_or("output_tokens", 0) ?? 0
-                let cached = usage.u64_or("cache_read_input_tokens", 0) ?? 0
-                if inp > 0 { project.stats.input_tokens = inp }
-                if out > 0 { project.stats.output_tokens = out }
-                if cached > 0 { project.stats.cached_tokens = cached }
+                run.reported_usage = anthropic_turn_usage(usage)
             }
             if run.context_now > 0 { project.stats.context_used = run.context_now }
             if !project.active_model.is_empty() {

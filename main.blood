@@ -316,6 +316,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             app.saved.projects[index].subagents = move kept
         }
         "resetStats" => {
+            if app.saved.projects[index].running {
+                notice("Wait for the current turn to finish before resetting its stats.")
+                return
+            }
             app.saved.projects[index].stats = ProjectStats {
                 context_limit: default_context_limit(app.saved.projects[index].provider)
             }
@@ -537,12 +541,18 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "analytics" => {
+            let focus = property(request, "provider")
+            let refresh = request.bool_or("refresh_quota", false) ?? false
+            if focus == "codex" || focus == "all" { request_codex_quota(mut app, refresh) }
+            if focus == "antigravity" || focus == "all" { request_antigravity_quota(mut app, refresh) }
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
             return
         }
         "analyticsRefresh" => {
+            let focus = property(request, "provider")
+            if focus == "codex" || focus == "all" { request_codex_quota(mut app, true) }
+            if focus == "antigravity" || focus == "all" { request_antigravity_quota(mut app, true) }
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, true)))
-            notice("Refreshed live provider usage.")
             return
         }
         "usagePlan" => {
@@ -550,11 +560,13 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             let hours = request.u64_or("window_hours", app.saved.usage_plan.window_hours) ?? app.saved.usage_plan.window_hours
             let pace = request.u64_or("turns_per_hour", app.saved.usage_plan.turns_per_hour) ?? app.saved.usage_plan.turns_per_hour
             let elapsed = request.u64_or("elapsed_minutes", app.saved.usage_plan.elapsed_minutes) ?? app.saved.usage_plan.elapsed_minutes
+            let used = request.u64_or("used_tokens", app.saved.usage_plan.used_tokens) ?? app.saved.usage_plan.used_tokens
             app.saved.usage_plan = UsagePlan {
                 window_limit_tokens: std.num.clamp(limit, 10000, 100000000),
                 window_hours: std.num.clamp(hours, 1, 720),
                 turns_per_hour: std.num.clamp(pace, 1, 240),
-                elapsed_minutes: elapsed
+                elapsed_minutes: elapsed,
+                used_tokens: std.num.min(used, 100000000)
             }
             persist(app)
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
@@ -727,6 +739,14 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     if kind == "probe" {
         probe_event(mut app, path, op, data)
+        return
+    }
+    if kind == "usage" && path == "antigravity" {
+        antigravity_quota_event(mut app, op, data)
+        return
+    }
+    if kind == "usage" && path == "codex" {
+        codex_quota_event(mut app, op, data)
         return
     }
     if kind == "apiprobe" || kind == "apiprops" {
@@ -954,6 +974,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
                         let raw = app.connections[index].api_buffer.clone()
                         app.connections[index].api_buffer = ""
                         app.connections[index].stage = "ready"
+                        app.connections[index].reported_usage = api_reply_usage(binding.protocol, raw)
                         let reply = extract_api_reply(binding.protocol, raw)
                         if !reply.is_empty() {
                             append_message(mut app.saved.projects[index], "agent", reply)

@@ -29,6 +29,12 @@ def codex():
         method = request.get("method")
         if method == "initialize":
             result(request, userAgent="fixture")
+        elif method == "account/rateLimits/read":
+            result(request, rateLimits={
+                "limitId": "codex", "planType": "plus",
+                "primary": {"usedPercent": 0, "windowDurationMins": 300},
+                "secondary": {"usedPercent": 96, "windowDurationMins": 10080, "resetsAt": 1},
+            })
         elif method == "model/list":
             result(request, data=[
                 {
@@ -114,7 +120,8 @@ def claude():
         elif request.get("type") == "control_response" and waiting:
             update()
             send(type="stream_event", event={"type": "content_block_delta", "delta": {"text": f"Claude completed. [{active_model}]"}})
-            send(type="result", is_error=False, result=f"Claude completed. [{active_model}]", session_id="claude-workspace")
+            send(type="result", is_error=False, result=f"Claude completed. [{active_model}]", session_id="claude-workspace",
+                 usage={"input_tokens": 10, "output_tokens": 25, "cache_read_input_tokens": 90})
             waiting = False
 
 
@@ -187,6 +194,10 @@ elif Path(sys.argv[0]).name == "agy" and len(sys.argv) > 1 and sys.argv[1] == "m
     print("Available models:")
     print("* fixture-agy-default  Default fixture model (default)")
     print("  fixture-agy-pro      Pro fixture model")
+elif Path(sys.argv[0]).name == "agy" and sys.argv[1:] == ["usage", "--json"]:
+    send(status="SUCCESS", command={"name": "usage", "data": {"groups": [{
+        "name": "Fixture Gemini", "buckets": [{"name": "Remaining", "window": "5h", "remaining_fraction": 0.8}]
+    }]}})
 elif Path(sys.argv[0]).name == "codex":
     codex()
 elif Path(sys.argv[0]).name == "claude":

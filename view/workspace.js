@@ -295,7 +295,10 @@ function tab(name, { restore = false } = {}) {
   else if (name === "automations") renderAutomations(model.automations || []);
   else if (name === "refs") renderRefs(model.refs || [], mainProjects(model.projects), item.root);
   else if (name === "motion") { renderSavedAnimations(model.animations || []); requestAnimationPreview(); }
-  else if (name === "stats") { renderStats(item, model.projects || []); send("analytics"); }
+  else if (name === "stats") {
+    renderStats(item, model.projects || []);
+    send("analytics", { provider: activeStatsProvider(item), refresh_quota: true });
+  }
 }
 
 function setupTablistKeys(container, getTabs, onSelect) {
@@ -1152,6 +1155,7 @@ function renderState(next) {
     lastForksKey = "";
     lastQuickSuggestionsKey = "";
     lastAnalyticsStateKey = "";
+    lastAnalytics = null;
     renderCode("");
     renderDiff("");
     byId("files").replaceChildren();
@@ -1221,10 +1225,10 @@ function renderState(next) {
   else if (currentTab === "stats") {
     renderStats(item, next.projects || []);
     const st = item.stats || {};
-    const anKey = `${idOf(item)}\0${st.turns || 0}\0${st.input_tokens || 0}\0${st.output_tokens || 0}\0${st.context_used || 0}`;
+    const anKey = `${idOf(item)}\0${item.provider}\0${JSON.stringify(st)}`;
     if (anKey !== lastAnalyticsStateKey) {
       lastAnalyticsStateKey = anKey;
-      send("analytics");
+      send("analytics", { provider: activeStatsProvider(item) });
     }
   }
   updateContextPill(item);
@@ -3072,18 +3076,30 @@ function renderStats(item, projects) {
   fill.classList.toggle("high", pct >= 90);
   byId("ctx-bar").setAttribute("aria-valuenow", String(pct));
   byId("ctx-hint").hidden = pct < 75;
+  const liveList = lastAnalytics?.live_usage || [];
+  const usageRows = lastAnalytics?.by_provider || [];
+  const options = new Set([
+    ...Object.keys(labels),
+    ...(model.bindings || []).map(binding => `api:${binding.id}`),
+    ...projects.map(project => project.provider),
+    ...usageRows.map(row => row.provider)
+  ]);
+  const selector = byId("stats-provider-select");
+  updateOptions(selector, [
+    ["selected", "Selected provider"],
+    ...[...options].map(id => [id, providerLabel(id)]),
+    ["all", "All providers"]
+  ]);
+  if (!selector.value) selector.value = "selected";
+  statsProviderFilter = selector.value;
   const focusProv = activeStatsProvider(item);
-  const liveList = lastAnalytics && Array.isArray(lastAnalytics.live_usage) ? lastAnalytics.live_usage : [];
-  const liveMatch = focusProv !== "all" ? liveList.find(u => u.provider === focusProv) : null;
-  renderUsageForecast(lastAnalytics && lastAnalytics.forecast ? lastAnalytics.forecast : null, liveMatch);
-  renderLiveProviderUsage(liveList, focusProv);
+  renderUsageForecast(lastAnalytics?.forecast);
+  renderLiveProviderUsage(liveList, focusProv, options);
 
   const done = Number(s.completed_turns || 0);
   const failed = Number(s.failed_turns || 0);
   const totalFinished = done + failed;
-  const successRate = lastAnalytics && lastAnalytics.success_rate >= 0
-    ? lastAnalytics.success_rate + "%"
-    : (totalFinished > 0 ? Math.round((done / totalFinished) * 100) + "%" : "—");
+  const successRate = totalFinished ? Math.round((done / totalFinished) * 100) + "%" : "—";
 
   const kpis = [
     ["Turns", String(s.turns || 0)],
@@ -3504,8 +3520,7 @@ function formatResetEta(epochSec, isoStr) {
     if (!Number.isNaN(parsed)) sec = parsed / 1000;
   }
   if (!sec) return "";
-  const diffMin = Math.round((sec - Date.now() / 1000) / 60);
-  if (diffMin <= 0) return "resetting now";
+  const diffMin = Math.max(1, Math.ceil((sec - Date.now() / 1000) / 60));
   const d = Math.floor(diffMin / 1440);
   const h = Math.floor((diffMin % 1440) / 60);
   const m = diffMin % 60;
@@ -3515,6 +3530,13 @@ function formatResetEta(epochSec, isoStr) {
 }
 
 function makeQuotaRow(label, pct, resetEpoch, resetIso) {
+  const resetsAt = resetEpoch ? Number(resetEpoch) * 1000 : Date.parse(resetIso);
+  if (Number.isFinite(resetsAt) && resetsAt <= Date.now()) {
+    const row = document.createElement("div");
+    row.className = "live-usage-meta";
+    row.textContent = `${label} · Window expired. Refresh for current quota.`;
+    return row;
+  }
   const safePct = Math.min(100, Math.max(0, Number(pct || 0)));
   const severity = safePct >= 80 ? "critical" : safePct >= 60 ? "watch" : "nominal";
   const row = document.createElement("div");
@@ -3546,33 +3568,19 @@ function makeQuotaRow(label, pct, resetEpoch, resetIso) {
   return row;
 }
 
-function renderLiveProviderUsage(items, focusProvider) {
+function renderLiveProviderUsage(items, focusProvider, providers) {
   const host = byId("live-provider-usage");
   if (!host) return;
-  const shown = focusProvider && focusProvider !== "all"
-    ? items.filter(u => u.provider === focusProvider)
-    : items;
-  if (!shown.length) {
-    const empty = document.createElement("div");
-    empty.className = "muted";
-    if (focusProvider === "antigravity") {
-      empty.textContent = "Antigravity isn't supported yet — local quota telemetry is not exposed by ~/.gemini/antigravity. Switch the selector above to inspect Codex or Claude Code.";
-    } else if (focusProvider && focusProvider !== "all") {
-      empty.textContent = `No local quota logs found yet for ${providerLabel(focusProvider)}. Switch the selector above to inspect another provider.`;
-    } else {
-      empty.textContent = "No local CLI session logs found yet (~/.codex/sessions or ~/.claude/projects).";
-    }
-    host.replaceChildren(empty);
-    return;
-  }
-  host.replaceChildren(...shown.map(u => {
+  const shown = focusProvider === "all" ? [...providers] : [focusProvider];
+  host.replaceChildren(...shown.map(provider => {
+    const u = items.find(row => row.provider === provider) || {};
     const card = document.createElement("div");
     card.className = "live-usage-card";
     const head = document.createElement("div");
     head.className = "live-usage-head";
     const title = document.createElement("span");
     title.className = "live-usage-title";
-    title.textContent = providerLabel(u.provider);
+    title.textContent = providerLabel(provider);
     head.append(title);
     if (u.plan_type) {
       const plan = document.createElement("span");
@@ -3589,16 +3597,28 @@ function renderLiveProviderUsage(items, focusProvider) {
       const secLabel = u.secondary_window_min === 10080 ? "Weekly window" : `${u.secondary_window_min || 10080}m window`;
       card.append(makeQuotaRow(secLabel, u.secondary_used_pct, u.secondary_resets_at, u.secondary_resets_iso));
     }
-    const meta = document.createElement("div");
-    meta.className = "live-usage-meta";
-    meta.textContent = `${u.sessions} sessions · ${formatTokens(u.input_tokens)} in · ${formatTokens(u.output_tokens)} out · ${formatTokens(u.cached_tokens)} cached`;
-    card.append(meta);
+    for (const quota of u.quotas || []) {
+      card.append(makeQuotaRow(quota.label, quota.used_pct, 0, quota.resets_iso));
+    }
+    const loading = lastAnalytics?.[`${provider}_quota_pending`];
+    if (loading || !(u.primary_used_pct >= 0 || u.secondary_used_pct >= 0 || u.quotas?.length)) {
+      const status = document.createElement("div");
+      status.className = "live-usage-meta";
+      status.textContent = loading ? "Checking account quota…" : "Account quota unavailable";
+      card.append(status);
+    }
+    if (u.sessions) {
+      const meta = document.createElement("div");
+      meta.className = "live-usage-meta";
+      meta.textContent = `Sampled logs · ${u.sessions} sessions · ${formatTokens(u.input_tokens)} in · ${formatTokens(u.output_tokens)} out · ${formatTokens(u.cached_tokens)} cached`;
+      card.append(meta);
+    }
     return card;
   }));
 }
 
 /* Usage & Refill Forecast Calculator (Blood-powered) */
-function renderUsageForecast(fc, live) {
+function renderUsageForecast(fc) {
   const grid = byId("forecast-grid");
   const riskEl = byId("forecast-risk");
   const fill = byId("forecast-fill");
@@ -3606,37 +3626,33 @@ function renderUsageForecast(fc, live) {
   if (!grid || !riskEl || !fill || !advice) return;
   const plan = model.usage_plan || {};
   const limitEl = byId("plan-limit");
+  const usedEl = byId("plan-used");
   const hoursEl = byId("plan-hours");
   const paceEl = byId("plan-pace");
   if (limitEl && document.activeElement !== limitEl && plan.window_limit_tokens) {
     limitEl.value = String(plan.window_limit_tokens);
   }
+  if (usedEl && document.activeElement !== usedEl) usedEl.value = String(plan.used_tokens || 0);
   if (hoursEl && document.activeElement !== hoursEl && plan.window_hours) {
     hoursEl.value = String(plan.window_hours);
   }
   if (paceEl && document.activeElement !== paceEl && plan.turns_per_hour) {
     paceEl.value = String(plan.turns_per_hour);
   }
-  if (!fc && !live) return;
-  const livePct = live && live.primary_used_pct >= 0 ? live.primary_used_pct : (live && live.secondary_used_pct >= 0 ? live.secondary_used_pct : -1);
-  const usedPct = livePct >= 0 ? livePct : Number((fc && fc.used_pct) || 0);
-  const risk = usedPct >= 100 ? "depleted" : usedPct >= 80 ? "critical" : usedPct >= 60 ? "watch" : ((fc && fc.risk_level) || "nominal");
+  const usedPct = Number(fc?.used_pct || 0);
+  const risk = fc?.risk_level || "nominal";
   riskEl.dataset.risk = risk;
   riskEl.textContent = risk;
   fill.style.width = Math.min(100, usedPct) + "%";
-  const liveEta = live && live.primary_used_pct >= 0
-    ? formatResetEta(live.primary_resets_at, live.primary_resets_iso)
-    : (live && live.secondary_used_pct >= 0 ? formatResetEta(live.secondary_resets_at, live.secondary_resets_iso) : "");
-  advice.textContent = live && livePct >= 0
-    ? `${providerLabel(live.provider)}: ${usedPct}% of active window used${liveEta ? " · " + liveEta : ""}.`
-    : ((fc && fc.advice) || "");
+  advice.textContent = fc?.advice || "Complete a turn to calculate the selected chat’s burn rate.";
+
   const cards = [
-    ["Provider used", livePct >= 0 ? usedPct + "%" : ((fc && fc.used_pct) || 0) + "%"],
-    ["Runs out in", (fc && fc.depletes_label) || "—"],
-    ["Refills", liveEta || ((fc && fc.refill_label) || "—")],
-    ["Quota left", livePct >= 0 ? Math.max(0, 100 - usedPct) + "%" : (((fc && fc.quota_turns_left) ?? 0) + " turns")],
-    ["Burn / hr", formatTokens((fc && fc.burn_rate_per_hour) || 0)],
-    ["Avg / turn", formatTokens((fc && fc.avg_tokens_per_turn) || 0)]
+    ["Estimated use", usedPct + "%"],
+    ["Runs out in", fc?.depletes_label || "—"],
+    ["Refills", fc?.refill_label || "—"],
+    ["Turns left", fc?.quota_turns_left ?? "—"],
+    ["Burn / hr", formatTokens(fc?.burn_rate_per_hour || 0)],
+    ["Avg / turn", formatTokens(fc?.avg_tokens_per_turn || 0)]
   ];
   grid.replaceChildren(...cards.map(([lbl, val]) => {
     const c = document.createElement("div");
@@ -3654,27 +3670,32 @@ function renderUsageForecast(fc, live) {
 
 function sendUsagePlanUpdate() {
   const limit = Math.max(10000, Number(byId("plan-limit")?.value || 500000));
+  const used = Math.max(0, Number(byId("plan-used")?.value || 0));
   const hours = Math.max(1, Number(byId("plan-hours")?.value || 5));
   const pace = Math.max(1, Number(byId("plan-pace")?.value || 12));
   send("usagePlan", {
     window_limit_tokens: Math.round(limit),
+    used_tokens: Math.round(used),
     window_hours: Math.round(hours),
     turns_per_hour: Math.round(pace)
   });
 }
 
-["plan-limit", "plan-hours", "plan-pace"].forEach(id => {
+["plan-limit", "plan-used", "plan-hours", "plan-pace"].forEach(id => {
   const el = byId(id);
   if (el) el.addEventListener("change", sendUsagePlanUpdate);
 });
 if (byId("stats-provider-select")) {
   byId("stats-provider-select").onchange = event => {
     statsProviderFilter = event.target.value;
-    if (project()) renderStats(project(), model.projects || []);
+    if (project()) {
+      renderStats(project(), model.projects || []);
+      send("analytics", { provider: activeStatsProvider(project()), refresh_quota: true });
+    }
   };
 }
 if (byId("stats-refresh")) {
-  byId("stats-refresh").onclick = () => send("analyticsRefresh");
+  byId("stats-refresh").onclick = () => send("analyticsRefresh", { provider: activeStatsProvider(project()) });
 }
 
 /* Autocomplete Quick Replies & Option Menu (Blood-powered) */

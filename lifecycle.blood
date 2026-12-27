@@ -148,6 +148,10 @@ priv fn turn_begin(mut app: App, index: u64, text: str) {
     app.connections[index].cancelled = false
     app.connections[index].turn = ""
     app.connections[index].last_steer = ""
+    let stats = app.saved.projects[index].stats
+    app.connections[index].usage_before = TurnUsage { input: stats.input_tokens, output: stats.output_tokens, cached: stats.cached_tokens }
+    app.connections[index].reported_usage = .None
+    app.connections[index].codex_usage_before = .None
 }
 
 priv fn turn_end(mut project: Project, mut run: Connection) {
@@ -168,6 +172,17 @@ priv fn turn_end(mut project: Project, mut run: Connection) {
         project.phase = "finished"
         project.stats.completed_turns += 1
         if project.failed_draft == project.active_prompt { project.failed_draft = "" }
+    }
+    if !project.active_prompt.is_empty() {
+        let before = run.usage_before
+        if run.reported_usage is .Some(usage) {
+            project.stats.input_tokens = before.input + usage.input
+            project.stats.output_tokens = before.output + usage.output
+            project.stats.cached_tokens = before.cached + usage.cached
+        }
+        let current = TurnUsage { input: project.stats.input_tokens, output: project.stats.output_tokens }
+        let turn = added_usage(before, current)
+        if turn.input + turn.output > 0 { record_turn_sample(mut project.stats, turn.input + turn.output) }
     }
     project.active_prompt = ""
 }

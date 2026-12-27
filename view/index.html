@@ -462,7 +462,7 @@
                     <option value="antigravity">Antigravity</option>
                     <option value="all">All providers</option>
                   </select>
-                  <button type="button" id="stats-refresh" class="ghost" title="Rescan local provider usage logs">↻</button>
+                  <button type="button" id="stats-refresh" class="ghost" title="Refresh account quota and local usage" aria-label="Refresh usage">↻</button>
                   <button type="button" id="stats-reset" class="ghost">Reset vitals</button>
                 </div>
               </div>
@@ -479,12 +479,15 @@
               </section>
               <section class="forecast-card" id="forecast-card" aria-label="Usage and refill forecast calculator">
                 <div class="forecast-head">
-                  <strong>Usage &amp; Refill Calculator</strong>
+                  <strong>Usage &amp; Refill Estimate (Selected Chat)</strong>
                   <span id="forecast-risk" class="forecast-risk" data-risk="nominal">Nominal</span>
                 </div>
                 <div class="forecast-controls">
                   <label>Quota limit (tokens)
                     <input id="plan-limit" type="number" min="10000" max="100000000" step="50000" value="500000">
+                  </label>
+                  <label>Already used (tokens)
+                    <input id="plan-used" type="number" min="0" max="100000000" step="1" value="0">
                   </label>
                   <label>Refill window
                     <select id="plan-hours">
@@ -508,8 +511,8 @@
                 <div id="usage-sparkline" class="sparkline-box" aria-label="ECG token usage waveform across turns"></div>
               </section>
               <section class="stats-section">
-                <h3>Already Used on Providers (Live Local Logs)</h3>
-                <div id="live-provider-usage" class="live-usage-list" aria-label="Real provider usage from local CLI session logs"></div>
+                <h3>Account Quota &amp; Local Logs</h3>
+                <div id="live-provider-usage" class="live-usage-list" aria-label="Provider quota and sampled local usage"></div>
               </section>
               <section class="stats-section">
                 <h3>Circulatory Load (by Provider)</h3>

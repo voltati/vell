@@ -92,6 +92,10 @@ priv fn spawn_openai_stream_request(
     run.local_sse_tool_calls.clear()
     run.local_sse_raw_fallback = ""
     run.local_sse_had_data = false
+    run.local_prompt_tokens = 0
+    run.local_completion_tokens = 0
+    run.local_cached_tokens = 0
+    run.local_reported_usage = false
     run.local_binding_id = binding.id.clone()
 
     let key = api_key_for_turn(project)
@@ -197,19 +201,7 @@ priv fn on_openai_sse_line(mut project: Project, mut run: Connection, raw_line: 
         run.failure = true
         return false
     }
-    if (cursor.get_field("usage") ?? .None) is .Some(usage) {
-        let prompt_toks = usage.u64_or("prompt_tokens", 0) ?? 0
-        let comp_toks = usage.u64_or("completion_tokens", 0) ?? 0
-        if prompt_toks > 0 {
-            run.local_prompt_tokens = prompt_toks
-            project.stats.input_tokens += prompt_toks
-            project.stats.context_used = prompt_toks + comp_toks
-        }
-        if comp_toks > 0 {
-            run.local_completion_tokens += comp_toks
-            project.stats.output_tokens += comp_toks
-        }
-    }
+    read_openai_usage(field(cursor, "usage"), mut run)
     let streamed = false
     let choices = field(cursor, "choices")
     while (choices.next_elem() ?? .None) is .Some(choice) {
@@ -369,6 +361,31 @@ priv fn api_probe_event(mut app: App, ev: ApiProbeEvent) needs { Desktop, std.sy
             if changed { persist(app) }
         }
     }
+}
+
+priv fn read_openai_usage(usage: std.json.Cursor, mut run: Connection) {
+    if (usage.get_field("prompt_tokens") ?? .None) is .Some(input) {
+        run.local_prompt_tokens = input.as_u64() ?? 0
+        run.local_reported_usage = true
+    }
+    if (usage.get_field("completion_tokens") ?? .None) is .Some(output) {
+        run.local_completion_tokens = output.as_u64() ?? 0
+    }
+    if (field(usage, "prompt_tokens_details").get_field("cached_tokens") ?? .None) is .Some(cached) {
+        run.local_cached_tokens = cached.as_u64() ?? 0
+    }
+}
+
+priv fn api_reply_usage(protocol: str, raw: str) -> Option<TurnUsage> {
+    let response = std.json.Cursor.new(std.bytes.of_str(raw))
+    if protocol == "anthropic" { return anthropic_turn_usage(field(response, "usage")) }
+    let usage = field(response, "usageMetadata")
+    if (usage.get_field("promptTokenCount") ?? .None) is .None { return .None }
+    .Some(TurnUsage {
+        input: json_u64_num(usage, "promptTokenCount"),
+        output: json_u64_num(usage, "candidatesTokenCount") + json_u64_num(usage, "thoughtsTokenCount"),
+        cached: json_u64_num(usage, "cachedContentTokenCount")
+    })
 }
 
 priv fn extract_api_reply(protocol: str, raw: str) -> str {

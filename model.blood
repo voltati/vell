@@ -87,6 +87,27 @@ priv struct ProjectStats {
 }
 
 @derive(std.Json)
+priv struct AgentStats {
+    provider: str
+    stats: ProjectStats
+}
+
+@derive(Copy)
+priv struct TurnUsage {
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+}
+
+priv fn added_usage(before: TurnUsage, after: TurnUsage) -> TurnUsage {
+    TurnUsage {
+        input: after.input - std.num.min(after.input, before.input),
+        output: after.output - std.num.min(after.output, before.output),
+        cached: after.cached - std.num.min(after.cached, before.cached)
+    }
+}
+
+@derive(std.Json)
 priv struct CheckpointMeta {
     id: str
     label: str
@@ -157,6 +178,7 @@ priv struct Project {
     forks: Vec<ConversationFork> = []
     subagents: Vec<SubAgent> = []
     stats: ProjectStats = ProjectStats {}
+    other_agent_stats: Vec<AgentStats> = []
     is_blood: bool = false
     blood_running: bool = false
     checkpoints: Vec<CheckpointMeta> = []
@@ -304,6 +326,9 @@ priv struct Connection {
     sent_refs: Set<str> = Set.new()
     allowed: Set<str> = Set.new()
     context_now: u64 = 0
+    usage_before: TurnUsage = TurnUsage {}
+    reported_usage: Option<TurnUsage> = .None
+    codex_usage_before: Option<TurnUsage> = .None
     api_req_dir: str = ""
     local_messages: Vec<LocalMessage> = []
     local_step: u64 = 0
@@ -319,6 +344,8 @@ priv struct Connection {
     local_consecutive_errors: u64 = 0
     local_prompt_tokens: u64 = 0
     local_completion_tokens: u64 = 0
+    local_cached_tokens: u64 = 0
+    local_reported_usage: bool = false
     local_binding_id: str = ""
     local_waiting_approval: bool = false
 }
@@ -364,6 +391,13 @@ priv struct App {
     voice_buffer: str = ""
     cached_live_usage: Vec<ProviderLiveUsage> = []
     cached_live_usage_loaded: bool = false
+    codex_usage: ProviderLiveUsage = ProviderLiveUsage { provider: "codex" }
+    codex_usage_checked: bool = false
+    codex_usage_pending: bool = false
+    agy_usage: Vec<ProviderQuota> = []
+    agy_usage_log: str = ""
+    agy_usage_checked: bool = false
+    agy_usage_pending: bool = false
     cached_files_root: str = ""
     cached_files: Vec<str> = []
     catalogs: Vec<ProviderModels> = []
@@ -483,6 +517,8 @@ priv struct AnalyticsSummary {
     by_provider: Vec<ProviderUsage> = []
     live_usage: Vec<ProviderLiveUsage> = []
     forecast: UsageForecast = UsageForecast {}
+    codex_quota_pending: bool = false
+    antigravity_quota_pending: bool = false
 }
 
 priv fn compute_analytics(saved: Saved) -> AnalyticsSummary {
@@ -499,26 +535,26 @@ priv fn compute_analytics(saved: Saved) -> AnalyticsSummary {
                 summary.success_rate = ((proj.stats.completed_turns * 100) / finished).to_i64()
             }
         }
-        let tokens = proj.stats.input_tokens + proj.stats.output_tokens
-        let found = for row in mut summary.by_provider {
-            if row.provider == proj.provider {
-                row.turns += proj.stats.turns
-                row.tokens += tokens
-                row.projects += 1
-                break true
-            }
-        } else { false }
-        if !found {
-            summary.by_provider.push(ProviderUsage {
-                provider: proj.provider.clone(),
-                turns: proj.stats.turns,
-                tokens: tokens,
-                projects: 1
-            })
+        add_provider_stats(mut summary.by_provider, proj.provider, proj.stats)
+        for previous in proj.other_agent_stats {
+            add_provider_stats(mut summary.by_provider, previous.provider, previous.stats)
         }
     }
     summary.forecast = compute_usage_forecast(active_stats, saved.usage_plan)
     move summary
+}
+
+priv fn add_provider_stats(mut totals: Vec<ProviderUsage>, provider: str, stats: ProjectStats) {
+    let tokens = stats.input_tokens + stats.output_tokens
+    for row in mut totals {
+        if row.provider == provider {
+            row.turns += stats.turns
+            row.tokens += tokens
+            row.projects += 1
+            return
+        }
+    }
+    totals.push(ProviderUsage { provider: provider.clone(), turns: stats.turns, tokens: tokens, projects: 1 })
 }
 
 priv fn compute_full_analytics(mut app: App, force_refresh: bool) -> AnalyticsSummary needs { Desktop, std.sys.Env, std.sys.Fs } {
@@ -528,6 +564,24 @@ priv fn compute_full_analytics(mut app: App, force_refresh: bool) -> AnalyticsSu
     }
     let summary = compute_analytics(app.saved)
     summary.live_usage = app.cached_live_usage.clone()
+    summary.codex_quota_pending = app.codex_usage_pending
+    summary.antigravity_quota_pending = app.agy_usage_pending
+    for row in mut summary.live_usage {
+        if row.provider != "codex" { continue }
+        let usage = app.codex_usage
+        row.primary_used_pct = usage.primary_used_pct
+        row.primary_window_min = usage.primary_window_min
+        row.primary_resets_at = usage.primary_resets_at
+        row.secondary_used_pct = usage.secondary_used_pct
+        row.secondary_window_min = usage.secondary_window_min
+        row.secondary_resets_at = usage.secondary_resets_at
+        row.plan_type = usage.plan_type.clone()
+    }
+    if !app.agy_usage.is_empty() {
+        summary.live_usage.push(ProviderLiveUsage {
+            provider: "antigravity", source: "Antigravity CLI", quotas: app.agy_usage.clone()
+        })
+    }
     move summary
 }
 
@@ -1379,7 +1433,20 @@ priv fn delete_animation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
 
 priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs { Desktop, std.sys.Fs } {
     if is_provider(name) && project.provider != name && !project.running && project.queued.is_empty() {
+        let next = ProjectStats { context_limit: default_context_limit(name) }
+        for i in 0..project.other_agent_stats.len() {
+            if project.other_agent_stats[i].provider == name {
+                if project.other_agent_stats.try_remove(i) is .Some(saved) { next = move saved.stats }
+                break
+            }
+        }
+        if project.stats.turns > 0 {
+            project.other_agent_stats.push(AgentStats { provider: project.provider.clone(), stats: project.stats.clone() })
+        }
         reset_agent(mut project, mut run)
+        next.context_used = 0
+        next.context_limit = default_context_limit(name)
+        project.stats = move next
         project.provider = name.clone()
         project.capabilities = provider_capabilities(name)
         if !project.capabilities.plan { project.plan_mode = false }

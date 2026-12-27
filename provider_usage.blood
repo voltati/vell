@@ -1,6 +1,13 @@
 namespace workbench
 
 @derive(std.Json)
+priv struct ProviderQuota {
+    label: str
+    used_pct: i64
+    resets_iso: str = ""
+}
+
+@derive(std.Json)
 priv struct ProviderLiveUsage {
     provider: str
     sessions: u64 = 0
@@ -17,6 +24,98 @@ priv struct ProviderLiveUsage {
     secondary_resets_iso: str = ""
     plan_type: str = ""
     source: str = "local logs"
+    quotas: Vec<ProviderQuota> = []
+}
+
+priv fn parse_antigravity_quota(raw: str) -> Vec<ProviderQuota> {
+    let quotas: Vec<ProviderQuota> = []
+    let doc = std.json.Cursor.new(std.bytes.of_str(raw))
+    let command = field(doc, "command")
+    if property(doc, "status") != "SUCCESS" || property(command, "name") != "usage" { return quotas }
+    let groups = field(field(command, "data"), "groups")
+    while (groups.next_elem() ?? .None) is .Some(group) {
+        let name = property(group, "name")
+        let buckets = field(group, "buckets")
+        while (buckets.next_elem() ?? .None) is .Some(bucket) {
+            let fraction = field(bucket, "remaining_fraction").as_f64() ?? -1.0
+            let label = property(bucket, "name")
+            if fraction < 0.0 || fraction > 1.0 || label.is_empty() { continue }
+            let window = match property(bucket, "window") {
+                "5h" => "5-hour window"
+                "weekly" => "Weekly window"
+                _ => move label
+            }
+            quotas.push(ProviderQuota {
+                label: if name.is_empty() { move window } else { "$name · $window" },
+                used_pct: ((1.0 - fraction) * 100.0 + 0.5).to_i64(),
+                resets_iso: property(bucket, "reset_time")
+            })
+        }
+    }
+    quotas
+}
+
+priv fn request_antigravity_quota(mut app: App, refresh: bool) needs { Desktop } {
+    if app.agy_usage_pending || (app.agy_usage_checked && !refresh) { return }
+    app.agy_usage_checked = true
+    app.agy_usage_pending = spawn("usage:antigravity", app.state_root, "log", ["timeout", "15s", "agy", "usage", "--json"])
+}
+
+priv fn antigravity_quota_event(mut app: App, op: str, data: str) needs {
+    Desktop, std.sys.Env, std.sys.Fs
+} {
+    if op == "childLog" && app.agy_usage_log.len() < 65536 {
+        app.agy_usage_log.push(data)
+    } else if op == "childExit" {
+        app.agy_usage = if data == "0" { parse_antigravity_quota(app.agy_usage_log) } else { [] }
+        app.agy_usage_log = ""
+        app.agy_usage_pending = false
+        emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
+    }
+}
+
+priv fn parse_codex_account_quota(result: std.json.Cursor) -> ProviderLiveUsage {
+    let quota = field(field(result, "rateLimitsByLimitId"), "codex")
+    let limits = if property(quota, "limitId").is_empty() { field(result, "rateLimits") } else { quota }
+    let primary = field(limits, "primary")
+    let secondary = field(limits, "secondary")
+    ProviderLiveUsage {
+        provider: "codex", source: "Codex account",
+        plan_type: property(limits, "planType"),
+        primary_used_pct: json_pct_i64(primary, "usedPercent"),
+        primary_window_min: json_u64_num(primary, "windowDurationMins"),
+        primary_resets_at: json_u64_num(primary, "resetsAt"),
+        secondary_used_pct: json_pct_i64(secondary, "usedPercent"),
+        secondary_window_min: json_u64_num(secondary, "windowDurationMins"),
+        secondary_resets_at: json_u64_num(secondary, "resetsAt")
+    }
+}
+
+priv fn request_codex_quota(mut app: App, refresh: bool) needs { Desktop } {
+    if app.codex_usage_pending || (app.codex_usage_checked && !refresh) { return }
+    app.codex_usage_checked = true
+    app.codex_usage = ProviderLiveUsage { provider: "codex" }
+    app.codex_usage_pending = spawn("usage:codex", app.state_root, "lines", ["timeout", "15s", "codex", "app-server"])
+    if app.codex_usage_pending {
+        rpc("usage:codex", 1, "initialize", "{\"clientInfo\":{\"name\":\"bloodline-usage\",\"version\":\"1\"}}")
+    }
+}
+
+priv fn codex_quota_event(mut app: App, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if op == "childLine" {
+        let doc = std.json.Cursor.new(std.bytes.of_str(data))
+        let id = json_u64_num(doc, "id")
+        if id == 1 && (doc.get_field("result") ?? .None) is .Some(_) {
+            send_line("usage:codex", "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}")
+            rpc("usage:codex", 2, "account/rateLimits/read", "{}")
+        } else if id == 2 {
+            app.codex_usage = parse_codex_account_quota(field(doc, "result"))
+            Desktop.stop(std.bytes.of_str("usage:codex"))
+        }
+    } else if op == "childExit" {
+        app.codex_usage_pending = false
+        emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
+    }
 }
 
 priv fn collect_jsonl_files(dir: str, depth: u64, mut out: Vec<str>, max_files: u64) needs { Desktop, std.sys.Fs } {
@@ -82,7 +181,25 @@ priv fn json_pct_i64(cursor: std.json.Cursor, key: str) -> i64 {
     -1
 }
 
-priv fn parse_codex_usage_line(line: str, mut usage: ProviderLiveUsage, mut best_reset: u64, mut session_in: u64, mut session_out: u64, mut session_cached: u64) {
+priv fn codex_turn_usage(usage: std.json.Cursor) -> TurnUsage {
+    TurnUsage {
+        input: json_u64_num(usage, "inputTokens"),
+        output: json_u64_num(usage, "outputTokens"),
+        cached: json_u64_num(usage, "cachedInputTokens")
+    }
+}
+
+priv fn anthropic_turn_usage(usage: std.json.Cursor) -> Option<TurnUsage> {
+    if (usage.get_field("input_tokens") ?? .None) is .None { return .None }
+    let cached = json_u64_num(usage, "cache_read_input_tokens")
+    .Some(TurnUsage {
+        input: json_u64_num(usage, "input_tokens") + cached + json_u64_num(usage, "cache_creation_input_tokens"),
+        output: json_u64_num(usage, "output_tokens"),
+        cached: cached
+    })
+}
+
+priv fn parse_codex_usage_line(line: str, mut session_in: u64, mut session_out: u64, mut session_cached: u64) {
     if !line.contains("\"token_count\"") { return }
     let doc = std.json.Cursor.new(std.bytes.of_str(line))
     if property(doc, "type") != "event_msg" { return }
@@ -97,29 +214,6 @@ priv fn parse_codex_usage_line(line: str, mut usage: ProviderLiveUsage, mut best
         if out > session_out { session_out = out }
         if cached > session_cached { session_cached = cached }
     }
-    if (payload.get_field("rate_limits") ?? .None) is .Some(rl) {
-        let plan = property(rl, "plan_type")
-        let primary = field(rl, "primary")
-        let p_reset = json_u64_num(primary, "resets_at")
-        let p_pct = json_pct_i64(primary, "used_percent")
-        let p_win = json_u64_num(primary, "window_minutes")
-        let secondary = field(rl, "secondary")
-        let s_reset = json_u64_num(secondary, "resets_at")
-        let s_pct = json_pct_i64(secondary, "used_percent")
-        let s_win = json_u64_num(secondary, "window_minutes")
-        if p_pct >= 0 && p_reset >= best_reset {
-            best_reset = p_reset
-            usage.primary_used_pct = p_pct
-            usage.primary_window_min = p_win
-            usage.primary_resets_at = p_reset
-            if s_pct >= 0 {
-                usage.secondary_used_pct = s_pct
-                usage.secondary_window_min = s_win
-                usage.secondary_resets_at = s_reset
-            }
-            if !plan.is_empty() { usage.plan_type = move plan }
-        }
-    }
 }
 
 priv fn scan_codex_usage(home: str, mut scratch: Vec<u8>) -> ProviderLiveUsage needs { Desktop, std.sys.Fs } {
@@ -127,7 +221,6 @@ priv fn scan_codex_usage(home: str, mut scratch: Vec<u8>) -> ProviderLiveUsage n
     let root = std.path.join(home, ".codex/sessions")
     let files: Vec<str> = []
     collect_jsonl_files(root, 0, mut files, 24)
-    let best_reset: u64 = 0
     for path in files {
         let text = read_log_tail(path, mut scratch)
         if text.is_empty() { continue }
@@ -135,7 +228,7 @@ priv fn scan_codex_usage(home: str, mut scratch: Vec<u8>) -> ProviderLiveUsage n
         let s_out: u64 = 0
         let s_cached: u64 = 0
         for line in text.lines() {
-            parse_codex_usage_line(line, mut usage, mut best_reset, mut s_in, mut s_out, mut s_cached)
+            parse_codex_usage_line(line, mut s_in, mut s_out, mut s_cached)
         }
         if s_in > 0 || s_out > 0 {
             usage.sessions += 1
@@ -215,9 +308,7 @@ priv fn scan_all_provider_usage() -> Vec<ProviderLiveUsage> needs { Desktop, std
     let .Some(home) = std.sys.Env.var("HOME") else { return out }
     let scratch = Vec.filled<u8>(131072, 0)
     let codex = scan_codex_usage(home, mut scratch)
-    if codex.sessions > 0 || codex.primary_used_pct >= 0 {
-        out.push(codex)
-    }
+    out.push(codex)
     let claude = scan_claude_usage(home, mut scratch)
     if claude.sessions > 0 || claude.primary_used_pct >= 0 || claude.secondary_used_pct >= 0 {
         out.push(claude)

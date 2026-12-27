@@ -407,10 +407,7 @@ priv fn parse_non_stream_openai_response(raw: str, mut run: Connection) -> str {
         run.failure = true
         return if !msg.is_empty() { "API error: $msg" } else { "API error: ${excerpt(trimmed, 400)}" }
     }
-    if (cursor.get_field("usage") ?? .None) is .Some(usage) {
-        run.local_prompt_tokens = usage.u64_or("prompt_tokens", 0) ?? 0
-        run.local_completion_tokens = usage.u64_or("completion_tokens", 0) ?? 0
-    }
+    read_openai_usage(field(cursor, "usage"), mut run)
     let choices = field(cursor, "choices")
     while (choices.next_elem() ?? .None) is .Some(choice) {
         let msg = field(choice, "message")
@@ -436,11 +433,7 @@ priv fn on_local_model_exit(mut project: Project, mut run: Connection, binding: 
 } {
     clean_stage(run.api_req_dir)
     run.api_req_dir = ""
-    if run.cancelled {
-        finish_turn(mut project, mut run)
-        return
-    }
-    if !run.local_sse_had_data && !run.local_sse_raw_fallback.trim().is_empty() {
+    if !run.cancelled && !run.local_sse_had_data && !run.local_sse_raw_fallback.trim().is_empty() {
         let fallback_text = parse_non_stream_openai_response(run.local_sse_raw_fallback, mut run)
         if !fallback_text.is_empty() {
             if run.failure {
@@ -450,6 +443,19 @@ priv fn on_local_model_exit(mut project: Project, mut run: Connection, binding: 
                 append_message(mut project, "agent", fallback_text)
             }
         }
+    }
+    if run.local_reported_usage {
+        let prior = run.reported_usage.unwrap_or(TurnUsage {})
+        run.reported_usage = .Some(TurnUsage {
+            input: prior.input + run.local_prompt_tokens,
+            output: prior.output + run.local_completion_tokens,
+            cached: prior.cached + run.local_cached_tokens
+        })
+        project.stats.context_used = run.local_prompt_tokens + run.local_completion_tokens
+    }
+    if run.cancelled {
+        finish_turn(mut project, mut run)
+        return
     }
     if status != "0" && run.local_sse_text.is_empty() && run.local_sse_tool_calls.is_empty() {
         run.failure = true
