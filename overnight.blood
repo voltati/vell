@@ -186,6 +186,7 @@ priv struct LocalSyncOutcome {
     completion_tokens: u64 = 0
     transcript: str = ""
     last_answer: str = ""
+    out_of_steps: bool = false
 }
 
 /// "retry" or "out_of_steps" when the reply is a tool call printed as text, which never ran.
@@ -305,6 +306,7 @@ priv fn run_local_agent_sync(
                 out.transcript.push("Reached max tool step budget ($max_steps) before the task was finished.\n")
                 log_line("[bloodline] step budget used up before the task was finished")
                 out.steps = step
+                out.out_of_steps = true
                 return move out
             }
         }
@@ -366,6 +368,7 @@ priv fn run_local_agent_sync(
     }
     out.transcript.push("Reached max tool step budget ($max_steps).\n")
     out.ok = !out.last_answer.is_empty()
+    out.out_of_steps = !out.ok
     move out
 }
 
@@ -450,6 +453,7 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
             ]
             let attempt: u64 = 0
             let reviewed = false
+            let finished = false
             loop {
                 let budget = if reviewed { std.num.min(binding.max_tool_steps, 40) } else { binding.max_tool_steps }
                 let res = run_local_agent_sync(work_root, binding, auto.model, auto.access_mode, ctx_limit, mut messages, budget)
@@ -458,9 +462,11 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 report.completion_tokens += res.completion_tokens
                 transcript.push(res.transcript)
                 if !res.last_answer.is_empty() { report.summary = excerpt(res.last_answer, 4000) }
+                if res.ok { finished = true }
                 run_ok = res.ok
-                // An unfinished review does not undo work that passes the checks.
-                if !run_ok && !reviewed { break }
+                // Out of steps still gets the checks; a failed request does not. An unfinished
+                // review does not undo work that already finished and passes.
+                if !res.ok && !res.out_of_steps && !reviewed { break }
                 if auto.verify_cmd.is_empty() { break }
                 log_line("[bloodline] verifying: ${auto.verify_cmd}")
                 let v = run_shell_capture(work_root, auto.verify_cmd, 300)
@@ -468,7 +474,7 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 transcript.push("[verify exit=${v.exit_code}]\n${excerpt(v.output, 4000)}\n")
                 if v.exit_code == 0 {
                     log_line("[bloodline] verification passed")
-                    run_ok = true
+                    run_ok = finished
                     let changed = !run_diff_stat(work_root, base_head).is_empty() || git_untracked(work_root)
                     if reviewed || !changed { break }
                     reviewed = true

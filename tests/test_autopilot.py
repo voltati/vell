@@ -25,7 +25,7 @@ def says(text):
 
 
 class AutopilotTest(unittest.TestCase):
-    def run_autopilot(self, replies, verify, steps=60):
+    def run_autopilot(self, replies, verify, steps=60, retries=0):
         requests = []
 
         class Model(BaseHTTPRequestHandler):
@@ -72,7 +72,7 @@ class AutopilotTest(unittest.TestCase):
                           "model": "local-model", "agentic": True, "timeout_sec": 60, "max_tool_steps": steps}],
             "automations": [{"id": "t", "name": "t", "provider": "api:t", "prompt": TASK,
                              "project_root": str(project), "use_worktree": True, "verify_cmd": verify,
-                             "max_retries": 0, "access_mode": "ask-vulnerable"}],
+                             "max_retries": retries, "access_mode": "ask-vulnerable"}],
         }))
         run = subprocess.run([str(BINARY), "--run-automation", "t", str(state)], cwd=project, env=env,
                              capture_output=True, text=True, timeout=120)
@@ -107,6 +107,28 @@ class AutopilotTest(unittest.TestCase):
         run, _, files = self.run_autopilot(
             [writes("done.txt", "finished"), says("Done."), writes("a", "1"), unrun],
             "test -f done.txt", steps=1)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertIn("done.txt", files)
+
+    UNRUN = says("<tool_call>\n<function=run_command>\n</function>\n</tool_call>")
+
+    def test_out_of_steps_with_passing_checks_goes_on_to_the_review(self):
+        run, requests, files = self.run_autopilot(
+            [writes("done.txt", "finished"), self.UNRUN, says("Checked.")], "test -f done.txt", steps=1)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(len(requests), 3, run.stdout)
+        self.assertIn(TASK, requests[2]["messages"][-1]["content"])
+        self.assertIn("done.txt", files)
+
+    def test_a_run_that_never_finishes_is_not_done(self):
+        run, _, _ = self.run_autopilot(
+            [writes("done.txt", "finished"), self.UNRUN, writes("a", "1"), self.UNRUN], "test -f done.txt", steps=1)
+        self.assertEqual(run.returncode, 1, run.stdout)
+
+    def test_out_of_steps_with_failing_checks_uses_a_retry(self):
+        run, _, files = self.run_autopilot(
+            [writes("a", "1"), self.UNRUN, writes("done.txt", "finished"), says("Done."), says("Checked.")],
+            "test -f done.txt", steps=1, retries=1)
         self.assertEqual(run.returncode, 0, run.stdout)
         self.assertIn("done.txt", files)
 
