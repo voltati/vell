@@ -1,0 +1,173 @@
+namespace workbench
+
+priv fn local_context_path(home: str) -> str needs { std.sys.Env } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME").unwrap_or("")
+    if !config.is_empty() { return std.path.join(config, "bloodline/context.md") }
+    if home.is_empty() { return "" }
+    std.path.join(home, ".config/bloodline/context.md")
+}
+
+priv fn local_skill_roots(root: str, home: str, install: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    for base in [root.clone(), home.clone(), install.clone()] {
+        if base.is_empty() { continue }
+        for sub in [".agents/skills", ".claude/skills", ".codex/skills"] {
+            let path = std.path.join(base, sub)
+            if !dirs.contains(path) { dirs.push(move path) }
+        }
+    }
+    move dirs
+}
+
+priv fn local_skill_catalog(dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for dir in dirs {
+        for entry in (std.sys.Fs.list(dir) ?? []) {
+            let name = entry.name
+            if !valid_skill_name(name) || names.contains(name) { continue }
+            let path = std.path.join(dir, "$name/SKILL.md")
+            if std.sys.Fs.exists(path) ?? false { names.push(name.clone()) }
+            if names.len() == 64 { return move names }
+        }
+    }
+    names.sort()
+    move names
+}
+
+priv fn local_skill_text(dirs: Vec<str>, slug: str) -> str needs { std.sys.Fs } {
+    if !valid_skill_name(slug) { return "" }
+    for dir in dirs {
+        let path = std.path.join(dir, "$slug/SKILL.md")
+        let doc = read_resolved(path).unwrap_or("")
+        if !doc.is_empty() { return move doc }
+    }
+    ""
+}
+
+priv fn local_bundled_doc(install: str, name: str) -> str needs { std.sys.Fs } {
+    if install.is_empty() { return "" }
+    read_resolved(std.path.join(install, "tools/$name")).unwrap_or("")
+}
+
+priv fn local_resource_text(name: str, raw_path: str) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let available: Vec<str> = ["spoor", "bloodcn", "bloodlings", "vitals"]
+    if !available.contains(name) { return "" }
+    let data_home = std.sys.Env.var("XDG_DATA_HOME").unwrap_or("")
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if data_home.is_empty() && home.is_empty() { return "" }
+    let data = if data_home.is_empty() { std.path.join(home, ".local/share") } else { data_home.clone() }
+    let root = resolve(std.path.join(data, "bloodline/resources/$name"))
+    if root.is_empty() { return "" }
+    let path = if raw_path.is_empty() { "README.md" } else { safe_local_rel_path(raw_path) }
+    read_source(root, path).unwrap_or("")
+}
+
+priv fn local_tool_context(root: str, args: std.json.Cursor, on_device: bool) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let home = if on_device { std.sys.Env.var("HOME").unwrap_or("") } else { "" }
+    let install = std.sys.Env.var("BLOODLINE_HOME").unwrap_or("")
+    let dirs = local_skill_roots(root, home, install)
+    let doc = match property(args, "kind") {
+        "skills" => std.text.join(local_skill_catalog(dirs), "\n")
+        "skill" => local_skill_text(dirs, property(args, "name"))
+        "primer" => local_bundled_doc(install, "blood-primer.md")
+        "resources" => local_bundled_doc(install, "blood-resources.md")
+        "resource" => local_resource_text(property(args, "name"), property(args, "path"))
+        "user" => if on_device { read_resolved(local_context_path(home)).unwrap_or("") } else { "" }
+        _ => return "Error: choose skills, skill, primer, resources, resource, or user."
+    }
+    if doc.is_empty() { return "No matching context is available." }
+    excerpt(doc, 11500)
+}
+
+priv fn local_chat_prompt(app: App, index: u64, binding: ApiBinding) -> str needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let project = app.saved.projects[index]
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let install = std.sys.Env.var("BLOODLINE_HOME").unwrap_or("")
+    let profile = find_agent_profile(app.saved, project.agent_profile)
+    let on_device = is_local_binding(binding)
+    let prompt = local_system_prompt(project.root, project.plan_mode)
+    prompt.push("\nAdditional folders require request_folder_access first. An approval gives this chat read access through list_files, read_file, and search_code with their folder argument. For editing or commands in another folder, ask the user to open that folder as a project.\n\n")
+    prompt.push(assemble_agent_prompt(app.state_root, project.root, home, profile, false))
+
+    if read_source(project.root, "README.md") is .Some(readme) {
+        prompt.push("\n<project-readme>\n${excerpt(readme, 2200)}\n</project-readme>\n")
+    }
+    if on_device {
+        if !home.is_empty() {
+            let instructions = read_resolved(std.path.join(home, ".codex/AGENTS.md")).unwrap_or("")
+            if !instructions.is_empty() {
+                prompt.push("\n<user-agents-md>\n${excerpt(instructions, 2500)}\n</user-agents-md>\n")
+            }
+        }
+        let notes = read_resolved(local_context_path(home)).unwrap_or("")
+        if !notes.is_empty() {
+            prompt.push("\n<user-local-context>\n${excerpt(notes, 2600)}\n</user-local-context>\n")
+        }
+    }
+    let dirs = local_skill_roots(project.root, if on_device { home.clone() } else { "" }, install)
+    let catalog = local_skill_catalog(dirs)
+    if !catalog.is_empty() {
+        let names = std.text.join(catalog, ", ")
+        prompt.push("\nInstalled skills: $names. Call load_context with kind=skill and the skill name before using it.\n")
+    }
+    if profile is .Some(p) {
+        let remaining: u64 = 3600
+        for slug in p.skills {
+            if remaining == 0 { break }
+            let doc = local_skill_text(dirs, slug)
+            if doc.is_empty() { continue }
+            let summary = excerpt(doc, std.num.min(1900, remaining))
+            remaining -= std.num.min(remaining, summary.len())
+            prompt.push("\n<bound-skill name=$slug>\n$summary\n</bound-skill>\n")
+        }
+    }
+    let blood = has_blood_package(project.root)
+    if blood {
+        prompt.push(blood_primer(project.root, install))
+    } else if on_device && !install.is_empty() {
+        prompt.push("\nFor any Blood question, call load_context with kind=primer for the local Blood reference.\n")
+    }
+    if on_device || blood {
+        let resources = local_bundled_doc(install, "blood-resources.md")
+        if !resources.is_empty() {
+            prompt.push("\n<blood-resources>\n$resources\n</blood-resources>\n")
+        }
+    }
+    move prompt
+}
+
+priv fn local_folder_path(raw: str) -> str needs { Desktop, std.sys.Env } {
+    let typed = raw.trim()
+    if typed.contains("\u{0}") { return "" }
+    let path = if typed.starts_with("~/") {
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        if home.is_empty() { return "" }
+        std.path.join(home, strip_prefix(typed, "~/"))
+    } else {
+        typed.clone()
+    }
+    if !path.starts_with("/") { return "" }
+    let real = resolve(path)
+    if real.is_empty() || real == "/" || kind(real) != 1 { return "" }
+    move real
+}
+
+priv fn local_read_tool(run: Connection, root: str, name: str, args: std.json.Cursor) -> str needs {
+    Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
+} {
+    let folder = property(args, "folder").trim()
+    let target = if folder.is_empty() {
+        root.clone()
+    } else {
+        let path = local_folder_path(folder)
+        if path.is_empty() || (path != root && !run.local_read_folders.contains(path)) {
+            return "Denied: request read access for this folder with request_folder_access first."
+        }
+        move path
+    }
+    match name {
+        "list_files" => local_tool_list_files(target, args)
+        "read_file" => local_tool_read_file(target, args)
+        _ => local_tool_search_code(target, args)
+    }
+}

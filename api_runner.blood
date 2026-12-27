@@ -110,27 +110,38 @@ priv fn spawn_openai_stream_request(
     true
 }
 
-priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: ApiBinding, text: str) needs {
+priv fn start_api_prompt(mut app: App, index: u64, binding: ApiBinding, text: str) needs {
     Desktop, std.sys.Env, std.sys.Fs
 } {
-    let model = resolve_binding_model(project.model, binding)
-    project.active_model = model.clone()
-    if project.stats.context_limit == 0 || project.stats.context_limit == 200000 {
-        project.stats.context_limit = binding_context_limit(binding)
+    let model = resolve_binding_model(app.saved.projects[index].model, binding)
+    app.saved.projects[index].active_model = model.clone()
+    if app.saved.projects[index].stats.context_limit == 0 || app.saved.projects[index].stats.context_limit == 200000 {
+        app.saved.projects[index].stats.context_limit = binding_context_limit(binding)
     }
 
     if binding.protocol == "openai" {
         if binding.agentic {
-            start_local_agent_turn(mut project, mut run, binding, text)
+            start_local_agent_turn(mut app, index, binding, text)
             return
         }
-        let body = "{\"model\":${quote(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
-        project.running = true
-        if !spawn_openai_stream_request(mut project, mut run, binding, body) {
-            project.running = false
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        let prof = find_agent_profile(app.saved, app.saved.projects[index].agent_profile)
+        let soul = assemble_agent_prompt(app.state_root, app.saved.projects[index].root, home, prof, false)
+        let body = if soul.is_empty() {
+            "{\"model\":${quote(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        } else {
+            "{\"model\":${quote(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"system\",\"content\":${quote(soul)}},{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        }
+        app.saved.projects[index].running = true
+        if !spawn_openai_stream_request(mut app.saved.projects[index], mut app.connections[index], binding, body) {
+            app.saved.projects[index].running = false
         }
         return
     }
+
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let prof = find_agent_profile(app.saved, app.saved.projects[index].agent_profile)
+    let soul = assemble_agent_prompt(app.state_root, app.saved.projects[index].root, home, prof, false)
 
     let base = trim_trailing_slash(binding.base_url)
     let api_key = resolve_api_key(binding)
@@ -140,14 +151,18 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
         _ => "$base/chat/completions"
     }
     let body = match binding.protocol {
-        "anthropic" => "{\"model\":${quote(model)},\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
-        "gemini" => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${quote(text)}}]}]}"
-        _ => "{\"model\":${quote(model)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        "anthropic" => if soul.is_empty() {
+            "{\"model\":${quote(model)},\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        } else {
+            "{\"model\":${quote(model)},\"max_tokens\":4096,\"system\":${quote(soul)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+        }
+        "gemini" => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${quote("$soul$text")}}]}]}"
+        _ => "{\"model\":${quote(model)},\"messages\":[{\"role\":\"user\",\"content\":${quote("$soul$text")}}]}"
     }
-    let body_path = write_api_body_file(mut run, body)
+    let body_path = write_api_body_file(mut app.connections[index], body)
     if body_path.is_empty() {
-        append_message(mut project, "status", "Could not stage request body for ${binding.label}.")
-        project.running = false
+        append_message(mut app.saved.projects[index], "status", "Could not stage request body for ${binding.label}.")
+        app.saved.projects[index].running = false
         return
     }
     let timeout_str = effective_api_timeout(binding)
@@ -161,16 +176,17 @@ priv fn start_api_prompt(mut project: Project, mut run: Connection, binding: Api
     args.push("--data-binary")
     args.push("@$body_path")
 
-    run.stage = "active"
-    project.running = true
-    if !spawn("api:${chat_id(project)}", project.root, "log", move args) {
-        clean_stage(run.api_req_dir)
-        run.api_req_dir = ""
-        append_message(mut project, "status", "Could not start curl for API binding ${binding.label}.")
-        project.running = false
+    app.connections[index].stage = "active"
+    app.saved.projects[index].running = true
+    let api_key_id = "api:${chat_id(app.saved.projects[index])}"
+    if !spawn(api_key_id, app.saved.projects[index].root, "log", move args) {
+        clean_stage(app.connections[index].api_req_dir)
+        app.connections[index].api_req_dir = ""
+        append_message(mut app.saved.projects[index], "status", "Could not start curl for API binding ${binding.label}.")
+        app.saved.projects[index].running = false
     } else {
-        if !secret.is_empty() { let _ok = send_bytes("api:${chat_id(project)}", secret) }
-        Desktop.end_input(std.bytes.of_str("api:${chat_id(project)}"))
+        if !secret.is_empty() { let _ok = send_bytes(api_key_id, secret) }
+        Desktop.end_input(std.bytes.of_str(api_key_id))
     }
 }
 

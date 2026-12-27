@@ -276,16 +276,32 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
     if provider.starts_with("api:") {
         append_message(mut app.saved.projects[index], "you", text)
         if find_binding(app.saved, provider) is .Some(binding) {
-            start_api_prompt(mut app.saved.projects[index], mut app.connections[index], binding, "$lead$imported$text")
+            start_api_prompt(mut app, index, binding, "$lead$imported$text")
         } else {
             append_message(mut app.saved.projects[index], "status", "The selected API binding is unavailable. Choose a provider and retry.")
         }
         if app.saved.projects[index].running { context_consumed(mut app, index) }
     } else if is_provider(provider) {
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        let prof_opt = find_agent_profile(app.saved, app.saved.projects[index].agent_profile)
+        let has_soul = prof_opt.is_some() || !read_text_or_empty(global_soul_path(app.state_root)).trim().is_empty()
+        let soul_block = if has_soul && (fresh || !app.connections[index].started) {
+            assemble_agent_prompt(app.state_root, app.saved.projects[index].root, home, prof_opt, true)
+        } else { "" }
+        let cli_lead = if provider == "claude" {
+            app.connections[index].pending_system_prompt = soul_block
+            "$lead$imported"
+        } else if !soul_block.is_empty() && fresh {
+            app.connections[index].pending_system_prompt = ""
+            "$soul_block$lead$imported"
+        } else {
+            app.connections[index].pending_system_prompt = ""
+            "$lead$imported"
+        }
         let expanded = expand_command(app.saved.projects[index].root, provider, text)
         attach_images(mut app, index)
         let sending: Vec<str> = [image.id.clone() for image in app.connections[index].images]
-        start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, "$lead$imported")
+        start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, cli_lead)
         if app.saved.projects[index].running {
             mark_sent(mut app.saved.refs, mut app.connections[index].sent_refs, sending)
             context_consumed(mut app, index)

@@ -88,7 +88,7 @@ priv fn provider_uses_local_gpu_in(bindings: Vec<ApiBinding>, provider: str) -> 
     false
 }
 
-priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop, std.sys.Fs } {
+priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
     let due: Vec<str> = []
     let changed = false
     let gpu_claimed = any_local_gpu_running(app.saved)

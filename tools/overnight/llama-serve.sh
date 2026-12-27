@@ -69,6 +69,7 @@ case "$PROFILE" in
             -ngl 99 \
             --n-cpu-moe 99 \
             --moe-cache-fit \
+            --fit-target "${LLAMA_VRAM_MARGIN:-1536}" \
             --load-mode mmap \
             --lazy-mode on \
             -ot 'per_layer_token_embd=CPU' \

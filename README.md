@@ -103,6 +103,12 @@ bloodline /path/to/project-a /path/to/project-b
   <img src="assets/divider.svg" width="100%" alt="" />
 </p>
 
+## `▸` local model chats
+
+Enable **Blood native tool loop** in the OpenAI binding for your local model. Chats use the project's `AGENTS.md` and `README.md`, the selected agent profile and skills, and the Blood primer for Blood projects. Loopback bindings also receive the user instructions in `~/.codex/AGENTS.md` and local background in `~/.config/bloodline/context.md` when present. The model can load installed skills and [curated Blood references](tools/blood-resources.md) on demand.
+
+When the model needs another folder, Bloodline shows its path and reason for your approval. The grant belongs to the current chat session and covers file listing, reading, and search. Open the other folder as a project to edit or run commands there.
+
 ## `▸` remote control
 
 Use this PC's Bloodline from a Mac or iPhone. The models, projects and logins stay on the PC, which has to be on with Bloodline running.

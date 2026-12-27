@@ -28,34 +28,77 @@ priv fn local_system_prompt(root: str, plan_mode: bool) -> str {
 /// Local models know little Blood, so a Blood project comes with the quick reference.
 priv fn blood_primer(root: str, home: str) -> str needs { std.sys.Fs } {
     if !has_blood_package(root) { return "" }
-    try {
-        "\n\n${std.sys.Fs.read_text(std.path.join(home, "tools/blood-primer.md"))?}"
-    } catch {
-        _ => ""
-    }
+    let brief = local_bundled_doc(home, "blood-primer.md")
+    if brief.is_empty() { return "" }
+    "\n\n$brief"
 }
 
 priv fn has_blood_package(root: str) -> bool needs { std.sys.Fs } {
-    try {
-        if std.sys.Fs.exists(std.path.join(root, "package.blood"))? { return true }
-        for entry in std.sys.Fs.list(root)? {
-            if std.sys.Fs.exists(std.path.join(std.path.join(root, entry.name), "package.blood"))? { return true }
-        }
-        false
-    } catch {
-        _ => false
+    if std.sys.Fs.exists(std.path.join(root, "package.blood")) ?? false { return true }
+    if std.sys.Fs.exists(std.path.join(root, "workspace.blood")) ?? false { return true }
+    for entry in (std.sys.Fs.list(root) ?? []) {
+        let path = std.path.join(root, "${entry.name}/package.blood")
+        if std.sys.Fs.exists(path) ?? false { return true }
     }
+    false
+}
+
+priv fn tool_allowed(allowed: Vec<str>, name: str) -> bool {
+    if allowed.is_empty() { return true }
+    allowed.contains(name)
+}
+
+priv fn local_tools_json_for(plan_mode: bool, allowed: Vec<str>, interactive: bool) -> str {
+    let entries: Vec<str> = []
+    let folder_field = if interactive {
+        r#""folder":{"type":"string","description":"Absolute path of an approved read folder. Omit for the project."},"#
+    } else { "" }
+    if tool_allowed(allowed, "list_files") {
+        entries.push("{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"List project files (optionally filtered by path prefix).\",\"parameters\":{\"type\":\"object\",\"properties\":{${folder_field}\"prefix\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}}}")
+    }
+    if tool_allowed(allowed, "read_file") {
+        entries.push("{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a text file in the project with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{${folder_field}\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}}")
+    }
+    if tool_allowed(allowed, "search_code") {
+        entries.push("{\"type\":\"function\",\"function\":{\"name\":\"search_code\",\"description\":\"Case-insensitive substring search across project source files.\",\"parameters\":{\"type\":\"object\",\"properties\":{${folder_field}\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}}")
+    }
+    if interactive && tool_allowed(allowed, "load_context") {
+        entries.push(r#"{"type":"function","function":{"name":"load_context","description":"Read installed skills, the Blood primer, the user's local context, or curated GitHub source snapshots. Use a skill or resource slug as name.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["skills","skill","primer","resources","resource","user"]},"name":{"type":"string"},"path":{"type":"string","description":"Optional resource-relative file path for kind=resource."}},"required":["kind"]}}}"#)
+    }
+    if interactive && tool_allowed(allowed, "request_folder_access") {
+        entries.push(r#"{"type":"function","function":{"name":"request_folder_access","description":"Ask the user to grant this chat read access to an existing folder outside the project. Only call this when the user's task needs that folder.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute directory path, or a home path starting with ~/."},"reason":{"type":"string","description":"Why the user's task requires reading this folder."}},"required":["path","reason"]}}}"#)
+    }
+    if tool_allowed(allowed, "memory_read") {
+        entries.push("{\"type\":\"function\",\"function\":{\"name\":\"memory_read\",\"description\":\"Read persistent MEMORY.md for this agent profile (or USER.md when scope=user).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"scope\":{\"type\":\"string\",\"enum\":[\"agent\",\"user\"]}}}}}")
+    }
+    if !plan_mode {
+        if tool_allowed(allowed, "edit_file") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"edit_file\",\"description\":\"Replace one exact unique substring in an existing project file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}}")
+        }
+        if tool_allowed(allowed, "write_file") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"description\":\"Create or overwrite a text file inside the project.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}}")
+        }
+        if tool_allowed(allowed, "run_command") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"run_command\",\"description\":\"Run a shell command in the project root (tests, linters, builds, git status/diff).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}}")
+        }
+        if tool_allowed(allowed, "memory_append") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"memory_append\",\"description\":\"Append a durable note or learned fact to MEMORY.md (or USER.md when scope=user).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"entry\":{\"type\":\"string\"},\"scope\":{\"type\":\"string\",\"enum\":[\"agent\",\"user\"]}},\"required\":[\"entry\"]}}}")
+        }
+        if tool_allowed(allowed, "memory_replace") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"memory_replace\",\"description\":\"Replace an exact unique substring in MEMORY.md (or USER.md when scope=user).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"scope\":{\"type\":\"string\",\"enum\":[\"agent\",\"user\"]}},\"required\":[\"old_text\",\"new_text\"]}}}")
+        }
+        if tool_allowed(allowed, "delegate_agent") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"delegate_agent\",\"description\":\"Delegate a focused subtask to another saved Bloodline agent profile by slug and receive its answer.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"agent_slug\":{\"type\":\"string\"},\"task\":{\"type\":\"string\"}},\"required\":[\"agent_slug\",\"task\"]}}}")
+        }
+        if tool_allowed(allowed, "post_alert") {
+            entries.push("{\"type\":\"function\",\"function\":{\"name\":\"post_alert\",\"description\":\"Post a briefing or alert into Bloodline's Assistant Inbox (and desktop notification if enabled).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"severity\":{\"type\":\"string\",\"enum\":[\"info\",\"warn\",\"critical\"]},\"repo\":{\"type\":\"string\"},\"suggested_prompt\":{\"type\":\"string\"}},\"required\":[\"title\",\"summary\"]}}}")
+        }
+    }
+    "[${std.text.join(entries, ",")}]"
 }
 
 priv fn local_tools_json(plan_mode: bool) -> str {
-    let read_only = "{\"type\":\"function\",\"function\":{\"name\":\"list_files\",\"description\":\"List project files (optionally filtered by path prefix).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}}}},"
-    read_only.push("{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a text file in the project with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},")
-    read_only.push("{\"type\":\"function\",\"function\":{\"name\":\"search_code\",\"description\":\"Case-insensitive substring search across project source files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}}")
-    if plan_mode { return "[$read_only]" }
-    let write_tools = "{\"type\":\"function\",\"function\":{\"name\":\"edit_file\",\"description\":\"Replace one exact unique substring in an existing project file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"}},\"required\":[\"path\",\"old_text\",\"new_text\"]}}},"
-    write_tools.push("{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"description\":\"Create or overwrite a text file inside the project.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},")
-    write_tools.push("{\"type\":\"function\",\"function\":{\"name\":\"run_command\",\"description\":\"Run a shell command in the project root (tests, linters, builds, git status/diff).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}}")
-    "[$read_only,$write_tools]"
+    local_tools_json_for(plan_mode, [], true)
 }
 
 priv fn encode_local_messages_json(messages: Vec<LocalMessage>) -> str {
@@ -90,12 +133,14 @@ priv fn encode_local_messages_json(messages: Vec<LocalMessage>) -> str {
     move out
 }
 
-priv fn encode_local_request_body(
+priv fn encode_local_request_body_for(
     model: str,
     messages: Vec<LocalMessage>,
     include_tools: bool,
     plan_mode: bool,
-    stream: bool
+    stream: bool,
+    allowed_tools: Vec<str>,
+    interactive: bool
 ) -> str {
     let body = "{\"model\":${quote(model)}"
     if stream {
@@ -105,10 +150,23 @@ priv fn encode_local_request_body(
     }
     body.push(",\"messages\":${encode_local_messages_json(messages)}")
     if include_tools {
-        body.push(",\"tools\":${local_tools_json(plan_mode)},\"tool_choice\":\"auto\"")
+        let tools_json = local_tools_json_for(plan_mode, allowed_tools, interactive)
+        if tools_json != "[]" {
+            body.push(",\"tools\":$tools_json,\"tool_choice\":\"auto\"")
+        }
     }
     body.push("}")
     move body
+}
+
+priv fn encode_local_request_body(
+    model: str,
+    messages: Vec<LocalMessage>,
+    include_tools: bool,
+    plan_mode: bool,
+    stream: bool
+) -> str {
+    encode_local_request_body_for(model, messages, include_tools, plan_mode, stream, [], false)
 }
 
 priv fn estimate_local_messages_tokens(messages: Vec<LocalMessage>) -> u64 {
@@ -244,10 +302,14 @@ priv fn local_tool_list_files(root: str, args: std.json.Cursor) -> str needs { s
 }
 
 priv fn local_tool_read_file(root: str, args: std.json.Cursor) -> str needs { Desktop, std.sys.Fs } {
-    let rel = safe_local_rel_path(property(args, "path"))
-    if rel.is_empty() { return "Error: path must be a safe relative path inside the project." }
+    let typed = property(args, "path").trim()
+    let prefix = "$root/"
+    let rel = safe_local_rel_path(if typed.starts_with(prefix) { strip_prefix(typed, prefix) } else { typed.clone() })
+    if rel.is_empty() {
+        return "Error: path must be relative to $root or an absolute path inside it. For another folder, call request_folder_access and pass its approved path as folder."
+    }
     let .Some(content) = read_source(root, rel) else {
-        return "Error: could not read $rel (missing, binary, outside project, or >384 KB)."
+        return "Error: could not read $rel under $root (missing, binary, outside the folder, or >384 KB)."
     }
     let lines = content.lines()
     let total = lines.len()
@@ -331,55 +393,315 @@ priv fn is_tool_error_result(result: str) -> bool {
     result.starts_with("Error:") || result.starts_with("Denied:")
 }
 
-priv fn start_local_agent_turn(mut project: Project, mut run: Connection, binding: ApiBinding, text: str) needs {
-    Desktop, std.sys.Env, std.sys.Fs
-} {
-    run.local_step = 0
-    run.local_max_steps = clamp_u64(binding.max_tool_steps, 1, 120)
-    run.local_consecutive_errors = 0
-    run.local_pending_calls.clear()
-    run.local_active_call_idx = 0
-    run.local_tool_buf = ""
-    run.local_waiting_approval = false
-    run.local_binding_id = binding.id.clone()
-    if run.local_messages.is_empty() {
-        run.local_messages.push(LocalMessage { role: "system", content: "" })
+priv fn memory_target_path(state_root: str, agent_slug: str, scope: str) -> str {
+    if scope == "user" {
+        return global_user_path(state_root)
     }
-    let primer = blood_primer(project.root, std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))
-    run.local_messages[0].content = "${local_system_prompt(project.root, project.plan_mode)}$primer"
-    run.local_messages.push(LocalMessage { role: "user", content: text.clone() })
-    let limit = binding_context_limit(binding)
-    if project.stats.context_limit == 0 || project.stats.context_limit == 200000 {
-        project.stats.context_limit = limit
+    let slug = if !agent_slug.is_empty() && valid_agent_slug(agent_slug) { agent_slug.clone() } else { "assistant" }
+    agent_memory_path(state_root, slug)
+}
+
+priv fn local_tool_memory_read(state_root: str, agent_slug: str, args: std.json.Cursor) -> str needs { std.sys.Fs } {
+    let scope = property(args, "scope").trim()
+    let path = memory_target_path(state_root, agent_slug, scope)
+    let text = read_text_or_empty(path)
+    if text.trim().is_empty() { return "(empty memory file: $path)" }
+    "Memory ($path):\n${excerpt(text, 10000)}"
+}
+
+priv fn local_tool_memory_append(state_root: str, agent_slug: str, args: std.json.Cursor, plan_mode: bool) -> str needs { std.sys.Fs } {
+    if plan_mode { return "Error: Plan mode is active; memory writes are disabled." }
+    let entry = property(args, "entry").trim()
+    if entry.is_empty() { return "Error: entry must not be empty." }
+    let scope = property(args, "scope").trim()
+    let path = memory_target_path(state_root, agent_slug, scope)
+    let cur = read_text_or_empty(path)
+    let next = if cur.trim().is_empty() {
+        "- ${excerpt(entry, 2000)}\n"
+    } else {
+        let sep = if cur.ends_with("\n") { "" } else { "\n" }
+        "$cur$sep- ${excerpt(entry, 2000)}\n"
     }
-    if compact_local_messages(mut run.local_messages, project.stats.context_limit) {
-        append_message(mut project, "status", "Context auto-compacted for local model window.")
+    if next.len() > 64000 {
+        return "Error: memory file exceeds 64 KB cap. Use memory_replace to condense older notes first."
     }
-    project.running = true
-    run.snapshot_phase = "before"
-    if !begin_snapshot(project, mut run, "before") {
-        dispatch_local_model_step(mut project, mut run, binding)
+    if !write_text_safe(path, next) { return "Error: could not update memory file." }
+    "Appended note to $path."
+}
+
+priv fn local_tool_memory_replace(state_root: str, agent_slug: str, args: std.json.Cursor, plan_mode: bool) -> str needs { std.sys.Fs } {
+    if plan_mode { return "Error: Plan mode is active; memory writes are disabled." }
+    let old_text = property(args, "old_text")
+    let new_text = property(args, "new_text")
+    if old_text.is_empty() { return "Error: old_text must not be empty." }
+    let scope = property(args, "scope").trim()
+    let path = memory_target_path(state_root, agent_slug, scope)
+    let cur = read_text_or_empty(path)
+    let matches = count_substring(cur, old_text)
+    if matches == 0 { return "Error: old_text not found in $path." }
+    if matches > 1 { return "Error: old_text matched $matches times in $path. Include more context." }
+    let updated = replace_once(cur, old_text, new_text)
+    if updated.len() > 64000 { return "Error: updated memory exceeds 64 KB cap." }
+    if !write_text_safe(path, updated) { return "Error: could not write $path." }
+    "Updated $path."
+}
+
+priv fn local_tool_post_alert(mut app: App, index: u64, args: std.json.Cursor, plan_mode: bool) -> str needs { Desktop, std.sys.Fs } {
+    if plan_mode { return "Error: Plan mode is active; post_alert is disabled." }
+    let title = sanitize_setting(property(args, "title"), 100)
+    let summary = excerpt(property(args, "summary").trim(), 1600)
+    if title.is_empty() || summary.is_empty() {
+        return "Error: title and summary are required."
+    }
+    let raw_sev = property(args, "severity").trim()
+    let severity = if raw_sev == "warn" || raw_sev == "critical" { raw_sev } else { "info" }
+    let repo = sanitize_setting(property(args, "repo"), 120)
+    if repo.is_empty() { repo = app.saved.projects[index].root.clone() }
+    let suggested = excerpt(property(args, "suggested_prompt").trim(), 500)
+    let slug = app.saved.projects[index].agent_profile.clone()
+    if slug.is_empty() { slug = "assistant" }
+    let aid = push_assistant_alert(mut app, AssistantAlert {
+        id: "",
+        kind: "agent",
+        severity: move severity,
+        repo: move repo,
+        title: title.clone(),
+        summary: move summary,
+        details: "",
+        url: "",
+        suggested_prompt: move suggested,
+        timestamp: "",
+        agent_slug: move slug,
+        read: false
+    })
+    "Posted alert $aid to Bloodline Assistant Inbox: $title"
+}
+
+priv fn spawn_local_delegate_tool(
+    mut app: App,
+    index: u64,
+    tc: LocalToolCall,
+    args: std.json.Cursor
+) -> bool needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let target_slug = property(args, "agent_slug").trim()
+    let task = excerpt(property(args, "task").trim(), 6000)
+    if target_slug.is_empty() || task.is_empty() {
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: agent_slug and task are required.")
+        return false
+    }
+    let .Some(target_prof) = find_agent_profile(app.saved, target_slug) else {
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: unknown agent profile '$target_slug'.")
+        return false
+    }
+    let provider = if !target_prof.provider.is_empty() && is_provider(target_prof.provider) {
+        target_prof.provider.clone()
+    } else {
+        app.saved.projects[index].provider.clone()
+    }
+    let is_api = provider.starts_with("api:")
+    let root = app.saved.projects[index].root.clone()
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let soul_block = assemble_agent_prompt(app.state_root, root, home, .Some(target_prof.clone()), !is_api)
+
+    app.delegate_seq += 1
+    let did = "del-${app.delegate_seq}"
+    let key = "delegate:$did"
+    append_message(mut app.saved.projects[index], "tool", "delegate_agent -> ${target_prof.name} ($provider): ${excerpt(task, 200)}")
+
+    let req_dir = ""
+    if is_api {
+        let .Some(binding) = find_binding(app.saved, provider) else {
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: API binding for $provider not found.")
+            return false
+        }
+        let used_model = resolve_binding_model(target_prof.model, binding)
+        let base = trim_trailing_slash(binding.base_url)
+        let api_key = resolve_api_key(binding)
+        let url = match binding.protocol {
+            "anthropic" => "$base/v1/messages"
+            "gemini" => "$base/v1beta/models/$used_model:generateContent"
+            _ => "$base/chat/completions"
+        }
+        let body = match binding.protocol {
+            "anthropic" => "{\"model\":${quote(used_model)},\"max_tokens\":2000,\"system\":${quote(soul_block)},\"messages\":[{\"role\":\"user\",\"content\":${quote(task)}}]}"
+            "gemini" => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${quote("$soul_block\n$task")}}]}]}"
+            _ => "{\"model\":${quote(used_model)},\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":${quote(soul_block)}},{\"role\":\"user\",\"content\":${quote(task)}}]}"
+        }
+        let stage = temp_dir("/tmp")
+        if stage.is_empty() {
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: could not stage delegate request.")
+            return false
+        }
+        let body_path = std.path.join(stage, "req.json")
+        if !write_text_safe(body_path, body) {
+            clean_stage(stage)
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: could not write delegate request.")
+            return false
+        }
+        req_dir = move stage
+        let cargs: Vec<str> = [
+            "curl", "-sS", "--max-time", effective_api_timeout(binding),
+            "-X", "POST", move url,
+            "-H", "Content-Type: application/json"
+        ]
+        let secret = auth_headers(binding.protocol, api_key)
+        if !secret.is_empty() {
+            cargs.push("-H")
+            cargs.push("@-")
+        }
+        cargs.push("--data-binary")
+        cargs.push("@$body_path")
+        if !spawn(key, root, "log", move cargs) {
+            clean_stage(req_dir)
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: could not spawn delegate API request.")
+            return false
+        }
+        if !secret.is_empty() { let _ok = send_bytes(key, secret) }
+        Desktop.end_input(std.bytes.of_str(key))
+    } else {
+        let full = "$soul_block\n$task"
+        let cargs: Vec<str> = match provider {
+            "claude" => ["claude", "-p", task.clone(), "--append-system-prompt", soul_block.clone(), "--output-format", "text"]
+            "gemini" => ["gemini", "-p", full.clone(), "--output-format", "text"]
+            "antigravity" => ["agy", "-p", full.clone(), "--output-format", "text"]
+            "opencode" => ["opencode", "run", full.clone()]
+            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", full.clone()]
+        }
+        if !target_prof.model.is_empty() {
+            if provider == "codex" { cargs.push("-m"); cargs.push(target_prof.model.clone()) }
+            else if provider != "opencode" { cargs.push("--model"); cargs.push(target_prof.model.clone()) }
+        }
+        if !spawn(key, root, "log", move cargs) {
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: could not launch delegated agent ($provider).")
+            return false
+        }
+        Desktop.end_input(std.bytes.of_str(key))
+    }
+
+    app.delegate_bufs.insert(did.clone(), "")
+    app.delegate_meta.insert(move did, PendingDelegate {
+        chat_key: chat_id(app.saved.projects[index]),
+        tool_call_id: tc.id.clone(),
+        target_slug: target_slug,
+        provider: move provider,
+        is_api: is_api,
+        req_dir: move req_dir
+    })
+    true
+}
+
+priv fn on_delegate_event(mut app: App, did: str, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if op == "childLog" || op == "childLine" {
+        let buf = app.delegate_bufs.lookup(did).unwrap_or("")
+        if buf.len() < 120000 {
+            buf.push(data)
+            if op == "childLine" { buf.push("\n") }
+            app.delegate_bufs.insert(did.clone(), move buf)
+        }
+        return
+    }
+    if op != "childExit" { return }
+    let raw = app.delegate_bufs.remove(did).unwrap_or("")
+    let .Some(meta) = app.delegate_meta.remove(did) else { return }
+    clean_stage(meta.req_dir)
+    let .Some(index) = project_index(app, meta.chat_key) else { return }
+    let .Some(binding) = find_binding(app.saved, app.saved.projects[index].provider) else { return }
+
+    let reply = if meta.is_api {
+        if find_binding(app.saved, meta.provider) is .Some(tbind) {
+            if tbind.protocol == "openai" {
+                let scratch = Connection {}
+                parse_non_stream_openai_response(raw, mut scratch)
+            } else {
+                extract_api_reply(tbind.protocol, raw)
+            }
+        } else { "" }
+    } else {
+        raw.trim().clone()
+    }
+    let result = if reply.trim().is_empty() {
+        "Error: delegated agent ${meta.target_slug} exited ($data) without output."
+    } else {
+        "Delegate [${meta.target_slug}] response:\n${excerpt(reply.trim(), 10000)}"
+    }
+    if app.connections[index].local_active_call_idx < app.connections[index].local_pending_calls.len() {
+        let tc = app.connections[index].local_pending_calls[app.connections[index].local_active_call_idx].clone()
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, result)
+        app.connections[index].local_active_call_idx += 1
+        process_next_local_tool(mut app, index, binding)
     }
 }
 
-priv fn dispatch_local_model_step(mut project: Project, mut run: Connection, binding: ApiBinding) needs {
+priv fn active_profile_tools(saved: Saved, project: Project) -> Vec<str> {
+    if find_agent_profile(saved, project.agent_profile) is .Some(prof) {
+        return prof.tools.clone()
+    }
+    []
+}
+
+priv fn start_local_agent_turn(mut app: App, index: u64, binding: ApiBinding, text: str) needs {
     Desktop, std.sys.Env, std.sys.Fs
 } {
-    if run.cancelled {
-        finish_turn(mut project, mut run)
+    let sys_prompt = local_chat_prompt(app, index, binding)
+
+    app.connections[index].local_step = 0
+    app.connections[index].local_max_steps = clamp_u64(binding.max_tool_steps, 1, 120)
+    app.connections[index].local_consecutive_errors = 0
+    app.connections[index].local_pending_calls.clear()
+    app.connections[index].local_active_call_idx = 0
+    app.connections[index].local_tool_buf = ""
+    app.connections[index].local_waiting_approval = false
+    app.connections[index].local_binding_id = binding.id.clone()
+    if app.connections[index].local_messages.is_empty() {
+        app.connections[index].local_messages.push(LocalMessage { role: "system", content: "" })
+    }
+    app.connections[index].local_messages[0].content = move sys_prompt
+    app.connections[index].local_messages.push(LocalMessage { role: "user", content: text.clone() })
+    let limit = binding_context_limit(binding)
+    if app.saved.projects[index].stats.context_limit == 0 || app.saved.projects[index].stats.context_limit == 200000 {
+        app.saved.projects[index].stats.context_limit = limit
+    }
+    if compact_local_messages(mut app.connections[index].local_messages, app.saved.projects[index].stats.context_limit) {
+        append_message(mut app.saved.projects[index], "status", "Context auto-compacted for local model window.")
+    }
+    app.saved.projects[index].running = true
+    app.connections[index].snapshot_phase = "before"
+    if !begin_snapshot(app.saved.projects[index], mut app.connections[index], "before") {
+        dispatch_local_model_step(mut app, index, binding)
+    }
+}
+
+priv fn dispatch_local_model_step(mut app: App, index: u64, binding: ApiBinding) needs {
+    Desktop, std.sys.Env, std.sys.Fs
+} {
+    if app.connections[index].cancelled {
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
-    let ctx_limit = if project.stats.context_limit > 0 { project.stats.context_limit } else { binding_context_limit(binding) }
-    if compact_local_messages(mut run.local_messages, ctx_limit) {
-        append_message(mut project, "status", "Context auto-compacted for local model window.")
+    let ctx_limit = if app.saved.projects[index].stats.context_limit > 0 {
+        app.saved.projects[index].stats.context_limit
+    } else {
+        binding_context_limit(binding)
     }
-    let model = resolve_binding_model(project.model, binding)
-    project.active_model = model.clone()
-    let include_tools = run.local_step < run.local_max_steps
-    let body = encode_local_request_body(model, run.local_messages, include_tools, project.plan_mode, true)
-    if !spawn_openai_stream_request(mut project, mut run, binding, body) {
-        run.failure = true
-        finish_turn(mut project, mut run)
+    if compact_local_messages(mut app.connections[index].local_messages, ctx_limit) {
+        append_message(mut app.saved.projects[index], "status", "Context auto-compacted for local model window.")
+    }
+    let model = resolve_binding_model(app.saved.projects[index].model, binding)
+    app.saved.projects[index].active_model = model.clone()
+    let include_tools = app.connections[index].local_step < app.connections[index].local_max_steps
+    let allowed = active_profile_tools(app.saved, app.saved.projects[index])
+    let body = encode_local_request_body_for(
+        model,
+        app.connections[index].local_messages,
+        include_tools,
+        app.saved.projects[index].plan_mode,
+        true,
+        allowed,
+        true
+    )
+    if !spawn_openai_stream_request(mut app.saved.projects[index], mut app.connections[index], binding, body) {
+        app.connections[index].failure = true
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
     }
 }
 
@@ -428,142 +750,194 @@ priv fn parse_non_stream_openai_response(raw: str, mut run: Connection) -> str {
     ""
 }
 
-priv fn on_local_model_exit(mut project: Project, mut run: Connection, binding: ApiBinding, status: str) needs {
+priv fn on_local_model_exit(mut app: App, index: u64, binding: ApiBinding, status: str) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
-    clean_stage(run.api_req_dir)
-    run.api_req_dir = ""
-    if !run.cancelled && !run.local_sse_had_data && !run.local_sse_raw_fallback.trim().is_empty() {
-        let fallback_text = parse_non_stream_openai_response(run.local_sse_raw_fallback, mut run)
+    clean_stage(app.connections[index].api_req_dir)
+    app.connections[index].api_req_dir = ""
+    if !app.connections[index].cancelled && !app.connections[index].local_sse_had_data && !app.connections[index].local_sse_raw_fallback.trim().is_empty() {
+        let fallback_raw = app.connections[index].local_sse_raw_fallback.clone()
+        let fallback_text = parse_non_stream_openai_response(fallback_raw, mut app.connections[index])
         if !fallback_text.is_empty() {
-            if run.failure {
-                append_message(mut project, "status", fallback_text)
+            if app.connections[index].failure {
+                append_message(mut app.saved.projects[index], "status", fallback_text)
             } else {
-                run.local_sse_text = fallback_text.clone()
-                append_message(mut project, "agent", fallback_text)
+                app.connections[index].local_sse_text = fallback_text.clone()
+                append_message(mut app.saved.projects[index], "agent", fallback_text)
             }
         }
     }
-    if run.local_reported_usage {
-        let prior = run.reported_usage.unwrap_or(TurnUsage {})
-        run.reported_usage = .Some(TurnUsage {
-            input: prior.input + run.local_prompt_tokens,
-            output: prior.output + run.local_completion_tokens,
-            cached: prior.cached + run.local_cached_tokens
+    if app.connections[index].local_reported_usage {
+        let prior = app.connections[index].reported_usage.unwrap_or(TurnUsage {})
+        app.connections[index].reported_usage = .Some(TurnUsage {
+            input: prior.input + app.connections[index].local_prompt_tokens,
+            output: prior.output + app.connections[index].local_completion_tokens,
+            cached: prior.cached + app.connections[index].local_cached_tokens
         })
-        project.stats.context_used = run.local_prompt_tokens + run.local_completion_tokens
+        app.saved.projects[index].stats.context_used = app.connections[index].local_prompt_tokens + app.connections[index].local_completion_tokens
     }
-    if run.cancelled {
-        finish_turn(mut project, mut run)
+    if app.connections[index].cancelled {
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
-    if status != "0" && run.local_sse_text.is_empty() && run.local_sse_tool_calls.is_empty() {
-        run.failure = true
-        append_message(mut project, "status", "Local model request exited ($status). Check that llama-server is running at ${binding.base_url}.")
-        finish_turn(mut project, mut run)
+    if status != "0" && app.connections[index].local_sse_text.is_empty() && app.connections[index].local_sse_tool_calls.is_empty() {
+        app.connections[index].failure = true
+        append_message(mut app.saved.projects[index], "status", "Local model request exited ($status). Check that llama-server is running at ${binding.base_url}.")
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
-    if run.failure {
-        finish_turn(mut project, mut run)
+    if app.connections[index].failure {
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
     if !binding.agentic {
-        if run.local_sse_text.is_empty() {
-            run.failure = true
-            append_message(mut project, "status", "API binding returned an empty reply.")
+        if app.connections[index].local_sse_text.is_empty() {
+            app.connections[index].failure = true
+            append_message(mut app.saved.projects[index], "status", "API binding returned an empty reply.")
         }
-        turn_end(mut project, mut run)
+        turn_end(mut app.saved.projects[index], mut app.connections[index])
         return
     }
 
-    let calls = normalize_local_tool_calls(mut run.local_sse_tool_calls, run.local_step + 1)
-    run.local_sse_tool_calls.clear()
-    run.local_messages.push(LocalMessage {
+    let step_num = app.connections[index].local_step + 1
+    let calls = normalize_local_tool_calls(mut app.connections[index].local_sse_tool_calls, step_num)
+    app.connections[index].local_sse_tool_calls.clear()
+    app.connections[index].local_messages.push(LocalMessage {
         role: "assistant",
-        content: run.local_sse_text.clone(),
+        content: app.connections[index].local_sse_text.clone(),
         tool_calls: calls.clone()
     })
 
     if calls.is_empty() {
-        if run.local_sse_text.is_empty() {
-            append_message(mut project, "status", "Local model ended without output.")
+        if app.connections[index].local_sse_text.is_empty() {
+            append_message(mut app.saved.projects[index], "status", "Local model ended without output.")
         }
-        finish_turn(mut project, mut run)
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
 
-    if run.local_step >= run.local_max_steps {
-        append_message(mut project, "status", "Reached local step limit (${run.local_max_steps}). Stopping tool loop.")
-        finish_turn(mut project, mut run)
+    if app.connections[index].local_step >= app.connections[index].local_max_steps {
+        append_message(mut app.saved.projects[index], "status", "Reached local step limit (${app.connections[index].local_max_steps}). Stopping tool loop.")
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
 
-    run.local_step += 1
-    run.local_pending_calls = move calls
-    run.local_active_call_idx = 0
-    process_next_local_tool(mut project, mut run, binding)
+    app.connections[index].local_step += 1
+    app.connections[index].local_pending_calls = move calls
+    app.connections[index].local_active_call_idx = 0
+    process_next_local_tool(mut app, index, binding)
 }
 
-priv fn process_next_local_tool(mut project: Project, mut run: Connection, binding: ApiBinding) needs {
+priv fn process_next_local_tool(mut app: App, index: u64, binding: ApiBinding) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
-    while run.local_active_call_idx < run.local_pending_calls.len() {
-        if run.cancelled {
-            finish_turn(mut project, mut run)
+    let allowed = active_profile_tools(app.saved, app.saved.projects[index])
+    while app.connections[index].local_active_call_idx < app.connections[index].local_pending_calls.len() {
+        if app.connections[index].cancelled {
+            finish_turn(mut app.saved.projects[index], mut app.connections[index])
             return
         }
-        let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+        let tc = app.connections[index].local_pending_calls[app.connections[index].local_active_call_idx].clone()
         let arg_bytes = std.bytes.of_str(tc.arguments)
         let args = std.json.Cursor.new(arg_bytes)
+        if !tool_allowed(allowed, tc.name) {
+            record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Denied: tool ${tc.name} is not enabled for this agent profile.")
+            app.connections[index].local_active_call_idx += 1
+            continue
+        }
+        if tc.name == "request_folder_access" {
+            let path = local_folder_path(property(args, "path"))
+            let root = app.saved.projects[index].root.clone()
+            let reason = excerpt(property(args, "reason").trim(), 300)
+            if path.is_empty() || reason.is_empty() {
+                record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc,
+                    "Error: provide an existing absolute folder path and a reason.")
+            } else if path == root || app.connections[index].local_read_folders.contains(path) {
+                record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc,
+                    "Read access is already available for $path.")
+            } else {
+                app.connections[index].approvals.push(PendingApproval {
+                    id: "folder-${app.connections[index].local_step}-${app.connections[index].local_active_call_idx}",
+                    method: "local", input: path.clone(),
+                    view: ApprovalView { title: "Allow this chat to read $path?
+Reason: $reason", options: [
+                        Choice { value: "allow-session", label: "Allow for this chat" },
+                        Choice { value: "deny", label: "Deny" }
+                    ] }
+                })
+                app.connections[index].local_waiting_approval = true
+                return
+            }
+            app.connections[index].local_active_call_idx += 1
+            continue
+        }
         if tc.name == "run_command" {
             let cmd = property(args, "command").trim()
-            if project.plan_mode {
-                record_local_tool_result(mut project, mut run, tc, "Error: Plan mode is active; run_command is disabled.")
-                run.local_active_call_idx += 1
+            if app.saved.projects[index].plan_mode {
+                record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: Plan mode is active; run_command is disabled.")
+                app.connections[index].local_active_call_idx += 1
                 continue
             }
             if cmd.is_empty() {
-                record_local_tool_result(mut project, mut run, tc, "Error: command must not be empty.")
-                run.local_active_call_idx += 1
+                record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: command must not be empty.")
+                app.connections[index].local_active_call_idx += 1
                 continue
             }
             let title = "run_command: $cmd"
-            let already_allowed = run.allowed.contains(title) || should_auto_approve(project.access_mode, cmd)
+            let already_allowed = app.connections[index].allowed.contains(title) || should_auto_approve(app.saved.projects[index].access_mode, cmd)
             if !already_allowed {
-                run.approvals.push(PendingApproval {
-                    id: "local-${run.local_step}-${run.local_active_call_idx}",
+                app.connections[index].approvals.push(PendingApproval {
+                    id: "local-${app.connections[index].local_step}-${app.connections[index].local_active_call_idx}",
                     method: "local",
                     input: cmd.clone(),
                     view: allow_session_or_deny(title)
                 })
-                run.local_waiting_approval = true
+                app.connections[index].local_waiting_approval = true
                 return
             }
-            spawn_local_shell_tool(mut project, mut run, tc, cmd)
+            spawn_local_shell_tool(mut app.saved.projects[index], mut app.connections[index], tc, cmd)
             return
         }
+        if tc.name == "delegate_agent" {
+            if app.saved.projects[index].plan_mode {
+                record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Error: Plan mode is active; delegate_agent is disabled.")
+                app.connections[index].local_active_call_idx += 1
+                continue
+            }
+            if spawn_local_delegate_tool(mut app, index, tc, args) {
+                return
+            }
+            app.connections[index].local_active_call_idx += 1
+            continue
+        }
 
-        append_message(mut project, "tool", "${tc.name}: ${excerpt(tc.arguments, 240)}")
+        append_message(mut app.saved.projects[index], "tool", "${tc.name}: ${excerpt(tc.arguments, 240)}")
+        let proj_root = app.saved.projects[index].root.clone()
+        let plan_mode = app.saved.projects[index].plan_mode
+        let agent_slug = app.saved.projects[index].agent_profile.clone()
         let result = match tc.name {
-            "list_files" => local_tool_list_files(project.root, args)
-            "read_file" => local_tool_read_file(project.root, args)
-            "search_code" => local_tool_search_code(project.root, args)
-            "edit_file" => local_tool_edit_file(project.root, args, project.plan_mode)
-            "write_file" => local_tool_write_file(project.root, args, project.plan_mode)
+            "list_files" | "read_file" | "search_code" => local_read_tool(app.connections[index], proj_root, tc.name, args)
+            "load_context" => local_tool_context(proj_root, args, is_local_binding(binding))
+            "edit_file" => local_tool_edit_file(proj_root, args, plan_mode)
+            "write_file" => local_tool_write_file(proj_root, args, plan_mode)
+            "memory_read" => local_tool_memory_read(app.state_root, agent_slug, args)
+            "memory_append" => local_tool_memory_append(app.state_root, agent_slug, args, plan_mode)
+            "memory_replace" => local_tool_memory_replace(app.state_root, agent_slug, args, plan_mode)
+            "post_alert" => local_tool_post_alert(mut app, index, args, plan_mode)
             _ => "Error: unknown tool ${tc.name}."
         }
-        record_local_tool_result(mut project, mut run, tc, result)
-        run.local_active_call_idx += 1
-        if run.local_consecutive_errors >= 4 {
-            append_message(mut project, "status", "Stopped local loop after 4 consecutive tool errors.")
-            run.failure = true
-            finish_turn(mut project, mut run)
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, result)
+        app.connections[index].local_active_call_idx += 1
+        if app.connections[index].local_consecutive_errors >= 4 {
+            append_message(mut app.saved.projects[index], "status", "Stopped local loop after 4 consecutive tool errors.")
+            app.connections[index].failure = true
+            finish_turn(mut app.saved.projects[index], mut app.connections[index])
             return
         }
     }
-    run.local_pending_calls.clear()
-    run.local_active_call_idx = 0
-    dispatch_local_model_step(mut project, mut run, binding)
+    app.connections[index].local_pending_calls.clear()
+    app.connections[index].local_active_call_idx = 0
+    dispatch_local_model_step(mut app, index, binding)
 }
 
 priv fn spawn_local_shell_tool(mut project: Project, mut run: Connection, tc: LocalToolCall, cmd: str) needs { Desktop } {
@@ -592,57 +966,71 @@ priv fn record_local_tool_result(mut project: Project, mut run: Connection, tc: 
     })
 }
 
-priv fn on_local_tool_exit(mut project: Project, mut run: Connection, binding: ApiBinding, status: str) needs {
+priv fn on_local_tool_exit(mut app: App, index: u64, binding: ApiBinding, status: str) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
-    if run.local_active_call_idx >= run.local_pending_calls.len() {
-        dispatch_local_model_step(mut project, mut run, binding)
+    if app.connections[index].local_active_call_idx >= app.connections[index].local_pending_calls.len() {
+        dispatch_local_model_step(mut app, index, binding)
         return
     }
-    let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+    let tc = app.connections[index].local_pending_calls[app.connections[index].local_active_call_idx].clone()
     let arg_bytes = std.bytes.of_str(tc.arguments)
     let cmd = property(std.json.Cursor.new(arg_bytes), "command").trim()
-    let output = run.local_tool_buf.clone()
-    run.local_tool_buf = ""
-    run.checks.push("$cmd (exit $status)\n")
+    let output = app.connections[index].local_tool_buf.clone()
+    app.connections[index].local_tool_buf = ""
+    app.connections[index].checks.push("$cmd (exit $status)\n")
     let summary = "exit=$status\n${excerpt(output, 8000)}"
     if status != "0" {
-        run.local_consecutive_errors += 1
+        app.connections[index].local_consecutive_errors += 1
     } else {
-        run.local_consecutive_errors = 0
+        app.connections[index].local_consecutive_errors = 0
     }
-    append_message(mut project, "tool", excerpt(summary, 4000))
-    run.local_messages.push(LocalMessage {
+    append_message(mut app.saved.projects[index], "tool", excerpt(summary, 4000))
+    app.connections[index].local_messages.push(LocalMessage {
         role: "tool",
         tool_call_id: tc.id.clone(),
         content: move summary
     })
-    run.local_active_call_idx += 1
-    if run.local_consecutive_errors >= 4 {
-        append_message(mut project, "status", "Stopped local loop after 4 consecutive command/tool errors.")
-        run.failure = true
-        finish_turn(mut project, mut run)
+    app.connections[index].local_active_call_idx += 1
+    if app.connections[index].local_consecutive_errors >= 4 {
+        append_message(mut app.saved.projects[index], "status", "Stopped local loop after 4 consecutive command/tool errors.")
+        app.connections[index].failure = true
+        finish_turn(mut app.saved.projects[index], mut app.connections[index])
         return
     }
-    process_next_local_tool(mut project, mut run, binding)
+    process_next_local_tool(mut app, index, binding)
 }
 
-priv fn resume_local_approval(mut project: Project, mut run: Connection, binding: ApiBinding, option: str) needs {
+priv fn resume_local_approval(mut app: App, index: u64, binding: ApiBinding, option: str, approved_path: str) needs {
     Desktop, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
-    run.local_waiting_approval = false
-    if run.local_active_call_idx >= run.local_pending_calls.len() { return }
-    let tc = run.local_pending_calls[run.local_active_call_idx].clone()
+    app.connections[index].local_waiting_approval = false
+    if app.connections[index].local_active_call_idx >= app.connections[index].local_pending_calls.len() { return }
+    let tc = app.connections[index].local_pending_calls[app.connections[index].local_active_call_idx].clone()
     let arg_bytes = std.bytes.of_str(tc.arguments)
-    let cmd = property(std.json.Cursor.new(arg_bytes), "command").trim()
+    let args = std.json.Cursor.new(arg_bytes)
+    if tc.name == "request_folder_access" {
+        let path = local_folder_path(property(args, "path"))
+        let result = if option == "allow-session" && !path.is_empty() && path == approved_path {
+            let _ok = app.connections[index].local_read_folders.insert(path.clone())
+            "Read access granted for $path. For read_file, pass folder=$path and a path relative to it, such as path=README.md. You can also pass folder to list_files and search_code."
+        } else {
+            "Denied: this chat has no access to the requested folder."
+        }
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, result)
+        app.connections[index].local_active_call_idx += 1
+        process_next_local_tool(mut app, index, binding)
+        return
+    }
+    let cmd = property(args, "command").trim()
     if option == "allow" || option == "allow-session" {
         if option == "allow-session" {
-            let _ok = run.allowed.insert("run_command: $cmd")
+            let _ok = app.connections[index].allowed.insert("run_command: $cmd")
         }
-        spawn_local_shell_tool(mut project, mut run, tc, cmd)
+        spawn_local_shell_tool(mut app.saved.projects[index], mut app.connections[index], tc, cmd)
     } else {
-        record_local_tool_result(mut project, mut run, tc, "Denied: command was rejected by user policy.")
-        run.local_active_call_idx += 1
-        process_next_local_tool(mut project, mut run, binding)
+        record_local_tool_result(mut app.saved.projects[index], mut app.connections[index], tc, "Denied: command was rejected by user policy.")
+        app.connections[index].local_active_call_idx += 1
+        process_next_local_tool(mut app, index, binding)
     }
 }

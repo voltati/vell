@@ -40,6 +40,7 @@ pub fn main() -> u8 {
         clean_stage(app.plugin_import_dir)
         clean_stage(app.skill.stage_root)
         clean_stage(app.plugin.stage_root)
+        clean_stage(app.agent_gen_req_dir)
         for run in app.connections {
             clean_stage(run.snapshot_dir)
             clean_stage(run.explain_dir)
@@ -63,6 +64,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
             emit_models(app.catalogs, "antigravity")
             emit_models(app.catalogs, "gemini")
             emit_models(app.catalogs, "opencode")
+            emit_agents_snapshot(app)
             if selected(app) is .Some(index) {
                 let provider = app.saved.projects[index].provider.clone()
                 refresh_models(mut app, provider)
@@ -75,15 +77,31 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "chooseSkillFile" => Desktop.choose(std.bytes.of_str("skillFile"))
         "chooseSkillFolder" => Desktop.choose(std.bytes.of_str("skillFolder"))
         "choosePluginFolder" => Desktop.choose(std.bytes.of_str("pluginFolder"))
+        "chooseSoulFile" => Desktop.choose(std.bytes.of_str("soulFile"))
+        "chooseSoulFolder" => Desktop.choose(std.bytes.of_str("soulFolder"))
         "chosen" => {
             match key {
                 "project" => open_project(mut app, data)
                 "skillFile" => import_local(mut app, data, false)
                 "skillFolder" => import_local(mut app, data, true)
                 "pluginFolder" => import_local_plugin(mut app, data)
+                "soulFile" => import_agent_from_path(mut app, data, false)
+                "soulFolder" => import_agent_from_path(mut app, data, true)
                 _ => {}
             }
         }
+        "agentsState" => emit_agents_snapshot(app)
+        "agentSave" => save_agent_profile(mut app, request)
+        "agentDelete" => delete_agent_profile(mut app, key)
+        "agentDuplicate" => duplicate_agent_profile(mut app, key)
+        "agentGenerate" => start_ai_agent_creator(mut app, request)
+        "agentImportPath" => import_agent_from_path(mut app, data, false)
+        "agentGlobalSave" => save_global_agent_docs(mut app, request)
+        "assistantSave" => save_assistant_config(mut app, request)
+        "assistantPollNow" => assistant_poll_now(mut app, data, request.u64_or("epoch", 0) ?? 0, true)
+        "assistantBrief" => request_assistant_brief(mut app, data, property(request, "now"))
+        "alertRead" => mark_alert_read(mut app, key, data == "all")
+        "alertDelete" => delete_assistant_alert(mut app, key, data == "all")
         "saveBinding" => save_binding(mut app, request)
         "deleteBinding" => delete_binding(mut app, key)
         "saveAutomation" => save_automation(mut app, request)
@@ -96,7 +114,11 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "contextShow" | "contextPreview" | "contextUse" | "contextClear" | "contextExport" |
         "contextSkipImage" | "contextIncludeImage" => context_action(mut app, op, data)
         "focus" => app.focused = data == "1"
-        "tick" => run_due_automations(mut app, data, request.u64_or("epoch", 0) ?? 0)
+        "tick" => {
+            let epoch = request.u64_or("epoch", 0) ?? 0
+            run_due_automations(mut app, data, epoch)
+            assistant_poll_now(mut app, data, epoch, false)
+        }
         "previewAnimation" => {
             let spec = parse_animation_spec(request)
             let out = build_animation(spec, app.saved.prefs.reduce_motion)
@@ -226,6 +248,60 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 reset_agent(mut app.saved.projects[index], mut app.connections[index])
                 notice("Environment set to ${app.saved.projects[index].env_mode}.")
             }
+        }
+        "chatSetAgent" => {
+            bind_chat_agent_profile(mut app, index, data)
+            return
+        }
+        "agentLaunchSubagent" => {
+            let slug = property(request, "slug")
+            let task = property(request, "task")
+            let chosen_provider = property(request, "provider")
+            if find_agent_profile(app.saved, slug) is .Some(prof) {
+                let use_prov = if !chosen_provider.is_empty() && is_provider(chosen_provider) {
+                    chosen_provider
+                } else {
+                    prof.provider.clone()
+                }
+                spawn_subagent_direct(mut app, index, SubagentLaunch {
+                    role: prof.name.clone(),
+                    provider: move use_prov,
+                    model: prof.model.clone(),
+                    prompt: if task.trim().is_empty() { prof.summary.clone() } else { move task },
+                    agent_profile: prof.slug.clone()
+                })
+                persist(app)
+                render(app)
+                notice("Launched ${prof.name} sub-agent.")
+            } else {
+                notice("Agent profile not found.")
+            }
+            return
+        }
+        "alertRunInChat" => {
+            let aid = property(request, "id")
+            let target_slug = property(request, "agent_slug")
+            let found_alert: Option<AssistantAlert> = .None
+            for alert in app.saved.alerts {
+                if alert.id == aid {
+                    found_alert = .Some(alert.clone())
+                    break
+                }
+            }
+            if found_alert is .Some(alert) {
+                mark_alert_read(mut app, aid, false)
+                let use_slug = if !target_slug.is_empty() { target_slug } else { alert.agent_slug.clone() }
+                if !use_slug.is_empty() && !app.saved.projects[index].running && app.saved.projects[index].agent_profile != use_slug {
+                    bind_chat_agent_profile(mut app, index, use_slug)
+                }
+                let prompt = if !alert.suggested_prompt.is_empty() {
+                    "${alert.suggested_prompt}\n\nContext (${alert.title}):\n${excerpt(alert.summary, 1500)}"
+                } else {
+                    "Investigate this assistant alert (${alert.title}):\n${excerpt(alert.summary, 1500)}"
+                }
+                submit_prompt(mut app, index, prompt, "")
+            }
+            return
         }
         "newSession" => {
             if !app.saved.projects[index].running {
@@ -488,13 +564,18 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             if !req_id.is_empty() && !matches_approval(app.saved.projects[index], app.connections[index], chat_id(app.saved.projects[index]), req_id) {
                 return
             }
-            let is_local_approval = if app.connections[index].approvals.get_view(0) is .Some(next) { next.method == "local" } else { false }
+            let pending = app.connections[index].approvals.get_cloned(0)
+            let is_local_approval = if pending is .Some(next) { next.method == "local" } else { false }
+            let approved_path = if pending is .Some(next) {
+                if ![choice.value.clone() for choice in next.view.options].contains(data) { return }
+                next.input.clone()
+            } else { "" }
             let building = data == "allow" && app.saved.projects[index].plan_mode &&
                 if app.connections[index].approvals.get_view(0) is .Some(next) { next.view.title == plan_title() } else { false }
             answer_approval(app.saved.projects[index], mut app.connections[index], data)
             if is_local_approval {
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
-                    resume_local_approval(mut app.saved.projects[index], mut app.connections[index], binding, data)
+                    resume_local_approval(mut app, index, binding, data, approved_path)
                 }
             } else {
                 maybe_auto_approve(app.saved.projects[index], mut app.connections[index])
@@ -757,6 +838,22 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         voice_event(mut app, path, op, data)
         return
     }
+    if kind == "agentgen" {
+        on_agent_gen_event(mut app, path, op, data)
+        return
+    }
+    if kind == "asstpoll" {
+        on_assistant_poll_event(mut app, path, op, data)
+        return
+    }
+    if kind == "assttriage" {
+        on_assistant_triage_event(mut app, path, op, data)
+        return
+    }
+    if kind == "delegate" {
+        on_delegate_event(mut app, path, op, data)
+        return
+    }
     if kind == "snapshot" {
         if op != "childExit" { return }
         let first = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
@@ -777,7 +874,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
                     app.connections[index].before_paths = move snapshot.known
                     app.connections[index].complete_snapshot = snapshot.complete
                     app.connections[index].skipped_source = snapshot.skipped
-                    dispatch_local_model_step(mut app.saved.projects[index], mut app.connections[index], binding)
+                    dispatch_local_model_step(mut app, index, binding)
                 } else {
                     app.connections[index].failure = true
                     turn_end(mut app.saved.projects[index], mut app.connections[index])
@@ -936,7 +1033,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             }
             if op == "childExit" {
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
-                    on_local_tool_exit(mut app.saved.projects[index], mut app.connections[index], binding, data)
+                    on_local_tool_exit(mut app, index, binding, data)
                 } else {
                     app.connections[index].failure = true
                     finish_turn(mut app.saved.projects[index], mut app.connections[index])
@@ -966,7 +1063,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             if op == "childExit" {
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
                     if binding.protocol == "openai" {
-                        on_local_model_exit(mut app.saved.projects[index], mut app.connections[index], binding, data)
+                        on_local_model_exit(mut app, index, binding, data)
                         if !app.saved.projects[index].running { drain_turns(mut app) }
                     } else {
                         clean_stage(app.connections[index].api_req_dir)

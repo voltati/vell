@@ -184,6 +184,7 @@ priv struct Project {
     checkpoints: Vec<CheckpointMeta> = []
     env_mode: str = "local"
     cloud_host: str = ""
+    agent_profile: str = ""
 }
 
 @derive(std.Json)
@@ -232,6 +233,7 @@ priv struct Automation {
     access_mode: str = "ask-vulnerable"
     last_report_path: str = ""
     last_branch: str = ""
+    agent_profile: str = ""
 }
 
 @derive(std.Json)
@@ -258,6 +260,9 @@ priv struct Saved {
     refs: Vec<ReferenceAsset> = []
     animations: Vec<AnimationSpec> = []
     usage_plan: UsagePlan = UsagePlan {}
+    agent_profiles: Vec<AgentProfile> = []
+    assistant: AssistantConfig = AssistantConfig {}
+    alerts: Vec<AssistantAlert> = []
 }
 
 @derive(std.Json)
@@ -348,6 +353,8 @@ priv struct Connection {
     local_reported_usage: bool = false
     local_binding_id: str = ""
     local_waiting_approval: bool = false
+    local_read_folders: Set<str> = Set.new()
+    pending_system_prompt: str = ""
 }
 
 priv struct SkillDraft {
@@ -418,6 +425,21 @@ priv struct App {
     notify_seq: u64 = 0
     history_seq: u64 = 0
     motion: MotionState = MotionState {}
+    agent_gen_buf: str = ""
+    agent_gen_active: bool = false
+    agent_gen_provider: str = ""
+    agent_gen_req_dir: str = ""
+    assistant_last_epoch: u64 = 0
+    assistant_last_brief_day: str = ""
+    assistant_poll_bufs: Map<str, str> = Map.new()
+    assistant_poll_meta: Map<str, str> = Map.new()
+    assistant_triage_bufs: Map<str, str> = Map.new()
+    assistant_triage_dirs: Map<str, str> = Map.new()
+    assistant_triage_meta: Map<str, PendingAlertTriage> = Map.new()
+    assistant_seq: u64 = 0
+    delegate_seq: u64 = 0
+    delegate_bufs: Map<str, str> = Map.new()
+    delegate_meta: Map<str, PendingDelegate> = Map.new()
 }
 
 priv fn clamp_u64(value: u64, lo: u64, hi: u64) -> u64 {
@@ -707,6 +729,7 @@ priv fn open_app(directory: str) -> App needs { Desktop, std.sys.Fs } {
     let content = std.sys.Fs.read_text(file) ?? ""
     let state = std.json.decode<Saved>(content) ?? Saved {}
     clamp_prefs(mut state.prefs)
+    ensure_agent_store(directory, mut state.agent_profiles)
     let connections: Vec<Connection> = []
     for project in mut state.projects {
         if project.id.is_empty() { project.id = project.root.clone() }
@@ -1209,7 +1232,8 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
         verify_cmd: move verify_cmd,
         max_retries: max_retries,
         timeout_sec: timeout_sec,
-        access_mode: move access_mode
+        access_mode: move access_mode,
+        agent_profile: sanitize_setting(property(request, "agent_profile"), 48)
     }
     for i in 0..app.saved.automations.len() {
         if app.saved.automations[i].id == id {
@@ -1255,7 +1279,7 @@ priv fn delete_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     notice("Automation deleted.")
 }
 
-priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
+priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
     let found: Option<u64> = .None
     for i in 0..app.saved.automations.len() {
         if app.saved.automations[i].id == id {
@@ -1273,16 +1297,26 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         app.state_root.clone()
     }
     let use_runner = auto.provider.starts_with("api:") || auto.use_worktree || !auto.verify_cmd.is_empty()
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let prof_opt = find_agent_profile(app.saved, auto.agent_profile)
+    let soul_block = if !auto.agent_profile.is_empty() {
+        assemble_agent_prompt(app.state_root, cwd, home, prof_opt, true)
+    } else { "" }
+    let effective_prompt = if !soul_block.is_empty() { "$soul_block\n${auto.prompt}" } else { auto.prompt.clone() }
     let args: Vec<str> = if use_runner {
         persist(app)
         ["/proc/self/exe", "--run-automation", auto.id.clone(), app.state_root.clone()]
     } else {
         match auto.provider {
-            "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "opencode" => ["opencode", "run", auto.prompt.clone()]
-            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
+            "claude" => if !soul_block.is_empty() {
+                ["claude", "-p", auto.prompt.clone(), "--append-system-prompt", soul_block.clone(), "--output-format", "text"]
+            } else {
+                ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
+            }
+            "gemini" => ["gemini", "-p", effective_prompt.clone(), "--output-format", "text"]
+            "antigravity" => ["agy", "-p", effective_prompt.clone(), "--output-format", "text"]
+            "opencode" => ["opencode", "run", effective_prompt.clone()]
+            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", effective_prompt.clone()]
         }
     }
     if !use_runner && !auto.model.is_empty() {
@@ -1481,6 +1515,7 @@ priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop, 
     clean_stage(run.api_req_dir)
     run.api_req_dir = ""
     run.local_messages.clear()
+    run.local_read_folders.clear()
     run.local_step = 0
     run.local_pending_calls.clear()
     run.local_active_call_idx = 0

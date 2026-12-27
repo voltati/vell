@@ -43,6 +43,7 @@ static guint preview_retry;
 static unsigned preview_attempts;
 static bool preview_load_failed;
 static bool closed;
+static GSubprocess *artery_picker;
 static int state_lock = -1;
 static char *view_directory;
 
@@ -295,11 +296,11 @@ void bw_preview(const char *url, size_t length) {
     webkit_web_view_load_uri(preview_view, address);
 }
 
-void bw_choose(const char *purpose, size_t length) {
-    g_autofree char *key = copy_text(purpose, length);
-    bool folder = strcmp(key, "skillFile") != 0;
+static void choose_gtk(const char *key) {
+    bool folder = strcmp(key, "skillFile") != 0 && strcmp(key, "soulFile") != 0;
+    const char *title = strcmp(key, "soulFile") == 0 ? "Choose SOUL.md" : (folder ? "Choose a folder" : "Choose SKILL.md");
     GtkWidget *picker = gtk_file_chooser_dialog_new(
-        folder ? "Choose a folder" : "Choose SKILL.md",
+        title,
         GTK_WINDOW(window), folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN,
         "Cancel", GTK_RESPONSE_CANCEL, "Choose", GTK_RESPONSE_ACCEPT, NULL);
     if (gtk_dialog_run(GTK_DIALOG(picker)) == GTK_RESPONSE_ACCEPT) {
@@ -307,6 +308,46 @@ void bw_choose(const char *purpose, size_t length) {
         if (path) event("chosen", key, path, strlen(path));
     }
     gtk_widget_destroy(picker);
+}
+
+static void artery_chosen(GObject *source, GAsyncResult *result, gpointer data) {
+    GSubprocess *process = G_SUBPROCESS(source);
+    g_autofree char *key = data;
+    g_autoptr(GBytes) output = NULL;
+    bool ok = g_subprocess_communicate_finish(process, result, &output, NULL, NULL);
+    g_clear_object(&artery_picker);
+    if (closed) return;
+    if (ok && g_subprocess_get_successful(process)) {
+        gsize size = 0;
+        const char *path = g_bytes_get_data(output, &size);
+        if (size > 1 && path[size - 1] == '\0' && !memchr(path, '\0', size - 1) &&
+            g_path_is_absolute(path) && g_utf8_validate(path, size - 1, NULL)) {
+            event("chosen", key, path, size - 1);
+            return;
+        }
+    }
+    if (ok && g_subprocess_get_if_exited(process) && g_subprocess_get_exit_status(process) == 1) return;
+    choose_gtk(key);
+}
+
+void bw_choose(const char *purpose, size_t length) {
+    if (artery_picker) return;
+    g_autofree char *key = copy_text(purpose, length);
+    g_autofree char *launcher = g_build_filename(g_get_home_dir(), ".local", "bin", "artery", NULL);
+    // An opt-in marker also keeps this compatible with older installed Artery builds.
+    g_autofree char *marker = g_build_filename(g_get_user_data_dir(), "artery", "picker-v1", NULL);
+    if (g_file_test(marker, G_FILE_TEST_IS_REGULAR)) {
+        bool folder = strcmp(key, "skillFile") != 0 && strcmp(key, "soulFile") != 0;
+        const char *title = strcmp(key, "soulFile") == 0 ? "Choose SOUL.md" : (folder ? "Choose a folder" : "Choose SKILL.md");
+        const char *argv[] = { launcher, folder ? "--pick-folder" : "--pick-file", g_get_home_dir(),
+                               title, "Choose", "", "0", NULL };
+        artery_picker = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL);
+        if (artery_picker) {
+            g_subprocess_communicate_async(artery_picker, NULL, NULL, artery_chosen, g_steal_pointer(&key));
+            return;
+        }
+    }
+    choose_gtk(key);
 }
 
 static void deliver(Child *child, int fd, const char *data, size_t length) {
@@ -536,6 +577,8 @@ int32_t bw_kind(const char *path, size_t length) {
 }
 
 void bw_shutdown(void) {
+    closed = true;
+    if (artery_picker) g_subprocess_force_exit(artery_picker);
     if (!children) return;
     web_stop();
     g_clear_pointer(&view_directory, g_free);

@@ -108,6 +108,9 @@
           <section class="conversation" aria-label="Conversation">
             <div class="section-head">
               <h2 id="conversation-title">Conversation</h2>
+              <select id="chat-agent-select" class="agent-select" aria-label="Active agent profile for this chat" title="Bind chat to an Agent Profile (SOUL.md + MEMORY.md)">
+                <option value="">Agent: Global SOUL</option>
+              </select>
               <span id="active-model-badge" class="badge" hidden></span>
               <select id="fork-select" class="fork-select" aria-label="Switch conversation branch" hidden></select>
               <button type="button" id="workbar-terminal" aria-expanded="false" aria-controls="terminal-panel" title="Toggle terminal (Ctrl+`)">Terminal</button>
@@ -204,6 +207,7 @@
             <div id="inspection-tabs" class="tabs" role="tablist" aria-label="Project output">
               <button type="button" id="tab-changes" class="tab selected" role="tab" aria-selected="true" aria-controls="pane-changes" tabindex="0" data-tab="changes">Changes</button>
               <button type="button" id="tab-code" class="tab" role="tab" aria-selected="false" aria-controls="pane-code" tabindex="-1" data-tab="code">Code</button>
+              <button type="button" id="tab-agents" class="tab" role="tab" aria-selected="false" aria-controls="pane-agents" tabindex="-1" data-tab="agents">Agents</button>
               <button type="button" id="tab-swarm" class="tab" role="tab" aria-selected="false" aria-controls="pane-swarm" tabindex="-1" data-tab="swarm" data-more hidden>Swarm</button>
               <button type="button" id="tab-automations" class="tab" role="tab" aria-selected="false" aria-controls="pane-automations" tabindex="-1" data-tab="automations">Automations</button>
               <button type="button" id="tab-refs" class="tab" role="tab" aria-selected="false" aria-controls="pane-refs" tabindex="-1" data-tab="refs" data-more hidden>Refs</button>
@@ -292,6 +296,157 @@
               <div id="source" class="code-view" tabindex="0" role="region" aria-label="File contents"></div>
               <textarea id="source-editor" class="source-editor" spellcheck="false" aria-label="Edit file contents" hidden></textarea>
             </div>
+            <div id="pane-agents" class="pane scroll" role="tabpanel" aria-labelledby="tab-agents" hidden>
+              <div class="agents-subnav" role="tablist" aria-label="Agents workspace views">
+                <button type="button" id="agents-sub-inbox" class="subtab selected" data-sub="inbox" role="tab" aria-selected="true">Assistant Inbox</button>
+                <button type="button" id="agents-sub-profiles" class="subtab" data-sub="profiles" role="tab" aria-selected="false">Profiles &amp; Creators</button>
+                <button type="button" id="agents-sub-watchers" class="subtab" data-sub="watchers" role="tab" aria-selected="false">Watchers</button>
+                <span id="agents-watch-status" class="muted agents-status"></span>
+              </div>
+
+              <section id="agents-view-inbox" class="agents-section stack" aria-label="Proactive assistant inbox">
+                <div class="inline agents-bar">
+                  <button type="button" id="asst-poll-now" class="primary">Check GitHub now</button>
+                  <button type="button" id="asst-brief-now">Daily brief</button>
+                  <button type="button" id="asst-mark-all" class="ghost">Mark all read</button>
+                  <button type="button" id="asst-clear-all" class="ghost">Clear</button>
+                </div>
+                <form id="asst-ask-form" class="inline agents-ask">
+                  <input id="asst-ask-input" aria-label="Ask personal assistant" placeholder="Ask assistant about GitHub pushes, PRs, overnight runs, or priorities…" maxlength="500">
+                  <button type="submit">Ask</button>
+                </form>
+                <div id="asst-inbox-list" class="card-list"></div>
+              </section>
+
+              <section id="agents-view-profiles" class="agents-section stack" aria-label="Agent creators and profiles" hidden>
+                <div class="creator-switch inline" role="tablist" aria-label="Agent creator mode">
+                  <button type="button" class="subtab selected" data-creator="studio" role="tab" aria-selected="true">Manual Studio</button>
+                  <button type="button" class="subtab" data-creator="ai" role="tab" aria-selected="false">AI Builder (Dots)</button>
+                  <button type="button" class="subtab" data-creator="import" role="tab" aria-selected="false">Clone &amp; Import</button>
+                </div>
+
+                <form id="agent-ai-form" class="card-form stack" hidden>
+                  <p class="muted">Describe the agent or personal assistant you want. Bloodline drafts its profile and <code>SOUL.md</code> with any native or external CLI provider.</p>
+                  <div class="inline">
+                    <select id="agent-ai-provider" aria-label="Provider for AI agent creator"></select>
+                    <input id="agent-ai-model" aria-label="Optional model override" placeholder="Model override (optional)" maxlength="128">
+                  </div>
+                  <textarea id="agent-ai-brief" rows="3" aria-label="Agent description" placeholder="e.g. Create a ruthless Rust/Blood reviewer dot that checks diffs for security flaws and posts critical alerts…" required></textarea>
+                  <div class="inline">
+                    <button type="submit" id="agent-ai-submit" class="primary">Draft agent with AI</button>
+                    <span id="agent-ai-status" class="muted"></span>
+                  </div>
+                </form>
+
+                <div id="agent-import-box" class="card-form stack" hidden>
+                  <p class="muted">Import an existing <code>SOUL.md</code> file or a Hermes profile directory (<code>~/.hermes/profiles/&lt;name&gt;</code> with <code>SOUL.md</code> / <code>MEMORY.md</code>).</p>
+                  <div class="inline">
+                    <button type="button" id="agent-pick-soul-file" class="primary">Choose SOUL.md…</button>
+                    <button type="button" id="agent-pick-soul-folder">Choose Profile Folder…</button>
+                  </div>
+                  <form id="agent-import-path-form" class="inline">
+                    <input id="agent-import-path" aria-label="Path to SOUL.md or profile folder" placeholder="/home/user/.hermes/profiles/default or /path/to/SOUL.md">
+                    <button type="submit">Import path</button>
+                  </form>
+                </div>
+
+                <form id="agent-studio-form" class="card-form stack">
+                  <div class="inline">
+                    <input id="agent-name" aria-label="Agent name" placeholder="Agent name (e.g. GitHub Sentinel)" maxlength="64" required>
+                    <input id="agent-slug" aria-label="Agent slug" placeholder="slug (auto)" maxlength="48">
+                    <input id="agent-role" aria-label="Agent role" placeholder="Role title" maxlength="64">
+                  </div>
+                  <input id="agent-summary" aria-label="Agent summary" placeholder="Short mission summary…" maxlength="400">
+                  <div class="inline">
+                    <select id="agent-provider" aria-label="Agent default provider"></select>
+                    <input id="agent-model" aria-label="Agent default model" placeholder="Model (optional)" maxlength="128">
+                    <select id="agent-access" aria-label="Agent access mode">
+                      <option value="ask-vulnerable">Ask sensitive</option>
+                      <option value="ask-all">Ask all</option>
+                      <option value="full">Full access</option>
+                    </select>
+                  </div>
+                  <div class="inline">
+                    <input id="agent-skills" aria-label="Bound skill names (comma separated)" placeholder="Skills: blood-coding, security-audit (comma-separated)">
+                    <label class="inline"><input type="checkbox" id="agent-is-assistant"> Assistant profile</label>
+                  </div>
+                  <fieldset class="tool-grid">
+                    <legend>Native tool allowlist</legend>
+                    <div id="agent-tools-list" class="tool-checks"></div>
+                  </fieldset>
+                  <div class="inline soul-head">
+                    <label for="agent-soul"><strong>SOUL.md</strong> (slot #1 identity, tone, rules, boundaries)</label>
+                    <button type="button" id="agent-soul-template" class="ghost">Insert template</button>
+                  </div>
+                  <textarea id="agent-soul" rows="8" class="code-textarea" aria-label="Agent SOUL.md content" placeholder="# SOUL.md — Agent Name"></textarea>
+                  <details id="agent-memory-details" class="agent-details">
+                    <summary><strong>MEMORY.md</strong> (persistent per-agent memory)</summary>
+                    <textarea id="agent-memory" rows="5" class="code-textarea" aria-label="Agent MEMORY.md content"></textarea>
+                  </details>
+                  <div class="inline">
+                    <button type="submit" class="primary">Save agent profile</button>
+                    <button type="button" id="agent-form-reset" class="ghost">New blank</button>
+                    <span id="agent-file-paths" class="muted"></span>
+                  </div>
+                </form>
+
+                <div class="agents-roster-head inline">
+                  <h3>Saved Agents</h3>
+                  <span id="agents-count" class="muted"></span>
+                </div>
+                <div id="agents-roster" class="card-list"></div>
+
+                <details id="agent-global-docs" class="agent-details">
+                  <summary><strong>Global SOUL.md &amp; USER.md</strong> (shared across all agents)</summary>
+                  <form id="agent-global-form" class="stack">
+                    <label for="global-user-md">USER.md (operator profile &amp; preferences)</label>
+                    <textarea id="global-user-md" rows="5" class="code-textarea" aria-label="Global USER.md"></textarea>
+                    <label for="global-soul-md">Global fallback SOUL.md</label>
+                    <textarea id="global-soul-md" rows="6" class="code-textarea" aria-label="Global fallback SOUL.md"></textarea>
+                    <div class="inline">
+                      <button type="submit" class="primary">Save Global Docs</button>
+                      <span id="global-docs-path" class="muted"></span>
+                    </div>
+                  </form>
+                </details>
+              </section>
+
+              <section id="agents-view-watchers" class="agents-section stack" aria-label="Proactive assistant watchers" hidden>
+                <form id="asst-config-form" class="card-form stack">
+                  <div class="inline">
+                    <label class="inline"><input type="checkbox" id="asst-enabled" checked> Proactive assistant enabled</label>
+                    <label class="inline"><input type="checkbox" id="asst-ai-summarize" checked> Summarize alerts with SOUL.md</label>
+                    <label class="inline"><input type="checkbox" id="asst-notify-desktop" checked> Desktop notifications</label>
+                  </div>
+                  <div class="inline">
+                    <select id="asst-agent-slug" aria-label="Assigned assistant profile"></select>
+                    <select id="asst-provider" aria-label="Assistant provider override"></select>
+                    <input id="asst-model" aria-label="Assistant model override" placeholder="Model override (optional)" maxlength="128">
+                  </div>
+                  <div class="inline">
+                    <label class="inline">Poll every
+                      <input id="asst-poll-minutes" type="number" min="5" max="240" value="10" aria-label="Poll interval in minutes">
+                      min
+                    </label>
+                    <label class="inline">Daily brief
+                      <input id="asst-brief-time" aria-label="Daily brief time HH:MM" placeholder="09:00" maxlength="5" value="09:00">
+                    </label>
+                  </div>
+                  <div class="inline watcher-toggles">
+                    <label class="inline"><input type="checkbox" id="asst-watch-pushes" checked> GitHub pushes</label>
+                    <label class="inline"><input type="checkbox" id="asst-watch-prs" checked> GitHub PRs</label>
+                    <label class="inline"><input type="checkbox" id="asst-watch-notifs" checked> GitHub notifications</label>
+                    <label class="inline"><input type="checkbox" id="asst-watch-local" checked> Overnight &amp; Scout reports</label>
+                  </div>
+                  <label for="asst-watched-repos">Extra watched GitHub repos (<code>owner/repo</code>, one per line — open project remotes are auto-included)</label>
+                  <textarea id="asst-watched-repos" rows="4" class="code-textarea" placeholder="owner/repo&#10;org/another-repo"></textarea>
+                  <div class="inline">
+                    <button type="submit" class="primary">Save watcher settings</button>
+                    <button type="button" id="asst-test-poll">Poll now</button>
+                  </div>
+                </form>
+              </section>
+            </div>
             <div id="pane-swarm" class="pane scroll" role="tabpanel" aria-labelledby="tab-swarm" hidden>
               <div class="swarm-head">
                 <span class="muted">Coordinator &amp; parallel sub-agents</span>
@@ -338,6 +493,9 @@
                     <option value="antigravity">Antigravity</option>
                     <option value="gemini">Gemini CLI</option>
                     <option value="opencode">OpenCode</option>
+                  </select>
+                  <select id="auto-agent-profile" aria-label="Automation agent profile">
+                    <option value="">Profile: Default</option>
                   </select>
                   <input id="auto-model" aria-label="Automation model override" placeholder="Model (optional)" maxlength="128">
                 </div>

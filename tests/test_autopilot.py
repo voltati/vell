@@ -43,6 +43,9 @@ class AutopilotTest(unittest.TestCase):
             def do_POST(self):
                 requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 message = replies.pop(0) if replies else says("Nothing more to do.")
+                if message is None:  # the server died while answering
+                    self.close_connection = True
+                    return
                 self.reply({"choices": [{"message": dict(message, role="assistant")}], "usage": {}})
 
             def log_message(self, *args):
@@ -89,7 +92,17 @@ class AutopilotTest(unittest.TestCase):
         review = requests[2]["messages"][-1]
         self.assertEqual(review["role"], "user")
         self.assertIn(TASK, review["content"])
+        # A reviewer that still remembers writing the code tests only what it already thought of.
+        self.assertEqual([m["role"] for m in requests[2]["messages"]], ["system", "user"])
+        self.assertIn("git diff ", review["content"])
         self.assertIn("reviewed.txt", files)
+
+    def test_a_request_the_server_dropped_is_sent_again_once_it_answers(self):
+        run, requests, files = self.run_autopilot(
+            [None, writes("done.txt", "finished"), says("Done."), says("Checked.")], "test -f done.txt")
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(requests[0]["messages"], requests[1]["messages"])
+        self.assertIn("done.txt", files)
 
     def test_a_run_that_changed_nothing_is_not_reviewed(self):
         run, requests, _ = self.run_autopilot([says("No change needed.")], "true")

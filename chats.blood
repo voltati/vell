@@ -67,6 +67,7 @@ priv fn create_chat(mut app: App, owner: str, category: str, branch: str) needs 
         checkout: checkout_root(root), capabilities: provider_capabilities(source.provider),
         root: move root, id: id.clone(), parent: owner.clone(), title: "Chat $number", category: move chosen,
         provider: source.provider.clone(), model: source.model.clone(), effort: source.effort.clone(),
+        agent_profile: source.agent_profile.clone(),
         access_mode: source.access_mode.clone(), env_mode: source.env_mode.clone(),
         cloud_host: source.cloud_host.clone(), is_blood: source.is_blood, mcp_off: source.mcp_off.clone()
     })

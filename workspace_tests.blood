@@ -893,3 +893,170 @@ test "a local run is told to stop reading and to watch its step budget" {
     assert local_looking_count(4, "run_command", "cd app && blood test 2>&1 | head") == 0
     assert local_looking_count(4, "edit_file", "") == 0
 }
+
+test "a local run is told how its work is checked" {
+    assert local_task_message("Fix it", "") == "Fix it"
+    let told = local_task_message("Fix it", "blood test x.blood")
+    assert told.starts_with("Fix it\n\n")
+    assert told.contains("`blood test x.blood`")
+    assert told.contains("Change only files the task needs")
+}
+
+test "agent slugs reject path traversal and slugify normalizes names" {
+    assert valid_agent_slug("assistant")
+    assert valid_agent_slug("github_sentinel-2")
+    assert !valid_agent_slug("")
+    assert !valid_agent_slug("../escape")
+    assert !valid_agent_slug("a/b")
+    assert !valid_agent_slug("-leading")
+    assert !valid_agent_slug("double--dash")
+    assert slugify_agent_name("GitHub Sentinel #1!") == "github-sentinel-1"
+    assert slugify_agent_name("   ") == "agent"
+}
+
+test "agent store seeds SOUL.md, USER.md, MEMORY.md and assembles slot-ordered prompt" {
+    provide { std.sys.MemFs } {
+        let profiles: Vec<AgentProfile> = []
+        ensure_agent_store("/state", mut profiles)
+        assert profiles.len() >= 2
+        assert profiles[0].slug == "assistant"
+        assert profiles[0].is_assistant
+        assert std.sys.Fs.exists("/state/agents/SOUL.md")?
+        assert std.sys.Fs.exists("/state/agents/USER.md")?
+        assert std.sys.Fs.exists("/state/agents/assistant/SOUL.md")?
+        assert std.sys.Fs.exists("/state/agents/assistant/MEMORY.md")?
+
+        std.sys.Fs.make_dir_all("/proj/.bloodline")?
+        std.sys.write_text("/proj/.bloodline/SOUL.md", "Project local soul rule")?
+        std.sys.write_text("/proj/AGENTS.md", "Run blood check before commit")?
+
+        let native_prompt = assemble_agent_prompt("/state", "/proj", "/home/u", .Some(profiles[0].clone()), false)
+        assert native_prompt.contains("<bloodline-soul")
+        assert native_prompt.contains("Personal Assistant")
+        assert native_prompt.contains("<project-soul>")
+        assert native_prompt.contains("Project local soul rule")
+        assert native_prompt.contains("<bloodline-user>")
+        assert native_prompt.contains("<bloodline-memory")
+        assert native_prompt.contains("memory_append")
+        assert native_prompt.contains("<project-agents-md>")
+
+        let cli_prompt = assemble_agent_prompt("/state", "/proj", "/home/u", .Some(profiles[0].clone()), true)
+        assert cli_prompt.contains("/state/agents/assistant/MEMORY.md")
+        assert !cli_prompt.contains("<project-agents-md>")
+    }
+}
+
+test "native memory tools read, append, and replace safely within profile scope" {
+    provide { std.sys.MemFs } {
+        let profiles: Vec<AgentProfile> = []
+        ensure_agent_store("/state", mut profiles)
+
+        let append_raw = "{\"entry\":\"Repo uses Blood 0.0.23.\"}"
+        let append_bytes = std.bytes.of_str(append_raw)
+        let res1 = local_tool_memory_append("/state", "assistant", std.json.Cursor.new(append_bytes), false)
+        assert res1.starts_with("Appended note")
+
+        let read_raw = "{\"scope\":\"agent\"}"
+        let read_bytes = std.bytes.of_str(read_raw)
+        let got = local_tool_memory_read("/state", "assistant", std.json.Cursor.new(read_bytes))
+        assert got.contains("Repo uses Blood 0.0.23.")
+
+        let rep_raw = "{\"old_text\":\"Blood 0.0.23\",\"new_text\":\"Blood 0.0.23 strict\"}"
+        let rep_bytes = std.bytes.of_str(rep_raw)
+        let res2 = local_tool_memory_replace("/state", "assistant", std.json.Cursor.new(rep_bytes), false)
+        assert res2.starts_with("Updated")
+
+        let got2 = local_tool_memory_read("/state", "assistant", std.json.Cursor.new(read_bytes))
+        assert got2.contains("Blood 0.0.23 strict")
+
+        let plan_res = local_tool_memory_append("/state", "assistant", std.json.Cursor.new(append_bytes), true)
+        assert plan_res.starts_with("Error: Plan mode")
+    }
+}
+
+test "tool allowlists filter native agent tools cleanly" {
+    let only_mem = local_tools_json_for(false, ["memory_read", "post_alert"], true)
+    assert only_mem.contains("\"memory_read\"")
+    assert only_mem.contains("\"post_alert\"")
+    assert !only_mem.contains("\"run_command\"")
+    assert !only_mem.contains("\"write_file\"")
+
+    let plan_mem = local_tools_json_for(true, ["memory_read", "memory_append", "post_alert"], true)
+    assert plan_mem.contains("\"memory_read\"")
+    assert !plan_mem.contains("\"memory_append\"")
+    assert !plan_mem.contains("\"post_alert\"")
+}
+
+test "AI agent creator parser extracts fenced JSON drafts safely" {
+    let saved = Saved {}
+    let fenced = "Here is your agent:\n```json\n{\"name\":\"Diff Hawk\",\"role\":\"Reviewer\",\"summary\":\"Watches pushes\",\"skills\":[\"blood-coding\",\"../bad\"],\"tools\":[\"read_file\",\"memory_append\",\"evil_tool\"],\"is_assistant\":true,\"access_mode\":\"ask-all\",\"soul_md\":\"# SOUL.md — Diff Hawk\\nBe sharp.\"}\n```"
+    let draft = parse_agent_draft_json(saved, fenced, "claude")
+    assert draft.ok
+    assert draft.name == "Diff Hawk"
+    assert draft.slug == "diff-hawk"
+    assert draft.is_assistant
+    assert draft.access_mode == "ask-all"
+    assert draft.skills == ["blood-coding"]
+    assert draft.tools == ["read_file", "memory_append"]
+    assert draft.soul_md.contains("SOUL.md")
+
+    let broken = parse_agent_draft_json(saved, "no json here", "codex")
+    assert !broken.ok
+}
+
+test "GitHub watcher parsers normalize remotes and deduplicate commits, PRs, and notifications" {
+    assert parse_github_remote_slug("https://github.com/xyzleonn/bloodline.git") == "xyzleonn/bloodline"
+    assert parse_github_remote_slug("git@github.com:xyzleonn/bloodline.git") == "xyzleonn/bloodline"
+    assert parse_github_remote_slug("https://evil.example/owner/repo") == ""
+
+    let cursor = AssistantCursorState {}
+    let commits_1 = "[{\"sha\":\"1111111aaaa\",\"html_url\":\"https://github.com/o/r/commit/1111111\",\"commit\":{\"message\":\"initial\\nbody\",\"author\":{\"name\":\"Leon\"}}}]"
+    // Silent baseline on automatic poll records HEAD without alerting
+    assert parse_github_commits_poll(mut cursor, "o/r", commits_1, false).is_none()
+    assert (cursor.repo_heads.lookup("o/r") ?? "") == "1111111aaaa"
+    // Same HEAD emits nothing
+    assert parse_github_commits_poll(mut cursor, "o/r", commits_1, true).is_none()
+    // New commit emits push alert
+    let commits_2 = "[{\"sha\":\"2222222bbbb\",\"html_url\":\"https://github.com/o/r/commit/2222222\",\"commit\":{\"message\":\"feat: add soul\",\"author\":{\"name\":\"Leon\"}}},{\"sha\":\"1111111aaaa\",\"html_url\":\"https://github.com/o/r/commit/1111111\",\"commit\":{\"message\":\"initial\",\"author\":{\"name\":\"Leon\"}}}]"
+    let .Some(push_alert) = parse_github_commits_poll(mut cursor, "o/r", commits_2, false) else {
+        assert false
+        return
+    }
+    assert push_alert.kind == "github_push"
+    assert push_alert.title.contains("1 new commit")
+    assert push_alert.details.contains("2222222")
+    assert !push_alert.details.contains("1111111")
+
+    let notifs = "[{\"id\":\"n1\",\"updated_at\":\"2026-12-27T12:00:00Z\",\"reason\":\"review_requested\",\"subject\":{\"title\":\"Fix parser\",\"type\":\"PullRequest\"},\"repository\":{\"full_name\":\"o/r\"}}]"
+    let first_notifs = parse_github_notifs_poll(mut cursor, notifs)
+    assert first_notifs.len() == 1
+    assert first_notifs[0].severity == "warn"
+    assert parse_github_notifs_poll(mut cursor, notifs).is_empty()
+}
+
+test "local chat offers context and folder requests in plan mode, unattended tools omit them" {
+    let chat = local_tools_json_for(true, [], true)
+    assert chat.contains("request_folder_access")
+    assert chat.contains("load_context")
+    assert !chat.contains("run_command")
+    let unattended = local_tools_json_for(false, [], false)
+    assert !unattended.contains("request_folder_access")
+    assert !unattended.contains("load_context")
+    assert !unattended.contains("\"folder\"")
+}
+
+test "local skills resolve project before installed and bundled copies" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/.agents/skills/fixture")?
+        std.sys.Fs.make_dir_all("/home/u/.codex/skills/fixture")?
+        std.sys.Fs.make_dir_all("/install/.agents/skills/extra")?
+        std.sys.write_text("/project/.agents/skills/fixture/SKILL.md", "Project copy")?
+        std.sys.write_text("/home/u/.codex/skills/fixture/SKILL.md", "Installed copy")?
+        std.sys.write_text("/install/.agents/skills/extra/SKILL.md", "Bundled copy")?
+        let dirs = local_skill_roots("/project", "/home/u", "/install")
+        assert local_skill_text(dirs, "fixture") == "Project copy"
+        assert local_skill_text(dirs, "extra") == "Bundled copy"
+        assert local_skill_text(dirs, "../fixture") == ""
+        assert local_skill_catalog(dirs) == ["extra", "fixture"]
+    }
+}

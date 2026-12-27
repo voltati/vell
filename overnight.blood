@@ -179,6 +179,15 @@ priv fn preflight_local_binding(cwd: str, binding: ApiBinding) -> Option<u64> ne
     .Some(ctx)
 }
 
+/// Whether the server answers again within about three minutes.
+priv fn await_local_server(cwd: str, binding: ApiBinding) -> bool needs { std.sys.Process } {
+    for _ in 0..36 {
+        let _ = capture_timed(cwd, "sleep", ["5"], 7000000000)
+        if preflight_local_binding(cwd, binding).is_some() { return true }
+    }
+    false
+}
+
 priv struct LocalSyncOutcome {
     ok: bool = false
     steps: u64 = 0
@@ -215,8 +224,15 @@ fn local_step_nudge(step: u64, max_steps: u64, looking: u64) -> str {
 }
 
 /// Sent once after the checks pass: the model's own tests only show what it expected.
-fn local_review_prompt(task: str) -> str {
-    "The checks pass, but you wrote the new tests yourself, so they only show what you expected. Review your work against the task:\n\n$task\n\nTake it sentence by sentence. For each, work out by hand what an awkward input must give, add that as a test, and fix the code where it differs. Never change an expectation to match the output. If everything already holds, say so and stop."
+fn local_review_prompt(task: str, base: str) -> str {
+    "Someone else wrote a change for this task, and its checks pass. Their tests only show what they expected, so your job is to break it.\n\nTask:\n$task\n\nRead the change with `git diff $base` and `git status`. Then write inputs the author did not think of as tests: each sentence of the task turned around, the same words where they must not count, other punctuation, capitals and non-English text, empty and very long input, and input that ends in the middle of what is being scanned. Work out each expected result by hand. Fix the code where a test fails, never the expectation. Delete scratch files that the task does not need. If nothing breaks, say so and stop."
+}
+
+/// The task as the model first sees it. Without the check command a model guesses how to test,
+/// and has rewritten a build wrapper to get its guess to run.
+fn local_task_message(task: str, verify_cmd: str) -> str {
+    if verify_cmd.is_empty() { return task.clone() }
+    "$task\n\nThe work is checked with `$verify_cmd`; test with exactly that command through run_command. Change only files the task needs, and leave build scripts and wrappers as they are."
 }
 
 fn git_head(root: str) -> str needs { std.sys.Process } {
@@ -265,7 +281,13 @@ priv fn run_local_agent_sync(
         }
         let include_tools = binding.agentic && binding.protocol == "openai" && step < max_steps
         let body = encode_local_request_body(model, messages, include_tools, false, false)
-        let .Some(raw) = curl_json_post(work_root, url, binding, body, timeout_sec) else {
+        let reply = curl_json_post(work_root, url, binding, body, timeout_sec)
+        // A server that ran out of GPU memory restarts and reloads the model; wait, then ask once more.
+        if reply.is_none() && await_local_server(work_root, binding) {
+            log_line("[bloodline] the request failed; sending it again")
+            reply = curl_json_post(work_root, url, binding, body, timeout_sec)
+        }
+        let .Some(raw) = reply else {
             out.transcript.push("Error: request to $url failed or timed out.\n")
             log_line("[bloodline] request failed or timed out")
             return move out
@@ -447,9 +469,15 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                 log_line("[bloodline-report] $md_path")
                 return move report
             }
+            let state_dir = state_path()
+            let home = std.sys.Env.var("HOME").unwrap_or("")
+            let prof_opt = find_agent_profile(saved, auto.agent_profile)
+            let soul_block = if prof_opt.is_some() {
+                assemble_agent_prompt(state_dir, work_root, home, prof_opt, false)
+            } else { "" }
             let messages: Vec<LocalMessage> = [
-                LocalMessage { role: "system", content: "${local_system_prompt(work_root, false)}${blood_primer(work_root, std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))}" },
-                LocalMessage { role: "user", content: auto.prompt.clone() }
+                LocalMessage { role: "system", content: "$soul_block${local_system_prompt(work_root, false)}${blood_primer(work_root, std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))}" },
+                LocalMessage { role: "user", content: local_task_message(auto.prompt, auto.verify_cmd) }
             ]
             let attempt: u64 = 0
             let reviewed = false
@@ -480,7 +508,12 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
                     reviewed = true
                     log_line("[bloodline] reviewing the work against the task")
                     transcript.push("[review against the task]\n")
-                    messages.push(LocalMessage { role: "user", content: local_review_prompt(auto.prompt) })
+                    // A fresh conversation: the reviewer keeps the instructions, not the author's reasoning.
+                    let fresh: Vec<LocalMessage> = [
+                        LocalMessage { role: "system", content: messages[0].content.clone() },
+                        LocalMessage { role: "user", content: local_task_message(local_review_prompt(auto.prompt, base_head), auto.verify_cmd) }
+                    ]
+                    messages = move fresh
                     continue
                 }
                 log_line("[bloodline] verification failed (exit ${v.exit_code})")
@@ -499,12 +532,23 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
             transcript.push("API binding ${auto.provider} was not found.\n")
         }
     } else {
+        let state_dir = state_path()
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        let prof_opt = find_agent_profile(saved, auto.agent_profile)
+        let soul_block = if prof_opt.is_some() {
+            assemble_agent_prompt(state_dir, work_root, home, prof_opt, true)
+        } else { "" }
+        let full_prompt = if !soul_block.is_empty() { "$soul_block\n${auto.prompt}" } else { auto.prompt.clone() }
         let cli_args: Vec<str> = match auto.provider {
-            "claude" => ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "gemini" => ["gemini", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "antigravity" => ["agy", "-p", auto.prompt.clone(), "--output-format", "text"]
-            "opencode" => ["opencode", "run", auto.prompt.clone()]
-            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", auto.prompt.clone()]
+            "claude" => if !soul_block.is_empty() {
+                ["claude", "-p", auto.prompt.clone(), "--append-system-prompt", soul_block.clone(), "--output-format", "text"]
+            } else {
+                ["claude", "-p", auto.prompt.clone(), "--output-format", "text"]
+            }
+            "gemini" => ["gemini", "-p", full_prompt.clone(), "--output-format", "text"]
+            "antigravity" => ["agy", "-p", full_prompt.clone(), "--output-format", "text"]
+            "opencode" => ["opencode", "run", full_prompt.clone()]
+            _ => ["codex", "exec", "--ephemeral", "--skip-git-repo-check", full_prompt.clone()]
         }
         if !auto.model.is_empty() {
             if auto.provider == "codex" { cli_args.push("-m"); cli_args.push(auto.model.clone()) }

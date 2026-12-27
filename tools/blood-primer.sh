@@ -16,9 +16,49 @@ To find a std function: `blood map --sig std/text.blood` (or another std file), 
 4. There is no `let mut`: every `let` can be changed, `let n: u64 = 0` then `n += 1`.
 5. A failed `assert a == b` prints `"left" != "right"`: left is `a`, what the code returned. Work out the right
    answer by hand from the task text. Never copy the program's output into a test's expectation to make it pass.
+   Give each case in a test its own fresh value: a second call on an object the first already changed can pass
+   without doing anything.
 6. Test the awkward inputs too: empty text, one item, non-ASCII letters, and non-ASCII punctuation such as `—` `…` `«`.
 7. Before you finish, go through the task sentence by sentence and check the code does each one.
 8. Then reread your comments: they may claim only what the code does.
+
+## Mistakes made here most often
+These are Rust habits. None of them is Blood:
+| Error or habit | Write instead |
+|---|---|
+| `old_syntax: let mut` (by far the most frequent) | `let n: u64 = 0` then `n += 1`, also in tests and loops |
+| `syntax_error` on `if let` | `if value is .Some(x) { .. }` or `let .Some(x) = value else { return }` |
+| `dot_call`: `.to_string()`, `.to_lower()` on str | `.clone()`; `std.text.lower(s)` |
+| `dot_call`: `.unwrap()` | `?? fallback`, or `let .Some(x) = value else { .. }` |
+| `view_escapes`, or `convention_mismatch` asking for `move` | you stored borrowed text: push or return `x.clone()` |
+| `type_mismatch`: `str` does not support `[]` | `s.byte(i)` for a byte, `s[a..b]` for text |
+| `for_break_value_without_else` | `for x in xs { if ok(x) { break true } } else { false }` |
+
+```blood
+/// The first word of each line that has one.
+fn first_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let words = line.trim()
+        if words.is_empty() { continue }
+        let end: u64 = 0
+        while end < words.len() && words.byte(end) != ' ' { end += 1 }
+        out.push(words[0..end].clone())
+    }
+    move out
+}
+
+test "first words" {
+    let found = first_words("ein Wort\n\nzwei")
+    assert found == ["ein", "zwei"]
+    let long = for word in found {
+        if word.len() > 3 { break true }
+    } else { false }
+    assert long
+    let first: Option<str> = found.get_cloned(0)
+    if first is .Some(word) { assert std.text.lower(word) == "ein" }
+}
+```
 
 ## Characters and text
 Never classify or lower-case text byte by byte: a byte of `ä` or `—` is not a character. Use
@@ -27,6 +67,8 @@ Never classify or lower-case text byte by byte: a byte of `ä` or `—` is not a
   std.text.lower_char(c) -> u32    std.text.eq_fold(a, b) -> bool
   std.text.push_char(mut s, c)     std.text.from_scalar(c) -> str
 Slicing a str inside a multi-byte character traps.
+`s.byte(i)` with `i >= s.len()` also traps and crashes the program. Test `i < s.len()` before every `byte` call,
+and test input that ends where your scan is still running (a line that is only `2026` for a number scanner).
 
 ## Example
 ```blood

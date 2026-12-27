@@ -1,0 +1,7 @@
+[Unit]
+Description=Look for Blood resources on GitHub that could help our projects
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/blood-scout
+TimeoutStartSec=2h
