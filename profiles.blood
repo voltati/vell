@@ -272,6 +272,41 @@ priv fn ensure_agent_store(state_root: str, mut profiles: Vec<AgentProfile>) nee
     }
 }
 
+/// Agent profiles bound to the seeded free-API bindings (see ensure_free_bindings).
+/// Added once, gated by prefs.free_presets_seeded, so deleting one sticks.
+priv fn seed_free_agent_profiles(state_root: str, mut profiles: Vec<AgentProfile>) needs { std.sys.Fs } {
+    let presets: Vec<AgentProfile> = [
+        AgentProfile {
+            slug: "kilo-coder", name: "Kilo Coder", role: "Kilo Coder",
+            summary: "Free Kilo Code gateway agent (no API key). Auto-routes to the free model pool; set a specific model on the binding if routing disappoints.",
+            provider: "api:kilo-free", model: "kilo-auto/free", effort: "", access_mode: "ask-vulnerable",
+            skills: ["blood-coding"], tools: default_coding_tools(), creator: "preset", builtin: false
+        },
+        AgentProfile {
+            slug: "ovh-coder", name: "OVH Coder", role: "OVH Coder",
+            summary: "Free anonymous OVHcloud agent (EU hosted, 2 RPM per model). Slow but zero-setup; good for small slices.",
+            provider: "api:ovh-free", model: "gpt-oss-120b", effort: "", access_mode: "ask-vulnerable",
+            skills: ["blood-coding"], tools: default_coding_tools(), creator: "preset", builtin: false
+        },
+        AgentProfile {
+            slug: "groq-coder", name: "Groq Coder", role: "Groq Coder",
+            summary: "Fast free Groq agent (needs GROQ_API_KEY). Best speed-to-quality ratio of the free presets for tool loops.",
+            provider: "api:groq", model: "openai/gpt-oss-120b", effort: "", access_mode: "ask-vulnerable",
+            skills: ["blood-coding"], tools: default_coding_tools(), creator: "preset", builtin: false
+        }
+    ]
+    for preset in presets {
+        let exists = false
+        for i in 0..profiles.len() {
+            if profiles[i].slug == preset.slug { exists = true }
+        }
+        if exists { continue }
+        let soul = default_role_soul_md(preset.name, preset.summary, preset.summary)
+        write_profile_files_if_missing(state_root, preset.clone(), soul, default_memory_md(preset.name))
+        profiles.push(preset.clone())
+    }
+}
+
 priv fn builtin_starter_profiles() -> Vec<SwarmTemplate> {
     [
         SwarmTemplate {

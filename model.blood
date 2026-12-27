@@ -30,6 +30,7 @@ priv struct UiPrefs {
     vim_mode: bool = true
     notify: bool = true
     onboarded: bool = false
+    free_presets_seeded: bool = false
 }
 
 @derive(std.Json)
@@ -731,6 +732,11 @@ priv fn open_app(directory: str) -> App needs { Desktop, std.sys.Fs } {
     let state = std.json.decode<Saved>(content) ?? Saved {}
     clamp_prefs(mut state.prefs)
     ensure_agent_store(directory, mut state.agent_profiles)
+    if !state.prefs.free_presets_seeded {
+        ensure_free_bindings(mut state.bindings)
+        seed_free_agent_profiles(directory, mut state.agent_profiles)
+        state.prefs.free_presets_seeded = true
+    }
     let connections: Vec<Connection> = []
     for project in mut state.projects {
         if project.id.is_empty() { project.id = project.root.clone() }
@@ -1112,6 +1118,33 @@ priv fn safe_base_url(url: str) -> bool {
         if url == local || url.starts_with("$local:") || url.starts_with("$local/") { return !url.contains("@") }
     }
     false
+}
+
+/// One-time presets from mnfst/awesome-free-llm-apis: permanent-free OpenAI-compatible
+/// endpoints (plus Gemini's native protocol). Kilo and OVH need no key at all; the rest
+/// read their key from the named environment variable, nothing is stored in the file.
+priv fn ensure_free_bindings(mut bindings: Vec<ApiBinding>) {
+    let presets: Vec<ApiBinding> = [
+        ApiBinding { id: "kilo-free", label: "Kilo Code (free, no key)", protocol: "openai", base_url: "https://api.kilo.ai/api/gateway", model: "kilo-auto/free", agentic: true, context_limit: 262144 },
+        ApiBinding { id: "ovh-free", label: "OVHcloud (free, no key)", protocol: "openai", base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", model: "gpt-oss-120b", agentic: true, context_limit: 131072 },
+        ApiBinding { id: "groq", label: "Groq (free key)", protocol: "openai", base_url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", api_key_env: "GROQ_API_KEY", agentic: true, context_limit: 131072 },
+        ApiBinding { id: "nvidia", label: "NVIDIA NIM (free)", protocol: "openai", base_url: "https://integrate.api.nvidia.com/v1", model: "nvidia/nemotron-3-ultra-550b-a55b", api_key_env: "NVIDIA_API_KEY", agentic: true, context_limit: 262144 },
+        ApiBinding { id: "zai", label: "Z.AI GLM (free)", protocol: "openai", base_url: "https://api.z.ai/api/paas/v4", model: "glm-4.7-flash", api_key_env: "ZAI_API_KEY", agentic: true, context_limit: 200000 },
+        ApiBinding { id: "openrouter", label: "OpenRouter (free models)", protocol: "openai", base_url: "https://openrouter.ai/api/v1", model: "openrouter/free", api_key_env: "OPENROUTER_API_KEY", context_limit: 262144 },
+        ApiBinding { id: "gemini-free", label: "Gemini (free key)", protocol: "gemini", base_url: "https://generativelanguage.googleapis.com", model: "gemini-2.5-flash-lite", api_key_env: "GEMINI_API_KEY", context_limit: 1000000 }
+    ]
+    for preset in presets {
+        if binding_index_saved(bindings, preset.id).is_none() {
+            bindings.push(preset.clone())
+        }
+    }
+}
+
+priv fn binding_index_saved(bindings: Vec<ApiBinding>, id: str) -> Option<u64> {
+    for i in 0..bindings.len() {
+        if bindings[i].id == id { return .Some(i) }
+    }
+    .None
 }
 
 priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {

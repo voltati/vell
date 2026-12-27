@@ -3,7 +3,7 @@ set -eu
 script=$(readlink -f -- "$0")
 root=$(dirname -- "$script")
 # Desktop launchers often omit user toolchain bin directories from PATH.
-for extra_bin in "$HOME/.blood/bin" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+for extra_bin in "$HOME/.blood/bin" "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.opencode/bin"; do
     case ":$PATH:" in
         *":$extra_bin:"*) ;;
         *) [ -d "$extra_bin" ] && PATH="$extra_bin:$PATH" ;;
