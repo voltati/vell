@@ -38,7 +38,7 @@ function paintComposerAttachments() {
   const key = root();
   const files = composerAttachments.get(key) || [];
   const draft = composerContexts.get(key);
-  const skills = (draft?.items || []).filter(item => item.source.startsWith("Skill: ") && draft.selected.includes(item.id));
+  const skills = (draft?.items || []).filter(item => item.is_skill && draft.selected.includes(item.id));
   box.hidden = !files.length && !skills.length;
   const chips = files.map(file => {
     const chip = button(file.name + " ×", () => {

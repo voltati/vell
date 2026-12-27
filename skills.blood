@@ -326,14 +326,14 @@ priv fn use_installed_skill(mut app: App, index: u64, name: str) needs { Desktop
     let draft = context_draft(app, index)
     let source = "Skill: $name"
     for item in draft.items {
-        if item.source == source && draft.selected.contains(item.id) {
+        if item.is_skill && item.source == source && draft.selected.contains(item.id) {
             notice("$source is already attached.")
             return
         }
     }
     let id: u64 = 1
     for item in draft.items { id = std.num.max(id, item.id + 1) }
-    draft.items.push(ContextItem { id, source: source.clone(), content: excerpt(content, 12000) })
+    draft.items.push(ContextItem { id, source: source.clone(), content: excerpt(content, 12000), is_skill: true })
     draft.selected.push(id)
     app.context_drafts.insert(key.clone(), move draft)
     emit_context(app, index)
