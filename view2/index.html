@@ -124,6 +124,7 @@
           <button type="button" role="tab" data-panel="split-chat">Split</button>
           <button type="button" role="tab" data-panel="inbox">Approvals</button>
           <button type="button" role="tab" data-panel="timeline">Timeline</button>
+          <button type="button" role="tab" data-panel="review">Review &amp; QA</button>
           <button type="button" role="tab" data-panel="points">Checkpoints</button>
           <span class="gap"></span>
           <button type="button" id="panel-close" class="only" data-icon="close" aria-label="Close panel" title="Close panel"></button>
@@ -146,14 +147,14 @@
       <section id="term" aria-label="Terminal" hidden></section>
       <section id="browser" aria-label="Browser" hidden>
         <div class="web-tools">
-          <button id="web-mine" aria-pressed="true">My tab</button>
-          <button id="web-agent" aria-pressed="false">Agent</button>
+          <button id="web-mine" data-icon="globe" aria-pressed="true">My tab</button>
+          <button id="web-agent" data-icon="bot" aria-pressed="false">Agent</button>
           <button id="web-stop" hidden>Stop</button>
           <span class="gap"></span>
-          <button id="web-pick" title="Click a page element to add it to your message">Point at it</button>
-          <button id="base-shot" title="Save this viewport as a baseline">Baseline</button>
-          <button id="compare-shot" disabled>Compare</button>
-          <button id="web-marks" aria-haspopup="menu">Bookmarks</button>
+          <button id="web-pick" data-icon="inspect" title="Click a page element to add it to your message">Point at it</button>
+          <button id="base-shot" data-icon="camera" title="Save this viewport as a baseline">Baseline</button>
+          <button id="compare-shot" data-icon="compare" disabled>Compare</button>
+          <button id="web-marks" data-icon="bookmark" aria-haspopup="menu">Bookmarks</button>
         </div>
         <form id="address"><button type="button" id="web-back" class="only" aria-label="Back" title="Back"></button><button type="button" id="web-forward" class="only" aria-label="Forward" title="Forward"></button><button type="button" id="web-reload" class="only" aria-label="Reload" title="Reload"></button><input id="url" aria-label="Address" placeholder="Address or search" spellcheck="false" autocomplete="off"><button type="submit" class="outline">Go</button></form>
         <form id="serve"><input id="serve-command" aria-label="Command that starts the server" placeholder="Start command, e.g. npm run dev" spellcheck="false" autocomplete="off"><button type="submit" class="outline" id="serve-go">Run</button></form>
@@ -161,12 +162,23 @@
         <div id="frame"><p class="none">Type an address or search for something.</p></div>
       </section>
       <section id="split-chat" aria-label="Second conversation" hidden>
-        <div class="split-head"><select aria-label="Second chat" id="split-select"></select><button id="swap-chat">Swap</button></div>
+        <div class="split-head"><select aria-label="Second chat" id="split-select"></select><button id="swap-chat" data-icon="second">Swap</button></div>
         <div id="split-log" role="log" tabindex="0"></div>
         <form id="split-form"><textarea id="split-input" aria-label="Message second chat" rows="2" placeholder="Message this chat"></textarea><button class="primary">Send</button></form>
       </section>
       <section id="inbox" aria-label="Pending approvals" hidden></section>
       <section id="timeline" aria-label="Agent timeline" hidden></section>
+      <section id="review" aria-label="Review and QA" hidden>
+        <h2>Quality checks</h2>
+        <small id="qa-root"></small>
+        <label for="qa-command">Shell command for this chat</label>
+        <input id="qa-command" maxlength="2000" placeholder="npm test &amp;&amp; npm run lint" spellcheck="false">
+        <label class="check"><input type="checkbox" id="qa-auto"> Run after successful turns this session</label>
+        <div><button id="qa-run" class="outline">Run checks</button> <button id="qa-stop" hidden>Stop</button></div>
+        <span id="qa-status" role="status"></span><pre id="qa-log" tabindex="0"></pre>
+        <h2>Merge center</h2><small id="merge-target"></small>
+        <div id="merge-list"></div>
+      </section>
       <section id="points" aria-label="Git checkpoints" hidden></section>
       <section id="board" aria-label="Task board" hidden>
         <h2>Task board</h2>
@@ -291,7 +303,7 @@
         <label class="setting"><span><b>Notifications</b><small>Show approvals, failures and completed turns. Desktop alerts appear in the background.</small></span><input type="checkbox" id="s-notify"></label><label class="setting"><span><b>Notification sound</b><small>Play the system message sound with alerts.</small></span><input type="checkbox" id="s-notification_sound"></label>
         <label class="setting"><span><b>Terminal scrollback</b><small>Lines kept in each terminal. Lowering this drops older output.</small></span><select id="s-terminal_history" aria-label="Terminal scrollback"><option value="1000">1,000 lines</option><option value="4000">4,000 lines</option><option value="10000">10,000 lines</option><option value="20000">20,000 lines</option></select></label></div>
       <div class="page" data-page="appearance" role="tabpanel" hidden><div id="theme-gallery" role="group" aria-label="Theme previews"></div><label class="setting"><span><b>Theme</b><small>Follows your system unless you pick one.</small></span><select id="s-theme" aria-label="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option><option value="midnight">Midnight</option><option value="forest">Forest</option><option value="plum">Plum</option><option value="paper">Paper</option></select></label><label class="setting"><span><b>Accent color</b><small>Buttons, switches and focus rings.</small></span><select id="s-accent" aria-label="accent"><option value="">Blue</option><option value="red">Red</option><option value="orange">Orange</option><option value="green">Green</option><option value="cyan">Cyan</option><option value="violet">Violet</option><option value="pink">Pink</option></select></label><label class="setting"><span><b>Text size</b><small>Scales the whole interface.</small></span><select id="s-font_scale" aria-label="font_scale"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="120">120%</option><option value="135">135%</option><option value="150">150%</option></select></label><label class="setting"><span><b>Compact</b><small>Less space between rows.</small></span><input type="checkbox" id="s-compact"></label>
-        <label class="setting"><span><b>Reading width</b><small>Maximum width of conversation messages.</small></span><select id="s-chat_width" aria-label="Reading width"><option value="38">Narrow</option><option value="46">Standard</option><option value="60">Wide</option><option value="80">Extra wide</option></select></label><label class="setting"><span><b>Wrap code</b><small>Long lines in code and changes break instead of scrolling.</small></span><input type="checkbox" id="s-wrap_code"></label><label class="setting"><span><b>High contrast</b><small>Stronger text and borders.</small></span><input type="checkbox" id="s-high_contrast"></label><label class="setting"><span><b>Reduce motion</b><small>Turns animations off.</small></span><input type="checkbox" id="s-reduce_motion"></label><label class="setting"><span><b>Fun</b><small>Sillier words while it works, and a little splash when it is done.</small></span><input type="checkbox" id="s-fun"></label></div>
+        <label class="setting"><span><b>Reading width</b><small>Maximum width of messages and the composer.</small></span><select id="s-chat_width" aria-label="Reading width"><option value="38">Narrow</option><option value="46">Standard</option><option value="60">Wide</option><option value="80">Extra wide</option></select></label><label class="setting"><span><b>Wrap code</b><small>Long lines in code and changes break instead of scrolling.</small></span><input type="checkbox" id="s-wrap_code"></label><label class="setting"><span><b>High contrast</b><small>Stronger text and borders.</small></span><input type="checkbox" id="s-high_contrast"></label><label class="setting"><span><b>Reduce motion</b><small>Turns animations off.</small></span><input type="checkbox" id="s-reduce_motion"></label><label class="setting"><span><b>Fun</b><small>Sillier words while it works, and a little splash when it is done.</small></span><input type="checkbox" id="s-fun"></label></div>
       <div class="page" data-page="chat" role="tabpanel" hidden>
         <label class="setting"><span><b>Chat chapters</b><small>Group long conversations by your messages. Named chapters stay visible.</small></span><select id="s-chapter_size" aria-label="Chat chapters"><option value="0">Manual only</option><option value="3">Every 3</option><option value="5">Every 5</option><option value="10">Every 10</option><option value="20">Every 20</option></select></label>
         <label class="setting"><span><b>Auto-compact context</b><small>After a turn in Codex, Claude or Antigravity. Local agents manage their own limits.</small></span><select id="s-auto_compact" aria-label="Auto-compact context"><option value="0">Off</option><option value="70">70% full</option><option value="80">80% full</option><option value="85">85% full</option><option value="90">90% full</option><option value="95">95% full</option></select></label>

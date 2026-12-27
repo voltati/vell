@@ -32,7 +32,7 @@ priv fn emit_branches(app: App, index: u64) needs { Desktop, std.sys.Process } {
 priv fn switch_branch(mut app: App, index: u64, name: str, create: bool) needs { Desktop, std.sys.Process } {
     let root = app.saved.projects[index].root.clone()
     for other in app.saved.projects {
-        if other.root == root && other.running { notice("An agent is working in this folder. Switch when it is done."); return }
+        if other.root == root && (other.running || other.qa_running) { notice("An agent is working in this folder. Switch when it is done."); return }
     }
     if !valid_branch(name) { notice("That is not a usable branch name."); return }
     let args: Vec<str> = if create { ["switch", "-c", name.clone()] } else { ["switch", name.clone()] }
@@ -112,4 +112,62 @@ priv fn find_chats(projects: Vec<Project>, query: str) -> Vec<FoundChat> {
         }
     }
     move out
+}
+
+@derive(std.Json)
+priv struct MergeReview {
+    base: str = ""
+    tip: str = ""
+    summary: str = ""
+    status: str = ""
+    ready: bool = false
+}
+
+priv fn review_tree(app: App, index: u64, source: u64) -> MergeReview needs { std.sys.Process } {
+    let target = app.saved.projects[index].root.clone()
+    let tree = app.saved.projects[source].root.clone()
+    if target == tree || !app.saved.projects[index].parent.is_empty() || owner_id(app.saved.projects[source]) != chat_id(app.saved.projects[index]) {
+        return MergeReview { status: "Choose another worktree of this project." }
+    }
+    for p in app.saved.projects {
+        if (p.root == tree || p.root == target) && (p.running || p.blood_running || p.qa_running) {
+            return MergeReview { status: "Wait for agents and checks to finish." }
+        }
+    }
+    for root in [target.clone(), tree.clone()] {
+        let .Some(out) = capture(root, "git", ["status", "--porcelain"]) else { return MergeReview { status: "Could not read Git status." } }
+        if !out.stdout.is_empty() { return MergeReview { status: "Commit or stash changes first in $root." } }
+    }
+    let base = git_head(target)
+    let tip = git_head(tree)
+    if base.is_empty() || tip.is_empty() || !capture(target, "git", ["symbolic-ref", "-q", "HEAD"]).is_some() {
+        return MergeReview { status: "Check out a target branch with a commit." }
+    }
+    if capture(target, "git", ["merge-base", "--is-ancestor", tip.clone(), base.clone()]).is_some() {
+        return MergeReview { status: "Already merged." }
+    }
+    let ready = capture(target, "git", ["merge-base", "--is-ancestor", base.clone(), tip.clone()]).is_some()
+    let status = if ready { "Ready to fast-forward." } else if capture(target, "git", ["merge-tree", "--write-tree", base.clone(), tip.clone()]).is_some() {
+        "Branches diverged. Rebase the worktree before merging."
+    } else { "Possible conflicts or Git could not compute a merge. Review manually." }
+    let .Some(diff) = capture(target, "git", ["diff", "--no-ext-diff", "--no-textconv", "--stat", "-p", "$base...$tip"]) else {
+        return MergeReview { status: "Could not load the branch diff." }
+    }
+    MergeReview { base: base.clone(), tip: tip.clone(), summary: excerpt(diff.stdout, 48000), ready: ready, status: status.clone() }
+}
+
+priv fn merge_tree_action(mut app: App, index: u64, request: std.json.Cursor, apply: bool) needs { Desktop, std.sys.Process } {
+    let key = property(request, "source")
+    let .Some(source) = project_index(app, key) else { notice("Worktree chat closed."); return }
+    let review = review_tree(app, index, source)
+    if apply {
+        if !review.ready || review.base != property(request, "base") || review.tip != property(request, "tip") {
+            review.status = "Checkout changed. Review again."
+        } else if capture_timed(app.saved.projects[index].root, "git", ["merge", "--ff-only", review.tip.clone()], 120000000000).is_some() {
+            review.status = "Merged by fast-forward."
+            request_git_badge(mut app)
+        } else { review.status = "Git refused the merge. Check the target checkout." }
+        review.ready = false
+    }
+    emit("mergeReview", key, std.json.encode(review))
 }

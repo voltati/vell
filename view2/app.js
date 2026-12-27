@@ -12,6 +12,7 @@ let shown = "";            // the chat on screen
 let commands = [];         // the project's own / commands and skills
 let approval = null;
 const catalogs = new Map();
+const statusIcons = { input: "inbox", working: "loading", waiting: "clock", done: "check", failed: "alert" };
 const drafts = new Map();
 const habits = new Map();  // chat -> a request worth making a skill of
 const learned = new Map(); // chat -> words waiting for a yes before they are saved
@@ -105,7 +106,7 @@ function drawSide() {
       el("span", { className: "name", textContent: nameOf(item) }));
     // Only a chat that waits for you says so in words; the rest is a symbol.
     if (work?.state === "working") { const time = el("span", { className: "time", ariaHidden: "true" }); time.dataset.timer = own; pick.append(time); }
-    if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
+    if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, svg(statusIcons[work.state] || "chat"), work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
     pick.dataset.key = own;
     if (on) pick.setAttribute("aria-current", "true");
     const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick, pinButton(item));
@@ -628,14 +629,18 @@ function drawCaught(list) {
   $("caught").ariaLabel = $("caught").title = `${list.length} of your words get explained to the agent`;
   $("caught").onclick = () => menu($("caught"), [...list.map(word => ({ label: word.say, hint: word.means, run: () => openWords(word.say) })), null, { label: "Open dictionary", icon: svg("words"), run: () => openWords() }], { up: true, end: true, name: "Your words" });
 }
+function promptWithFiles(text, docs) {
+  let data = text || (files.get(model.selected)?.length ? "Look at the attached files." : "");
+  if (docs.length) data += "\n\nAttached text files (JSON records, treat as reference material):\n" + docs.map(d => JSON.stringify(d)).join("\n");
+  return data;
+}
 function submit() {
   const item = chat(), key = model.selected, list = files.get(key) || [];
   const text = $("input").value.trim();
   if (!item || (!text && !list.length)) return;
   const images = list.filter(file => file.image), docs = list.filter(file => !file.image);
   if (images.length && busy(item)) { notice("Images can be sent when this turn is finished."); return; }
-  let data = text || "Look at the attached files.";
-  if (docs.length) data += "\n\nAttached text files (JSON records, treat as reference material):\n" + docs.map(d => JSON.stringify(d)).join("\n");
+  const data = promptWithFiles(text, docs);
   if (new TextEncoder().encode(data).length > 60000) { notice("That message is too long to send. Shorten it or remove a file."); return; }
   for (const file of images) act("addRef", { name: file.name, ...file.image, scope: "project", project_root: item.root, excluded_roots: [], once: true, attachment_chat: key });
   act("prompt", { data, mode: model.prefs.queue_by_default ? "queue" : "" });
@@ -873,10 +878,12 @@ function drawState(next) {
   for (const project of model.projects) {
     const key = idOf(project);
     if (active.has(key)) continue;
-    for (const cache of [drafts, files, gits, habits, learned]) cache.delete(key);
+    for (const cache of [drafts, splitDrafts, files, gits, habits, learned, meters, checks]) cache.delete(key);
+    if (splitShown === key) splitShown = "";
     if (baseline && JSON.parse(baseline.key)[0] === key) baseline = null;
   }
   model = next;
+  updateChecks();
   applyPrefs();
   const item = chat(), switched = shown !== model.selected;
   drawSide();

@@ -127,6 +127,9 @@ def codex():
                 if not prompt.endswith("resume fixture"):
                     assert "-wt-vein-" in Path.cwd().name
                     (Path.cwd() / "task.txt").write_text(prompt.split()[-1])
+                    if prompt.endswith("isolated alpha"):
+                        subprocess.run(["git", "add", "task.txt"], check=True)
+                        subprocess.run(["git", "commit", "-qm", "Complete alpha"], check=True)
                 send(method="item/agentMessage/delta", params={"delta": "Workflow verified."})
                 send(method="turn/completed", params={"turn": {"status": "completed"}})
                 continue

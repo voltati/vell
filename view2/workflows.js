@@ -25,13 +25,42 @@ $("log").addEventListener("contextmenu", event => {
   if (at >= 0) menu(group.node, [{ label: "Branch from here", icon: svg("branch"), run: () => branchButton(item, at).click() }], { point: spot(event) });
 });
 
+function branchTree(item) {
+  const all = new Map(model.projects.map(p => [idOf(p), p]));
+  const children = new Map();
+  for (const p of all.values()) {
+    if (!all.has(p.branch_source)) continue;
+    if (!children.has(p.branch_source)) children.set(p.branch_source, []);
+    children.get(p.branch_source).push(p);
+  }
+  let root = item;
+  const seen = new Set();
+  while (all.has(root.branch_source) && !seen.has(root)) {
+    seen.add(root);
+    root = all.get(root.branch_source);
+  }
+  if (!children.has(idOf(root))) return null;
+  seen.clear();
+  function row(p) {
+    seen.add(p);
+    const button = el("button", { textContent: nameOf(p), onclick: () => select(idOf(p)) });
+    if (p === item) button.setAttribute("aria-current", "true");
+    const list = el("ul");
+    for (const child of children.get(idOf(p)) || []) if (!seen.has(child)) list.append(row(child));
+    return el("li", {}, button, list);
+  }
+  return el("nav", { className: "branch-tree", ariaLabel: "Conversation tree" },
+    el("strong", { textContent: "Conversation tree" }), el("ul", {}, row(root)));
+}
 function drawTimeline() {
   const item = chat();
   if (!item) return;
   const box = $("timeline"), key = idOf(item);
   const expanded = new Set([...box.querySelectorAll("details[open]")].map(node => node.dataset.turn));
   const rows = [el("h2", { textContent: "Agent timeline" })];
-  if (item.branched_from) rows.push(el("p", { textContent: "Branched from " + item.branched_from }));
+  const tree = branchTree(item);
+  if (tree) rows.push(tree);
+  else if (item.branched_from) rows.push(el("p", { textContent: "Branched from " + item.branched_from }));
   const records = new Map(item.timeline.map(turn => [turn.id, turn]));
   const messages = new Map();
   item.messages.forEach((message, at) => {
@@ -207,3 +236,83 @@ window.viewportReady = async png => {
   } catch (error) { notice(error.message); }
   finally { pendingShot = null; syncComparison(); }
 };
+
+// A check command belongs to one open chat and is never imported from project files.
+const checks = new Map();
+function checkState(item) {
+  const key = idOf(item);
+  if (!checks.has(key)) checks.set(key, { command: "", auto: false, output: "", status: "No checks run", running: false });
+  return checks.get(key);
+}
+function runChecks(item) {
+  const state = checkState(item);
+  if (!state.command.trim() || state.running) return;
+  Object.assign(state, { running: true, output: "", status: "Running…" });
+  send("qaRun", { chat: idOf(item), data: state.command });
+  if (item === chat()) showCheckResult();
+}
+function updateChecks() {
+  for (const item of model.projects) {
+    const state = checks.get(idOf(item));
+    if (!state?.auto) continue;
+    const turn = item.timeline.at(-1);
+    if (!turn || turn.id === state.last || busy(item)) continue;
+    state.last = turn.id;
+    if (turn.outcome === "finished") runChecks(item);
+  }
+}
+function showCheckResult() {
+  if ($("review").hidden || !chat()) return;
+  const state = checkState(chat());
+  $("qa-status").textContent = state.status;
+  $("qa-log").textContent = state.output;
+  $("qa-run").disabled = state.running || !state.command.trim();
+  $("qa-stop").hidden = !state.running;
+}
+$("qa-command").oninput = event => {
+  const state = checkState(chat());
+  state.command = event.target.value;
+  state.auto = $("qa-auto").checked = false;
+  showCheckResult();
+};
+$("qa-auto").onchange = event => {
+  const state = checkState(chat());
+  state.last = chat().timeline.at(-1)?.id;
+  state.auto = event.target.checked = event.target.checked && !!state.command.trim();
+  if (!state.command.trim()) $("qa-command").focus();
+};
+$("qa-run").onclick = () => runChecks(chat());
+$("qa-stop").onclick = () => act("qaStop");
+function openReview() {
+  const item = chat(), home = homeOf(item), state = checkState(item);
+  $("qa-command").value = state.command;
+  $("qa-auto").checked = state.auto;
+  $("qa-root").textContent = item.root;
+  showCheckResult();
+  const trees = new Map();
+  for (const p of model.projects) if (p.parent === idOf(home) && p.root !== home.root) trees.set(p.root, p);
+  $("merge-target").textContent = "Target checkout · " + home.root;
+  $("merge-list").replaceChildren(...Array.from(trees.values(), p => {
+    const source = idOf(p);
+    const result = el("div", { className: "merge-result" });
+    result.dataset.source = source;
+    return el("article", {}, el("strong", { textContent: nameOf(p) }), el("small", { textContent: p.root }),
+      el("button", { className: "outline", textContent: "Review changes", onclick: () => {
+        result.textContent = "Checking…";
+        send("reviewTree", { chat: idOf(home), source });
+      }}), result);
+  }));
+  if (!trees.size) $("merge-list").textContent = "No other open worktrees for this project.";
+}
+function showReview(source, review) {
+  const result = [...$("merge-list").children].map(row => row.querySelector(".merge-result")).find(node => node?.dataset.source === source);
+  if (!result || $("review").hidden) return;
+  const { base, tip } = review;
+  const home = homeOf(chat());
+  result.replaceChildren(el("p", { textContent: review.status }));
+  if (review.summary) result.append(el("pre", { textContent: review.summary, tabIndex: 0 }));
+  if (review.ready) result.append(el("button", { className: "primary", textContent: "Fast-forward", onclick: async () => {
+    if (await ask({ title: "Merge reviewed commits?", text: home.root + " · " + base.slice(0, 9) + " → " + tip.slice(0, 9), action: "Merge" }))
+      send("mergeTree", { chat: idOf(home), source, base, tip });
+  }}));
+}

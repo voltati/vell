@@ -151,6 +151,7 @@ priv struct SavedCheckpoint {
 priv struct Project {
     memory: str = ""
     templates: Vec<PromptTemplate> = []
+    branch_source: str = ""
     branched_from: str = ""
     route_reason: str = ""
     recovery: str = ""
@@ -222,6 +223,7 @@ priv struct Project {
     stats: ProjectStats = ProjectStats {}
     other_agent_stats: Vec<AgentStats> = []
     is_blood: bool = false
+    qa_running: bool = false
     blood_running: bool = false
     checkpoints: Vec<CheckpointMeta> = []
     env_mode: str = "local"
@@ -856,6 +858,7 @@ priv fn open_app(directory: str) -> App needs { Desktop, std.sys.Fs } {
         project.waiting = false
         project.preview_running = false
         project.explaining = false
+        project.qa_running = false
         project.blood_running = false
         project.active_model = ""
         project.checkpoints.clear()
@@ -1152,6 +1155,10 @@ priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
     Desktop.stop(std.bytes.of_str(agent_key(app.saved.projects[index])))
     Desktop.stop(std.bytes.of_str(api_key_for_turn(app.saved.projects[index])))
     Desktop.stop(std.bytes.of_str("blood:$id"))
+    Desktop.stop(std.bytes.of_str("qa:$id"))
+    for other in mut app.saved.projects {
+        if other.branch_source == id { other.branch_source = "" }
+    }
     for sub in app.saved.projects[index].subagents {
         if sub.kind == "manual" { Desktop.stop(std.bytes.of_str("sub:${sub.id}:$id")) }
     }

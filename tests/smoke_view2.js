@@ -25,6 +25,10 @@ const approve = async (text, button) => {
 async function smoke() {
   check(innerHeight > 300 && innerWidth > 300, `The display has no usable size: ${innerWidth}x${innerHeight}`);
   await wait(() => model.projects.length, "Projects did not open");
+  for (const icon of document.querySelectorAll("svg.line")) {
+    check(Object.hasOwn(lines, icon.dataset.symbol) && icon.childElementCount, "Unknown icon " + icon.dataset.symbol);
+    check(getComputedStyle(icon).fill === "none", "Unexpected solid icon " + icon.dataset.symbol);
+  }
   if (model.projects.some(p => p.messages.length)) {
     const old = model.projects.find(p => p.messages.length);
     select(idOf(old));
@@ -36,8 +40,14 @@ async function smoke() {
     check(old.recovery === "resume fixture" && old.queue_paused && !busy(old), "Interrupted session ran unexpectedly");
     [...$("recovery").querySelectorAll("button")].find(b => b.textContent === "Restore prompt").click();
     await wait(() => $("input").value === "resume fixture", "Recovery did not restore the message");
+    showPanel("review");
+    $("qa-command").value = "printf auto-verified";
+    $("qa-command").dispatchEvent(new Event("input"));
+    $("qa-auto").click();
     submit();
     await wait(() => !busy(chat()) && !chat().recovery && chat().messages.some(m => m.text === "Workflow verified."), "Interrupted task did not resume");
+    await wait(() => $("qa-status").textContent === "Passed" && $("qa-log").textContent.includes("auto-verified"), "Automatic QA did not run");
+    $("panel-close").click();
     check(chat().queue_paused, "Waiting prompts ran before confirmation");
     check(old.messages.some(m => m.chapter === "First review"), "Chapter did not persist");
     check(old.git_points.length && old.category === "Review" && old.chat_color === "green", "Checkpoint or folder settings did not persist");
@@ -230,6 +240,9 @@ async function smoke() {
   check($("input").value === "", "A draft leaked into another chat: " + JSON.stringify([$("input").value, drafts.get(b), chat().draft, shown, model.selected]));
   select(a);
   await wait(() => shown === a && $("input").value === "Half a thought", "The draft was lost");
+
+  window.receive({ kind: "promptRejected", key: a, data: "Earlier prompt" });
+  check($("input").value === "Earlier prompt\nHalf a thought", "A rejected prompt or newer draft disappeared");
 
   // Mentions, attachments, sending, approvals
   type("Fix @mai");
@@ -629,6 +642,9 @@ async function smoke() {
   $("prompt-list").firstChild.click();
   $("prompt-use").click();
   check($("input").value === "Review for regressions", "Template did not insert");
+  showPanel("ctx");
+  [...$("ctx").querySelectorAll("button")].find(b => b.textContent === "Preview context").click();
+  await wait(() => $("context-preview").textContent.includes("fixture memory") && $("context-preview").textContent.includes("Review for regressions"), "Context preview missing draft or memory");
   type("");
   showPanel("timeline");
   check($("timeline").textContent.includes("Decision") && $("timeline").textContent.includes(" in / "), "Timeline missing decisions or tokens");
@@ -638,7 +654,9 @@ async function smoke() {
   $("branch-go").click();
   await wait(() => !!chat().branched_from, "Branch not created");
   check(chat().messages.length === firstQuestion + 1 && !chat().session && homeOf(chat()).messages.length === sourceMessages, "Branch inherited later state or changed original");
-  select(a);
+  showPanel("timeline");
+  await wait(() => $("timeline").querySelector(".branch-tree button:not([aria-current])"), "Branch source missing");
+  $("timeline").querySelector(".branch-tree button:not([aria-current])").click();
   await wait(() => shown === a, "Could not return from branch");
   drawTasks(["isolated alpha", "isolated beta"]);
   for (const tick of $("task-rows").querySelectorAll("input")) tick.click();
@@ -649,6 +667,20 @@ async function smoke() {
   check(new Set(isolated().map(p => p.root)).size === 2 && isolated().every(p => p.root !== a), "Agents share checkout");
   select(a);
   await wait(() => shown === a, "Could not return from worktrees");
+  $("panel-close").click();
+
+  showPanel("review");
+  $("qa-command").value = "printf fixture-check";
+  $("qa-command").dispatchEvent(new Event("input"));
+  $("qa-run").click();
+  await wait(() => $("qa-status").textContent === "Passed" && $("qa-log").textContent.includes("fixture-check"), "QA command failed");
+  for (const button of $("merge-list").querySelectorAll("button")) button.click();
+  await wait(() => $("merge-list").textContent.includes("Commit or stash"), "Dirty worktree should block merging");
+
+  await wait(() => $("merge-list").querySelector(".primary"), "Fast-forward missing");
+  $("merge-list").querySelector(".primary").click();
+  document.querySelector(".ask .primary").click();
+  await wait(() => $("merge-list").textContent.includes("Merged by fast-forward"), "Merge failed");
   $("panel-close").click();
 
   // Markdown stays text

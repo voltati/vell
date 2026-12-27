@@ -496,6 +496,34 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "secondOpinion" => second_opinion(mut app, index)
+        "reviewTree" | "mergeTree" => {
+            merge_tree_action(mut app, index, request, op == "mergeTree")
+            return
+        }
+        "inspectContext" => {
+            let provider = app.saved.projects[index].provider.clone()
+            let system = if provider.starts_with("api:") || (provider != "claude" && !app.saved.projects[index].session.is_empty()) { "" } else { session_context(app, index) }
+            let lead = turn_context(app, index, data)
+            let prompt = if provider.starts_with("api:") { data.clone() } else { expand_command(app, app.saved.projects[index].root, provider, data) }
+            emit("contextPreview", chat_id(app.saved.projects[index]), "$system$lead$prompt")
+            return
+        }
+        "qaStop" => {
+            let id = chat_id(app.saved.projects[index])
+            Desktop.stop(std.bytes.of_str("qa:$id"))
+            return
+        }
+        "qaRun" => {
+            let id = chat_id(app.saved.projects[index])
+            let root = app.saved.projects[index].root.clone()
+            if data.trim().is_empty() || data.len() > 2000 { emit("qaExit", id, "Enter a command up to 2000 bytes"); return }
+            for other in app.saved.projects {
+                if other.root == root && (other.running || other.qa_running) { emit("qaExit", id, "Checkout busy"); return }
+            }
+            if spawn("qa:$id", root, "log", ["/bin/sh", "-c", data.clone()]) {
+                app.saved.projects[index].qa_running = true
+            } else { emit("qaExit", id, "Could not launch checks") }
+        }
         "gitBranches" => {
             emit_branches(app, index)
             return
@@ -1167,6 +1195,12 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     let was_busy = app.saved.projects[index].running
     let waiting = app.connections[index].approvals.len()
     match kind {
+        "qa" => {
+            if op != "childExit" { emit("qaLog", path, data); return }
+            app.saved.projects[index].qa_running = false
+            emit("qaExit", path, data)
+            drain_turns(mut app)
+        }
         "blood" => {
             if op == "childExit" {
                 app.saved.projects[index].blood_running = false

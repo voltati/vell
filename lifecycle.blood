@@ -245,6 +245,9 @@ priv fn edit_queued_message(mut project: Project, at: u64, from: str, text: str)
 priv fn can_dispatch_turn(app: App, index: u64) -> bool {
     let project = app.saved.projects[index]
     if project.running || project.explaining || app.connections[index].stage == "stopping" || project.queue_paused { return false }
+    for other in app.saved.projects {
+        if other.qa_running && other.root == project.root { return false }
+    }
     !local_gpu_busy(app.saved, index)
 }
 
@@ -310,6 +313,32 @@ priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { De
     launch_turn(mut app, index, text)
 }
 
+priv fn turn_context(app: App, index: u64, text: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let provider = app.saved.projects[index].provider.clone()
+    let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
+    let lead = if fresh || provider.starts_with("api:") { lead_context(app.saved.projects[index]) } else { "" }
+    lead = "${words_lead(app.saved, text, fresh)}$lead"
+    if provider.starts_with("api:") { lead = "${docs_block(std.sys.Env.var("HOME").unwrap_or(""), app.saved.projects[index].design, false)}$lead" }
+    if project_index(app, owner_id(app.saved.projects[index])) is .Some(home_index) {
+        let memory = app.saved.projects[home_index].memory.clone()
+        if !memory.is_empty() { lead = "$lead<project-memory>\n$memory\n</project-memory>\n" }
+    }
+    let imported = context_for_prompt(app, index)
+    "$lead$imported"
+}
+
+priv fn session_context(app: App, index: u64) -> str needs { std.sys.Env, std.sys.Fs } {
+    let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let prof_opt = find_agent_profile(app.saved, app.saved.projects[index].agent_profile)
+    let has_soul = prof_opt.is_some() || !read_text_or_empty(global_soul_path(app.state_root)).trim().is_empty()
+    let soul_block = if fresh || !app.connections[index].started {
+        let soul = if has_soul { assemble_agent_prompt(app.state_root, app.saved.projects[index].root, home, prof_opt, true) } else { "" }
+        "$soul${docs_block(home, app.saved.projects[index].design, true)}${skill_note(app.saved.prefs.ask_skills)}"
+    } else { "" }
+    move soul_block
+}
+
 priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
     let provider = app.saved.projects[index].provider.clone()
     if !provider.starts_with("api:") && app.saved.prefs.auto_route && !app.connections[index].started &&
@@ -322,39 +351,26 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
     app.connections[index].browser = browser_server(app.saved.prefs.agent_browser)
     turn_begin(mut app, index, text)
     let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
-    let lead = if fresh || provider.starts_with("api:") { lead_context(app.saved.projects[index]) } else { "" }
-    lead = "${words_lead(app.saved, text, fresh)}$lead"
-    if provider.starts_with("api:") { lead = "${docs_block(std.sys.Env.var("HOME").unwrap_or(""), app.saved.projects[index].design, false)}$lead" }
-    if project_index(app, owner_id(app.saved.projects[index])) is .Some(home_index) {
-        let memory = app.saved.projects[home_index].memory.clone()
-        if !memory.is_empty() { lead = "$lead<project-memory>\n$memory\n</project-memory>\n" }
-    }
-    let imported = context_for_prompt(app, index)
+    let lead = turn_context(app, index, text)
     if provider.starts_with("api:") {
         append_message(mut app.saved.projects[index], "you", text)
         if find_binding(app.saved, provider) is .Some(binding) {
-            start_api_prompt(mut app, index, binding, "$lead$imported$text")
+            start_api_prompt(mut app, index, binding, "$lead$text")
         } else {
             append_message(mut app.saved.projects[index], "status", "The selected API binding is unavailable. Choose a provider and retry.")
         }
         if app.saved.projects[index].running { context_consumed(mut app, index) }
     } else if is_provider(provider) {
-        let home = std.sys.Env.var("HOME").unwrap_or("")
-        let prof_opt = find_agent_profile(app.saved, app.saved.projects[index].agent_profile)
-        let has_soul = prof_opt.is_some() || !read_text_or_empty(global_soul_path(app.state_root)).trim().is_empty()
-        let soul_block = if fresh || !app.connections[index].started {
-            let soul = if has_soul { assemble_agent_prompt(app.state_root, app.saved.projects[index].root, home, prof_opt, true) } else { "" }
-            "$soul${docs_block(home, app.saved.projects[index].design, true)}${skill_note(app.saved.prefs.ask_skills)}"
-        } else { "" }
+        let soul_block = session_context(app, index)
         let cli_lead = if provider == "claude" {
             app.connections[index].pending_system_prompt = soul_block
-            "$lead$imported"
+            "$lead"
         } else if !soul_block.is_empty() && fresh {
             app.connections[index].pending_system_prompt = ""
-            "$soul_block$lead$imported"
+            "$soul_block$lead"
         } else {
             app.connections[index].pending_system_prompt = ""
-            "$lead$imported"
+            "$lead"
         }
         let expanded = expand_command(app, app.saved.projects[index].root, provider, text)
         attach_images(mut app, index)

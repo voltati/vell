@@ -59,9 +59,9 @@ grep -qx VIEW2_OK "$scratch/first.log"
 grep -q 'message.oga' "$HOME/alerts"
 grep -q 'notify-send.*Vein' "$HOME/alerts"
 git -C "$scratch/a" for-each-ref refs/vein/checkpoints | grep -q 'refs/vein/checkpoints/'
-test "$(git -C "$scratch/a" log -1 --format=%s)" = "Keep drafts open"
-test ! -e "$scratch/a/task.txt"
-test "$(find "$scratch" -name task.txt | wc -l)" = 2
+test "$(git -C "$scratch/a" log -1 --format=%s HEAD~1)" = "Keep drafts open"
+test "$(cat "$scratch/a/task.txt")" = alpha
+test "$(find "$scratch" -name task.txt | wc -l)" = 3
 python3 - "$scratch/state/workspace.json" <<'PYTHON'
 import json, sys
 from pathlib import Path

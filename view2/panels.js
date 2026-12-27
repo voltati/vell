@@ -62,7 +62,7 @@ function showDiff(open = !diffOpen()) {
 
 /* The side panel: one place with tabs for everything that stays closed until asked for. */
 let panel = "diff";
-const panels = ["diff", "term", "browser", "ctx", "notes", "board", "split-chat", "inbox", "timeline", "points"];
+const panels = ["diff", "term", "browser", "ctx", "notes", "board", "split-chat", "inbox", "timeline", "points", "review"];
 function showPanel(tab) {
   if (tab && !chat()) return;
   const before = $("rpanel").hidden ? "" : panel;
@@ -85,6 +85,7 @@ function openPanel(tab) {
   if (tab === "split-chat") drawSplit();
   if (tab === "inbox") drawInbox();
   if (tab === "timeline") drawTimeline();
+  if (tab === "review") openReview();
   if (tab === "points") drawPoints();
   if (tab === "board") drawBoard();
   if (tab === "ctx") drawContext();
@@ -94,7 +95,7 @@ function switchPanel() {
   for (const [key, item] of shells) item.node.hidden = key !== model.selected;
   send("hidePreview");
   browsing = agentUrl = "";
-  $("web-agent").textContent = "Agent";
+  $("web-agent").replaceChildren(svg("bot"), "Agent");
   agentPage = false;
   if (!$("rpanel").hidden && panel !== "diff") openPanel(panel);
 }
@@ -128,7 +129,8 @@ function browserTab(agent, notify = true) {
   $("address").querySelector("[type=submit]").hidden = $("serve").hidden = agent;
   $("web-pick").disabled = !$("url").value;
   $("web-stop").hidden = !agent && !stopped && !agentUrl;
-  $("web-stop").textContent = stopped ? "Resume" : "Stop";
+  $("web-stop").dataset.action = stopped ? "resume" : "stop";
+  $("web-stop").replaceChildren(svg($("web-stop").dataset.action), stopped ? "Resume" : "Stop");
 }
 $("web-mine").onclick = () => { browserTab(false); openBrowser(); };
 $("web-agent").onclick = () => browserTab(true);
@@ -136,7 +138,7 @@ $("web-stop").onclick = () => {
   stopped = !stopped;
   act("browserNav", { data: stopped ? "halt" : "resume" });
   agentUrl = "";
-  $("web-agent").textContent = "Agent";
+  $("web-agent").replaceChildren(svg("bot"), "Agent");
   browserTab(false);
   openBrowser();
 };
@@ -202,7 +204,7 @@ $("serve").onsubmit = event => {
   if (agentPage) return;
   if (chat().preview_running) {
     browsing = agentUrl = "";
-    $("web-agent").textContent = "Agent";
+    $("web-agent").replaceChildren(svg("bot"), "Agent");
     $("web-stop").hidden = !stopped;
     $("web-pick").disabled = true;
   }
@@ -218,6 +220,10 @@ function drawContext() {
   $("ctx").replaceChildren(
     ...(meter ? [el("h3", { textContent: `${meter.pct}% full` }), el("div", { className: "track " + meter.level }, el("i", { style: `width:${Math.max(meter.pct, 1)}%` })), el("p", { textContent: `${meter.text}, ${meter.free}` }),
       el("dl", {}, ...meter.rows.map(row => el("div", {}, el("dt", { textContent: row.label }), el("dd", { textContent: row.value }))))] : []),
+    el("h3", { textContent: "Context inspector" }),
+    el("p", { textContent: "Preview the next new turn’s instructions and draft. Provider history and image data are excluded." }),
+    link("Preview context", () => act("inspectContext", { data: promptWithFiles($("input").value.trim(), attached.filter(f => !f.image)) })),
+    el("pre", { id: "context-preview", tabIndex: 0 }),
     el("h3", { textContent: "Project memory" }),
     el("p", { textContent: homeOf(item).memory || "No shared instructions yet." }),
     link("Edit memory", () => openMemory(homeOf(item))),
@@ -328,6 +334,7 @@ function actions() {
     add("Chat color label", () => organizeChat(item, true));
     add("Split conversations", () => openSplit());
     add("Approvals inbox", () => showPanel("inbox"));
+    add("Merge center and automated QA", () => showPanel("review"));
     add("Git checkpoints", () => showPanel("points"));
     add("Edit project", () => editLook(home), projectName(home));
     add("Terminal", () => showTerminal(), "Ctrl `");
@@ -512,12 +519,33 @@ window.receive = message => {
   switch (message.kind) {
     // Comes right before every state and belongs to it.
     case "inbox": inbox = data(); break;
+    case "contextPreview":
+      if (here && !$("ctx").hidden) $("context-preview").textContent = message.data || "Empty prompt";
+      break;
+    case "mergeReview": showReview(message.key, data()); break;
+    case "qaLog":
+    case "qaExit": {
+      const state = checks.get(message.key);
+      if (!state) break;
+      if (message.kind === "qaLog") state.output = (state.output + message.data).slice(-60000);
+      else {
+        state.running = false;
+        state.status = message.data === "0" ? "Passed" : "Check failed · " + message.data;
+      }
+      if (here) showCheckResult();
+      break;
+    }
     case "promptRejected":
       if (message.key === splitKey && !here) {
         const draft = [message.data, splitDrafts.get(splitKey)].filter(Boolean).join("\n");
         splitDrafts.set(splitKey, draft);
         $("split-input").value = draft;
-      } else if (here && !$("input").value) setInput(message.data);
+      } else {
+        const previous = here ? $("input").value : drafts.get(message.key);
+        const draft = [message.data, previous].filter(Boolean).join("\n");
+        drafts.set(message.key, draft);
+        if (here) setInput(draft);
+      }
       break;
     case "activity": notice(message.data); break;
     case "work": setWorks(data()); break;
@@ -528,7 +556,7 @@ window.receive = message => {
     case "webWatch":
       if (here && !stopped) {
         browserTab(true, false);
-        $("web-agent").textContent = "Agent · " + message.data;
+        $("web-agent").replaceChildren(svg("bot"), "Agent · " + message.data);
         showPanel("browser");
       }
       break;

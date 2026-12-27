@@ -1,6 +1,13 @@
 "use strict";
 /* Line icons: Lucide (ISC). A string is a path, everything else is [tag, attributes]. */
 const lines = {
+  "alert": [["circle", {cx:12, cy:12, r:9}], "M12 7v6M12 17v.1"],
+  "clock": [["circle", {cx:12, cy:12, r:9}], "M12 7v5l3 2"],
+  "loading": ["M21 12a9 9 0 1 1-9-9"],
+  "resume": ["M6 4v16l13-8Z"],
+  "bookmark": ["M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-5Z"],
+  "compare": ["M12 3v18M8 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3M16 5h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-3"],
+  "inspect": ["M3 9V5a2 2 0 0 1 2-2h4M15 3h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4", "M10 10l11 4-5 2-2 5Z"],
   "chapters": ["M4 5h16M9 12h11M9 19h11M4 11v2M4 18v2"],
   "inbox": ["M3 13l3-9h12l3 9v7H3z", "M3 13h5l2 3h4l2-3h5"],
   "chat": ["M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z", "M8 9h8M8 13h5"],
@@ -70,7 +77,7 @@ const lines = {
 const looks = ["folder", "code", "terminal", "globe", "gamepad-2", "music", "camera", "palette", "rocket", "flask-conical", "bug", "heart", "star", "flame", "leaf", "cat", "ghost", "bot", "cpu", "database", "shield", "shopping-cart", "book", "droplet", "moon", "coffee"];
 function svg(name) {
   const make = (tag, set) => { const node = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const key in set) node.setAttribute(key, set[key]); return node; };
-  const root = make("svg", { viewBox: "0 0 24 24", class: "line", "aria-hidden": "true" });
+  const root = make("svg", { viewBox: "0 0 24 24", class: "line", "data-symbol": name, "aria-hidden": "true" });
   for (const part of lines[name] || lines.folder) root.append(typeof part === "string" ? make("path", { d: part }) : make(...part));
   return root;
 }

@@ -22,6 +22,7 @@ priv fn branch_chat(mut app: App, index: u64, request: std.json.Cursor) needs { 
     let dest = app.saved.projects.len() - 1
     let label = if source.title.is_empty() { "conversation" } else { source.title.clone() }
     app.saved.projects[dest].title = "Branch · ${excerpt(label, 48)}"
+    app.saved.projects[dest].branch_source = chat_id(source)
     app.saved.projects[dest].branched_from = label.clone()
     app.saved.projects[dest].plan_mode = source.plan_mode
     app.saved.projects[dest].messages = [source.messages[i].clone() for i in 0..(at + 1)]
