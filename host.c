@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib-unix.h>
+#include <gio/gunixsocketaddress.h>
 #include <gtk/gtk.h>
 #include <json-glib/json-glib.h>
 #include <limits.h>
@@ -39,7 +40,10 @@ static GHashTable *children;
 static GtkWidget *window, *layout, *stack, *preview_box;
 static bool framed, frame_shown;
 static WebKitWebView *shell_view, *preview_view;
-static char *shell_uri, *preview_origin, *preview_address;
+static WebKitWebView *parked;
+static bool agent_tab, halted;
+static unsigned browser_epoch;
+static char *shell_uri, *preview_address;
 static guint preview_retry;
 static unsigned preview_attempts;
 static bool preview_load_failed;
@@ -138,17 +142,63 @@ static char *origin_of(const char *address) {
     return g_strdup_printf("%s|%s|%d", scheme, host, g_uri_get_port(uri));
 }
 
+/* The browser goes anywhere on the web, but never to local files or other programs' schemes. */
+static bool browsable(const char *uri) {
+    const char *schemes[] = { "http:", "https:", "about:", "blob:", "data:" };
+    for (size_t i = 0; i < G_N_ELEMENTS(schemes); i++)
+        if (!g_ascii_strncasecmp(uri, schemes[i], strlen(schemes[i]))) return true;
+    return false;
+}
+
 static gboolean navigation(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer unused) {
     (void)unused;
-    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) return FALSE;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        if (view == shell_view || webkit_response_policy_decision_is_mime_type_supported(WEBKIT_RESPONSE_POLICY_DECISION(decision))) return FALSE;
+        webkit_policy_decision_ignore(decision);
+        const char *message = "The browser cannot download files.";
+        event("hostError", "", message, strlen(message));
+        return TRUE;
+    }
     WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
     const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
-    g_autofree char *origin = origin_of(uri);
-    bool allowed = view == shell_view ? !g_strcmp0(uri, shell_uri) :
-        origin && preview_origin && !strcmp(origin, preview_origin);
+    bool allowed = view == shell_view ? !g_strcmp0(uri, shell_uri) : browsable(uri);
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && allowed) return FALSE;
     webkit_policy_decision_ignore(decision);
+    // There is one page, so a link that wants a new window opens in it.
+    if (view != shell_view && allowed) webkit_web_view_load_uri(view, uri);
     return TRUE;
+}
+
+/* window.open: the same single page. */
+static GtkWidget *popup(WebKitWebView *view, WebKitNavigationAction *action, gpointer unused) {
+    (void)unused;
+    const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+    if (uri && browsable(uri)) webkit_web_view_load_uri(view, uri);
+    return NULL;
+}
+
+/* Logins and cookies stay between starts, apart from the app's own page. */
+static WebKitWebContext *browser_context(void) {
+    static WebKitWebContext *context;
+    if (context) return context;
+    g_autofree char *data = g_build_filename(g_get_user_data_dir(), "bloodline", "browser", NULL);
+    g_autofree char *cache = g_build_filename(g_get_user_cache_dir(), "bloodline", "browser", NULL);
+    g_mkdir_with_parents(data, 0700);
+    g_autoptr(WebKitWebsiteDataManager) manager = webkit_website_data_manager_new("base-data-directory", data, "base-cache-directory", cache, NULL);
+    context = webkit_web_context_new_with_website_data_manager(manager);
+    g_autofree char *cookies = g_build_filename(data, "cookies.sqlite", NULL);
+    webkit_cookie_manager_set_persistent_storage(webkit_web_context_get_cookie_manager(context), cookies, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+    return context;
+}
+
+static void preview_moved(GObject *view, GParamSpec *unused, gpointer data) {
+    (void)unused;
+    (void)data;
+    const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(view));
+    if (!uri || WEBKIT_WEB_VIEW(view) != preview_view || (!g_str_has_prefix(uri, "http:") && !g_str_has_prefix(uri, "https:"))) return;
+    g_free(preview_address);
+    preview_address = g_strdup(uri);
+    event(agent_tab ? "webAgentUrl" : "webUrl", "", uri, strlen(uri));
 }
 
 static gboolean permission(WebKitWebView *view, WebKitPermissionRequest *request, gpointer unused) {
@@ -171,6 +221,8 @@ static gboolean close_on_signal(gpointer unused) {
     closed = true;
     return G_SOURCE_REMOVE;
 }
+
+static void serve_agents(void);
 
 int32_t bw_init(const char *directory, size_t length) {
     g_set_prgname("bloodline");
@@ -215,6 +267,7 @@ int32_t bw_init(const char *directory, size_t length) {
     gtk_widget_show_all(window);
     g_timeout_add_seconds(20, tick, NULL);
     webkit_web_view_load_uri(shell_view, shell_uri);
+    serve_agents();
     return 1;
 }
 
@@ -252,7 +305,8 @@ static gboolean preview_failed(WebKitWebView *view, WebKitLoadEvent phase, const
     (void)phase;
     (void)unused;
     g_autofree char *origin = origin_of(uri);
-    if (view != preview_view || !origin || g_strcmp0(origin, preview_origin) || !preview_address ||
+    // Only a server on this computer may still be starting; other failures show WebKit's own page.
+    if (view != preview_view || !origin || !preview_address ||
         g_error_matches(reason, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)) return FALSE;
     preview_load_failed = true;
     if (preview_attempts++ < 15) {
@@ -271,13 +325,92 @@ static void preview_progress(WebKitWebView *view, WebKitLoadEvent stage, gpointe
         event("webReady", "", preview_address, strlen(preview_address));
 }
 
-void bw_preview(const char *url, size_t length) {
+static void switch_browser(bool agent) {
+    if (agent == agent_tab) return;
     if (preview_retry) g_source_remove(preview_retry);
-    preview_retry = 0;
-    preview_attempts = 0;
+    preview_retry = preview_attempts = 0;
+    WebKitWebView *old = preview_view;
+    if (old) {
+        webkit_web_view_evaluate_javascript(old, "window.cancelPick?.()", -1, "vein-agent", NULL, NULL, NULL, NULL);
+        gtk_widget_hide(GTK_WIDGET(old));
+    }
+    preview_view = parked;
+    parked = old;
+    agent_tab = agent;
+    g_clear_pointer(&preview_address, g_free);
+    if (preview_view) {
+        gtk_widget_show(GTK_WIDGET(preview_view));
+        if (frame_shown) gtk_widget_show(preview_box);
+        preview_moved(G_OBJECT(preview_view), NULL, NULL);
+    } else gtk_widget_hide(preview_box);
+}
+
+// Installed before application code. The buffer belongs to this document only.
+static const char *capture_logs =
+    "(()=>{const lines=[]; window.__veinLogs=lines;"
+    "const add=(level,args)=>{try {const msg=args.map(x=>typeof x==='object' && x && !x.stack ? JSON.stringify(x) : String(x?.stack||x)).join(' ');"
+    "lines.push(level+': '+msg.slice(0,1000)); if(lines.length>60) lines.shift()}catch{}};"
+    "for(const k of ['log','info','debug','warn','error']){const orig=console[k].bind(console);console[k]=(...a)=>{orig(...a);add(k,a)}}"
+    "addEventListener('error',e=>add('error',[e.message||'Resource failed',e.filename||e.target?.src||e.target?.href,e.lineno]),true);"
+    "addEventListener('unhandledrejection',e=>add('rejection',[e.reason]));})();";
+
+static void picked(GObject *view, GAsyncResult *result, gpointer unused) {
+    (void)unused;
+    g_autoptr(JSCValue) value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(view), result, NULL);
+    if (!value || WEBKIT_WEB_VIEW(view) != preview_view) return;
+    g_autofree char *text = jsc_value_to_string(value);
+    if (text && *text) event("webPicked", "", text, strlen(text));
+}
+
+static void pick_element(void) {
+    webkit_web_view_call_async_javascript_function(preview_view,
+        "window.cancelPick?.();return new Promise(done=>{"
+        "const end=text=>{removeEventListener('click',click,true);removeEventListener('keydown',key,true);delete window.cancelPick;done(text)};"
+        "const key=e=>{if(e.key==='Escape')end('')};window.cancelPick=()=>end('');"
+        "const click=e=>{if(!e.isTrusted)return;e.preventDefault();e.stopImmediatePropagation();"
+        "const el=e.target,r=el.getBoundingClientRect(),path=[];"
+        "for(let n=el;n;n=n.parentElement){if(n.id){path.unshift('#'+CSS.escape(n.id));break}"
+        "path.unshift(n.localName+(n.parentElement?':nth-child('+([...n.parentElement.children].indexOf(n)+1)+')':''))}"
+        "end(JSON.stringify({page:location.origin+location.pathname,selector:path.join(' > '),"
+        "label:(el.getAttribute('aria-label')||el.innerText||'').slice(0,120),width:Math.round(r.width),height:Math.round(r.height)}).slice(0,2048))};"
+        "addEventListener('click',click,true);addEventListener('keydown',key,true)})",
+        -1, NULL, "vein-agent", NULL, NULL, picked, NULL);
+    gtk_widget_grab_focus(GTK_WIDGET(preview_view));
+}
+
+void bw_preview(const char *url, size_t length) {
     g_autofree char *address = length ? copy_text(url, length) : NULL;
-    g_autofree char *origin = address ? origin_of(address) : NULL;
-    if (preview_view && origin && !g_strcmp0(origin, preview_origin)) {
+    if (!address) {
+        browser_epoch++;
+        if (parked) gtk_widget_destroy(GTK_WIDGET(parked));
+        parked = NULL;
+        agent_tab = false;
+    }
+    if (address && (!strcmp(address, "mine") || !strcmp(address, "agent"))) {
+        switch_browser(!strcmp(address, "agent"));
+        return;
+    }
+    if (address && !strcmp(address, "pick")) {
+        if (preview_view) pick_element();
+        return;
+    }
+    if (address && !strcmp(address, "resume")) { halted = false; return; }
+    if (address && !strcmp(address, "halt")) {
+        halted = true;
+        browser_epoch++;
+        switch_browser(false);
+        if (parked) gtk_widget_destroy(GTK_WIDGET(parked));
+        parked = NULL;
+        return;
+    }
+    if (preview_retry) g_source_remove(preview_retry);
+    preview_retry = preview_attempts = 0;
+    if (address && preview_view && !strcmp(address, "back")) { webkit_web_view_go_back(preview_view); return; }
+    if (address && preview_view && !strcmp(address, "forward")) { webkit_web_view_go_forward(preview_view); return; }
+    if (address && preview_view && !strcmp(address, "reload")) { webkit_web_view_reload(preview_view); return; }
+    if (address && (!strcmp(address, "back") || !strcmp(address, "forward") || !strcmp(address, "reload"))) return;
+    bool web = address && (g_str_has_prefix(address, "http://") || g_str_has_prefix(address, "https://"));
+    if (preview_view && web) {
         g_free(preview_address);
         preview_address = g_steal_pointer(&address);
         if (!g_strcmp0(webkit_web_view_get_uri(preview_view), preview_address))
@@ -287,7 +420,6 @@ void bw_preview(const char *url, size_t length) {
         return;
     }
 
-    g_clear_pointer(&preview_origin, g_free);
     g_clear_pointer(&preview_address, g_free);
     if (preview_view) {
         gtk_widget_destroy(GTK_WIDGET(preview_view));
@@ -295,14 +427,21 @@ void bw_preview(const char *url, size_t length) {
     }
     gtk_widget_hide(preview_box);
     if (!length) return;
-    if (!origin) {
-        const char *message = "Enter an HTTP URL on localhost.";
+    if (!web) {
+        const char *message = "Enter an address that starts with http:// or https://.";
         event("hostError", "", message, strlen(message));
         return;
     }
-    preview_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "is-ephemeral", TRUE, NULL));
-    preview_origin = g_steal_pointer(&origin);
+    preview_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", browser_context(), NULL));
     preview_address = g_steal_pointer(&address);
+    if (agent_tab) {
+        WebKitUserScript *script = webkit_user_script_new(capture_logs, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+        webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(preview_view), script);
+        webkit_user_script_unref(script);
+    }
+    g_signal_connect(preview_view, "create", G_CALLBACK(popup), NULL);
+    g_signal_connect(preview_view, "notify::uri", G_CALLBACK(preview_moved), NULL);
     g_signal_connect(preview_view, "decide-policy", G_CALLBACK(navigation), NULL);
     g_signal_connect(preview_view, "load-failed", G_CALLBACK(preview_failed), NULL);
     g_signal_connect(preview_view, "load-changed", G_CALLBACK(preview_progress), NULL);
@@ -338,6 +477,201 @@ void bw_frame(const char *rect, size_t length) {
     gtk_widget_set_margin_top(preview_box, y);
     gtk_widget_set_size_request(preview_box, width, height);
     if (preview_view) gtk_widget_show(preview_box);
+}
+
+/* Agents use a dedicated tab through a socket only this user can reach; tools/browser_mcp.py talks to it. */
+typedef struct {
+    GSocketConnection *connection;
+    GDataInputStream *input;
+    unsigned waited, epoch;
+    char *reply;
+} Request;
+
+static void sent(GObject *stream, GAsyncResult *result, gpointer data) {
+    Request *request = data;
+    g_output_stream_write_all_finish(G_OUTPUT_STREAM(stream), result, NULL, NULL);
+    g_object_unref(request->input);
+    g_object_unref(request->connection);
+    g_free(request->reply);
+    g_free(request);
+}
+
+static void answer(Request *request, bool ok, const char *text) {
+    if (request->epoch != browser_epoch) { ok = false; text = "Browser session ended."; }
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "ok");
+    json_builder_add_boolean_value(builder, ok);
+    json_builder_set_member_name(builder, "text");
+    json_builder_add_string_value(builder, text);
+    json_builder_end_object(builder);
+    g_autoptr(JsonNode) root = json_builder_get_root(builder);
+    g_autofree char *json = json_to_string(root, FALSE);
+    request->reply = g_strconcat(json, "\n", NULL);
+    g_output_stream_write_all_async(g_io_stream_get_output_stream(G_IO_STREAM(request->connection)),
+        request->reply, strlen(request->reply), G_PRIORITY_DEFAULT, NULL, sent, request);
+}
+
+static cairo_status_t png_chunk(void *buffer, const unsigned char *bytes, unsigned length) {
+    g_byte_array_append(buffer, bytes, length);
+    return CAIRO_STATUS_SUCCESS;
+}
+
+static void snapshot_done(GObject *view, GAsyncResult *result, gpointer data) {
+    g_autoptr(GError) error = NULL;
+    cairo_surface_t *surface = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(view), result, &error);
+    if (!surface) { answer(data, false, error ? error->message : "Snapshot unavailable."); return; }
+    g_autoptr(GByteArray) png = g_byte_array_new();
+    cairo_status_t status = cairo_surface_write_to_png_stream(surface, png_chunk, png);
+    cairo_surface_destroy(surface);
+    if (status != CAIRO_STATUS_SUCCESS) { answer(data, false, cairo_status_to_string(status)); return; }
+    g_autofree char *encoded = g_base64_encode(png->data, png->len);
+    answer(data, true, encoded);
+}
+
+static void scripted(GObject *view, GAsyncResult *result, gpointer data) {
+    g_autoptr(GError) error = NULL;
+    g_autoptr(JSCValue) value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(view), result, &error);
+    g_autofree char *text = value ? jsc_value_to_string(value) : NULL;
+    answer(data, text != NULL, text ? text : error ? error->message : "The page did not answer.");
+}
+
+/* Runs apart from the page's own scripts; arguments are passed as values, never pasted into the code. */
+static WebKitWebView *agent_view(void) {
+    return agent_tab ? preview_view : parked;
+}
+
+static void read_agent_page(Request *request, const char *body) {
+    webkit_web_view_call_async_javascript_function(agent_view(), body, -1, NULL, "vein-agent", NULL, NULL, scripted, request);
+}
+
+/* A control's number is its place in this list; each call looks it up again, nothing is kept in the page. */
+#define CONTROLS \
+    "const found = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=link]')]" \
+    ".filter(e => e.checkVisibility()).slice(0, 200);"
+
+static const char *READ_PAGE =
+    CONTROLS
+    "const label = e => (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.name || (e.type === 'password' ? '' : e.value) || '')"
+    ".trim().replace(/\\s+/g, ' ').slice(0, 80);"
+    "return `URL: ${location.href}\\nTitle: ${document.title}\\n\\n${(document.body?.innerText || '').slice(0, 12000)}\\n\\nControls:\\n`"
+    " + found.map((e, i) => `[${i}] ${e.tagName.toLowerCase()}${e.type ? ' ' + e.type : ''} ${label(e)}`).join('\\n');";
+
+static gboolean when_loaded(gpointer data) {
+    Request *request = data;
+    if (request->epoch != browser_epoch || !agent_view()) { answer(request, false, "The page was closed."); return G_SOURCE_REMOVE; }
+    request->waited++;
+    if (request->waited < 3 || (webkit_web_view_is_loading(agent_view()) && request->waited < 100)) return G_SOURCE_CONTINUE;
+    read_agent_page(request, READ_PAGE);
+    return G_SOURCE_REMOVE;
+}
+
+static void acted(GObject *view, GAsyncResult *result, gpointer data) {
+    g_autoptr(GError) error = NULL;
+    g_autoptr(JSCValue) value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(view), result, &error);
+    g_autofree char *problem = value ? jsc_value_to_string(value) : NULL;
+    if (!problem || *problem) { answer(data, false, problem ? problem : error ? error->message : "The page did not answer."); return; }
+    g_timeout_add(200, when_loaded, data);
+}
+
+static void asked(GObject *source, GAsyncResult *result, gpointer data) {
+    Request *request = data;
+    g_autofree char *line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source), result, NULL, NULL);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!line || !json_parser_load_from_data(parser, line, -1, NULL) || !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser))) {
+        answer(request, false, "Unreadable request.");
+        return;
+    }
+    JsonObject *object = json_node_get_object(json_parser_get_root(parser));
+    const char *op = json_object_get_string_member_with_default(object, "op", "");
+    if (halted || request->epoch != browser_epoch) { answer(request, false, "Agent browsing stopped."); return; }
+    switch_browser(true);
+    event("webWatch", "", op, strlen(op));
+    if (!strcmp(op, "open")) {
+        const char *url = json_object_get_string_member_with_default(object, "url", "");
+        if (!g_str_has_prefix(url, "http://") && !g_str_has_prefix(url, "https://")) {
+            answer(request, false, "Only http and https addresses can be opened.");
+            return;
+        }
+        // Without the interface's rectangle the page would open beside the app; it stays hidden until the tab is shown.
+        if (!framed) bw_frame("", 0);
+        bw_preview(url, strlen(url));
+        g_timeout_add(200, when_loaded, request);
+        return;
+    }
+    if (!preview_view) { answer(request, false, "No page is open. Use open first."); return; }
+    if (!strcmp(op, "screenshot")) {
+        webkit_web_view_get_snapshot(preview_view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                     NULL, snapshot_done, request);
+        return;
+    }
+    if (!strcmp(op, "console")) {
+        webkit_web_view_call_async_javascript_function(preview_view,
+            "return window.__veinLogs?.join('\\n').slice(-16000)||'No console messages.'",
+            -1, NULL, NULL, NULL, NULL, scripted, request);
+        return;
+    }
+    if (!strcmp(op, "read")) { read_agent_page(request, READ_PAGE); return; }
+    if (!strcmp(op, "back")) {
+        webkit_web_view_go_back(preview_view);
+        g_timeout_add(200, when_loaded, request);
+        return;
+    }
+    if (strcmp(op, "click") && strcmp(op, "type")) { answer(request, false, "Unknown request."); return; }
+    GVariantDict arguments;
+    g_variant_dict_init(&arguments, NULL);
+    g_variant_dict_insert(&arguments, "ref", "i", (gint32)json_object_get_int_member_with_default(object, "ref", -1));
+    g_variant_dict_insert(&arguments, "text", "s", json_object_get_string_member_with_default(object, "text", ""));
+    g_variant_dict_insert(&arguments, "submit", "i", (gint32)json_object_get_boolean_member_with_default(object, "submit", FALSE));
+    g_variant_dict_insert(&arguments, "typing", "i", (gint32)!strcmp(op, "type"));
+    webkit_web_view_call_async_javascript_function(preview_view,
+        CONTROLS
+        "const e = found[ref];"
+        "if (!e) return 'There is no control with that number. Read the page again.';"
+        "e.scrollIntoView({block:'center',inline:'nearest'});"
+        "const mark=e.animate([{outline:'3px solid #ff4141'},{outline:'3px solid #ff4141'}],900);"
+        "await new Promise(r=>setTimeout(r,250));"
+        "if (!typing) { e.click(); return ''; }"
+        "if (!('value' in e)) return 'That is not a field.';"
+        "e.focus();"
+        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, text);"
+        "e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));"
+        "if (submit) { if (e.form) e.form.requestSubmit(); else e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }"
+        "return '';",
+        -1, g_variant_dict_end(&arguments), "vein-agent", NULL, NULL, acted, request);
+}
+
+static gboolean agent_connected(GSocketService *service, GSocketConnection *connection, GObject *unused, gpointer data) {
+    (void)service;
+    (void)unused;
+    (void)data;
+    Request *request = g_new0(Request, 1);
+    request->epoch = browser_epoch;
+    request->connection = g_object_ref(connection);
+    request->input = g_data_input_stream_new(g_io_stream_get_input_stream(G_IO_STREAM(connection)));
+    g_data_input_stream_read_line_async(request->input, G_PRIORITY_DEFAULT, NULL, asked, request);
+    return TRUE;
+}
+
+static char *agent_socket;
+
+static void forget_socket(void) { unlink(agent_socket); }
+
+static void serve_agents(void) {
+    g_autofree char *name = g_strdup_printf("vein-browser-%d.sock", (int)getpid());
+    g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
+    unlink(path);
+    g_autoptr(GSocketAddress) address = g_unix_socket_address_new(path);
+    GSocketService *service = g_socket_service_new();
+    if (!g_socket_listener_add_address(G_SOCKET_LISTENER(service), address, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, NULL)) {
+        g_object_unref(service);
+        return;
+    }
+    chmod(path, 0600);
+    agent_socket = g_strdup(path);
+    atexit(forget_socket);
+    g_signal_connect(service, "incoming", G_CALLBACK(agent_connected), NULL);
+    g_setenv("VEIN_BROWSER_SOCKET", path, TRUE);
 }
 
 static bool start_artery_picker(bool folder, bool multiple, const char *title) {
@@ -714,7 +1048,6 @@ void bw_shutdown(void) {
     g_free(shell_uri);
     if (preview_retry) g_source_remove(preview_retry);
     g_free(preview_address);
-    g_free(preview_origin);
 }
 
 int64_t bw_temp(const char *parent, size_t length, char *out, size_t capacity) {

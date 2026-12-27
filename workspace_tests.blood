@@ -1292,10 +1292,3 @@ test "a request asked a third time is offered as a skill, once" {
     assert(habit_of(projects, [once], "please fix the padding of the sidebar buttons") is .None)
     assert(habit_of(projects, [], "write a poem about the sea") is .None)
 }
-
-test "only web addresses reach Chromium" {
-    assert(web_address("https://example.org/a?b=1"))
-    assert(!web_address("--user-data-dir=/tmp"))
-    assert(!web_address("file:///etc/passwd"))
-    assert(!web_address("http://a b"))
-}

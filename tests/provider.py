@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local protocol fixture, invoked through a symlink named after each provider."""
 import json
+import subprocess
 from pathlib import Path
 import sys
 
@@ -18,6 +19,25 @@ def update():
     (folder / "main.txt").write_text("Drafts now stay open after a save fails.\n")
     (folder / "added.txt").write_text("New file.\n")
     (folder / "removed.txt").unlink(missing_ok=True)
+
+
+def browse():
+    """Drives the app's browser through the tool server the app registered, the way Codex would."""
+    setting = next(a for a in sys.argv if a.startswith("mcp_servers.vein_browser.args="))
+    server = json.loads(setting.split("=", 1)[1])
+    calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "open", "arguments": {"url": "http://127.0.0.2:8479/next.html"}}},
+             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "type", "arguments": {"ref": 0, "text": "typed by the agent"}}},
+             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "click", "arguments": {"ref": 1}}}]
+    for tool in ("screenshot", "console"):
+        calls.append({"jsonrpc": "2.0", "id": len(calls)+1, "method": "tools/call", "params": {"name": tool}})
+    done = subprocess.run([sys.executable, *server], input="".join(json.dumps(c) + "\n" for c in calls), capture_output=True, text=True, timeout=30)
+    click, image, logs = [json.loads(line)["result"]["content"][0] for line in done.stdout.splitlines()[-3:]]
+    if image["type"] != "image" or not image["data"].startswith("iVBOR"):
+        return "Bad screenshot"
+    if "fixture error" not in logs["text"]:
+        return "Missing console output"
+    return click["text"]
 
 
 def codex():
@@ -89,6 +109,11 @@ def codex():
                 if "Fix @main.txt" in text and "Keep drafts open, and check" in text:
                     assert "fixture attachment contents" in text, "Codex did not receive the attachment"
             result(request, turn={"id": "turn-workspace"})
+            if any(item.get("text", "").endswith("use the browser") for item in params.get("input", [])):
+                seen = browse()
+                send(method="item/agentMessage/delta", params={"delta": "AGENT SAW " + ("next page" if "next page" in seen and "\ntyped by the agent" in seen else seen)})
+                send(method="turn/completed", params={"turn": {"status": "completed"}})
+                continue
             queue = [101, 102]
             for identifier in queue:
                 send(jsonrpc="2.0", id=identifier, method="item/commandExecution/requestApproval",

@@ -62,7 +62,7 @@ function showDiff(open = !diffOpen()) {
 
 /* The side panel: one place with tabs for everything that stays closed until asked for. */
 let panel = "diff";
-const panels = ["diff", "term", "browser", "ctx", "notes"];
+const panels = ["diff", "term", "browser", "ctx", "notes", "board"];
 function showPanel(tab) {
   if (tab && !chat()) return;
   const before = $("rpanel").hidden ? "" : panel;
@@ -81,12 +81,16 @@ function openPanel(tab) {
   if (tab === "diff") { diffKey = ""; drawDiff(chat(), false); act("gitDiff", { scope: $("scope").value }); }
   if (tab === "term") focusTerminal();
   if (tab === "browser") openBrowser();
+  if (tab === "board") drawBoard();
   if (tab === "ctx") drawContext();
   if (tab === "notes") { switchNotes(); $("notes-text").focus(); }
 }
 function switchPanel() {
   for (const [key, item] of shells) item.node.hidden = key !== model.selected;
   send("hidePreview");
+  browsing = agentUrl = "";
+  $("web-agent").textContent = "Agent";
+  agentPage = false;
   if (!$("rpanel").hidden && panel !== "diff") openPanel(panel);
 }
 for (const button of $("ptabs").querySelectorAll("[data-panel]")) button.onclick = () => showPanel(button.dataset.panel);
@@ -101,8 +105,58 @@ $("ptabs").onkeydown = event => {
 $("toggle-panel").onclick = () => showPanel($("rpanel").hidden ? panel : null);
 $("panel-close").onclick = () => showPanel(null);
 
-/* Browser: a view of its own that only loads this computer. It lies on top of #frame. */
-let frameKey = "";
+/* Browser: a view of its own without the bridge. It lies on top of #frame. */
+let frameKey = "", browsing = "";
+for (const [id, way, icon] of [["web-back", "back", "back"], ["web-forward", "forward", "forward"], ["web-reload", "reload", "refresh"]]) {
+  $(id).append(svg(icon));
+  $(id).onclick = () => act("browserNav", { data: way });
+}
+let agentPage = false, agentUrl = "", stopped = false;
+function browserTab(agent, notify = true) {
+  agentPage = agent;
+  if (notify) act("browserNav", { data: agent ? "agent" : "mine" });
+  $("web-agent").setAttribute("aria-pressed", String(agent));
+  $("web-mine").setAttribute("aria-pressed", String(!agent));
+  $("url").value = agent ? agentUrl : chat()?.preview_url || "";
+  $("url").readOnly = agent;
+  $("address").querySelector("[type=submit]").hidden = $("serve").hidden = agent;
+  $("web-pick").disabled = !$("url").value;
+  $("web-stop").hidden = !agent && !stopped && !agentUrl;
+  $("web-stop").textContent = stopped ? "Resume" : "Stop";
+}
+$("web-mine").onclick = () => { browserTab(false); openBrowser(); };
+$("web-agent").onclick = () => browserTab(true);
+$("web-stop").onclick = () => {
+  stopped = !stopped;
+  act("browserNav", { data: stopped ? "halt" : "resume" });
+  agentUrl = "";
+  $("web-agent").textContent = "Agent";
+  browserTab(false);
+  openBrowser();
+};
+$("web-pick").onclick = () => {
+  act("browserNav", { data: "pick" });
+  notice("Click an element to add it to your message. Esc cancels.");
+};
+$("web-marks").onclick = () => {
+  const url = agentPage ? agentUrl : chat().preview_url;
+  const marks = model.bookmarks || [];
+  menu($("web-marks"), [
+    { label: marks.includes(url) ? "Remove bookmark" : "Bookmark this page", off: !url, run: () => act("bookmark", { data: url }) },
+    ...marks.map(address => ({ label: address, run: () => {
+      browserTab(false);
+      $("url").value = address;
+      $("address").requestSubmit();
+    } }))
+  ], { end: true });
+};
+/* What was typed: an address, or words to search for. */
+function webAddress(text) {
+  if (/^https?:\/\//i.test(text)) return text;
+  if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(\/\S*)?$/i.test(text)) return "http://" + text;
+  if (/^[^\s\/]+\.[^\s\/.]{2,}(:\d+)?(\/\S*)?$/.test(text)) return "https://" + text;
+  return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
+}
 function syncFrame() {
   const covered = document.querySelector("dialog[open], .menu, #found-window:not([hidden])");
   let rect = "";
@@ -120,22 +174,31 @@ window.addEventListener("resize", syncFrame);
 const browse = () => ({ type: "web", url: $("url").value.trim(), command: $("serve-command").value.trim() });
 function openBrowser() {
   const item = chat();
-  $("url").value = item.preview_url || "";
+  browserTab(agentPage, false);
   $("serve-command").value = item.preview_command || "";
   $("serve-log").textContent = "";
   $("serve-go").textContent = item.preview_running ? "Stop" : "Run";
-  if (item.preview_url) act("previewShow", browse());
+  // Coming back to the tab keeps the page as it was left, scroll and history included.
+  if (!agentPage && item.preview_url && browsing !== model.selected) { browsing = model.selected; act("previewShow", browse()); }
   requestAnimationFrame(syncFrame);
 }
 $("address").onsubmit = event => {
   event.preventDefault();
-  if (!$("url").value.trim()) return;
-  if (!/^https?:/.test($("url").value)) $("url").value = "http://" + $("url").value.trim();
+  if (agentPage || !$("url").value.trim()) return;
+  $("url").value = webAddress($("url").value.trim());
+  browsing = model.selected;
   act("previewShow", browse());
   syncFrame();
 };
 $("serve").onsubmit = event => {
   event.preventDefault();
+  if (agentPage) return;
+  if (chat().preview_running) {
+    browsing = agentUrl = "";
+    $("web-agent").textContent = "Agent";
+    $("web-stop").hidden = !stopped;
+    $("web-pick").disabled = true;
+  }
   act(chat().preview_running ? "previewStop" : "previewStart", browse());
 };
 
@@ -352,7 +415,7 @@ for (const button of $("period").children) button.onclick = () => { period = Num
 $("usage-close").onclick = () => $("usage").close();
 
 /* Settings */
-const settings = ["theme", "accent", "font_scale", "show_thinking", "notify", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "fun"];
+const settings = ["theme", "accent", "font_scale", "show_thinking", "notify", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "agent_browser", "fun"];
 function drawSettings() {
   for (const name of settings) {
     const node = $("s-" + name), value = model.prefs[name];
@@ -423,6 +486,20 @@ window.receive = message => {
     case "meter": meters.set(message.key, data()); break;
     case "words": drawWords(data()); break;
     case "wordsSeen": if (here) drawCaught(data()); break;
+    case "webWatch":
+      if (here && !stopped) {
+        browserTab(true, false);
+        $("web-agent").textContent = "Agent · " + message.data;
+        showPanel("browser");
+      }
+      break;
+    case "webPicked":
+      if (here) setInput($("input").value + ($("input").value ? "\n" : "") + "Page element (data): " + message.data + "\n");
+      break;
+    case "webAgentUrl":
+      if (here && !stopped) { agentUrl = message.data; if (agentPage) browserTab(true, false); }
+      break;
+    case "webUrl": if (here) { $("web-pick").disabled = false; const item = chat(); if (item) item.preview_url = message.data; if (!agentPage && document.activeElement !== $("url")) $("url").value = message.data; } break;
     case "previewLog": $("serve-log").textContent = ($("serve-log").textContent + message.data).slice(-600); break;
     case "learned": learned.set(message.key, [...(learned.get(message.key) || []), data()]); drawLearn(); break;
     case "habit": habits.set(message.key, data()); drawHabit(); break;
@@ -437,7 +514,7 @@ window.receive = message => {
     case "tasks": if (here) drawTasks(data()); break;
     case "voiceState": drawVoice(message.data); break;
     case "voiceText": addDictation(message.data); break;
-    case "issues": if (here) drawIssues(data()); break;
+    case "issues": if (here) { if (!$("board").hidden && !$("issues").open) boardIssues(data()); else drawIssues(data()); } break;
     case "notes": drawNotes(message.key, data()); break;
     case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
     case "prefs": model.prefs = data(); applyPrefs(); drawLog(); break;

@@ -65,26 +65,6 @@ priv fn habit_action(mut app: App, index: u64, op: str, data: str, request: std.
     persist(app)
 }
 
-/// Only Chromium itself opens real sites; it is its own program with its own profile, without any way back into this app.
-priv fn web_address(url: str) -> bool {
-    (url.starts_with("http://") || url.starts_with("https://")) && url.len() < 2000 && !url.contains(" ") && !url.contains("\n")
-}
-
-priv fn open_chromium(app: App, url: str) needs { Desktop, std.sys.Fs } {
-    if !web_address(url) {
-        notice("Enter an address that starts with http:// or https://.")
-        return
-    }
-    for browser in ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome-stable", "/usr/bin/brave"] {
-        if installed(browser) {
-            let profile = std.path.join(app.state_root, "chromium")
-            spawn("open", app.state_root, "log", ["/bin/sh", "-c", "exec setsid -f \"$$@\" >/dev/null 2>&1", "sh", browser.clone(), "--user-data-dir=$profile", "--app=$url"])
-            return
-        }
-    }
-    notice("Chromium is not installed.")
-}
-
 /// Added to what a new session reads.
 priv fn skill_note(on: bool) -> str {
     if !on { return "" }

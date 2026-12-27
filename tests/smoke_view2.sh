@@ -3,7 +3,14 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
+server=
+trap 'rm -rf -- "$scratch"; [ -z "$server" ] || kill "$server" 2>/dev/null' EXIT HUP INT TERM
+# Two pages for the browser tab, the first one moving on by itself.
+mkdir "$scratch/site"
+printf '<meta http-equiv="refresh" content="3;url=next.html">start\n' > "$scratch/site/start.html"
+printf 'next page<script>console.error("fixture error")</script><form onsubmit="event.preventDefault();o.textContent=q.value"><input id=q aria-label=Name><button>Say</button></form><p id=o></p>\n' > "$scratch/site/next.html"
+python3 -I -m http.server 8479 --bind 127.0.0.2 --directory "$scratch/site" >/dev/null 2>&1 &
+server=$!
 mkdir "$scratch/a" "$scratch/b" "$scratch/bin" "$scratch/home"
 export HOME="$scratch/home"
 # One reply, logged twice the way Claude Code does it, for the usage page.
@@ -41,7 +48,7 @@ for project in a b; do
     git -C "$folder" commit -qm base
 done
 export PATH="$scratch/bin:$PATH"
-export BLOOD_WORKSPACE_SMOKE=1 BLOOD_WORKSPACE_STATE="$scratch/state" SHELL=/bin/sh
+export BLOODLINE_HOME="$root" BLOOD_WORKSPACE_SMOKE=1 BLOOD_WORKSPACE_STATE="$scratch/state" SHELL=/bin/sh
 binary=${BLOOD_WORKSPACE_BINARY:-$root/build/blood-workspace}
 timeout 60s "$binary" "$scratch/view" "$scratch/a" "$scratch/b" | tee "$scratch/first.log"
 grep -qx VIEW2_OK "$scratch/first.log"

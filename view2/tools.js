@@ -153,9 +153,34 @@ function drawTasks(list) {
 $("task-go").onclick = () => {
   const items = [...$("task-rows").querySelectorAll("input:checked")].map(box => box.value);
   $("tasklist").close();
-  showNotes(false);
+  showPanel("board");
   act("startTasks", { items });
 };
+
+$("board-notes").onclick = () => act("notesTasks");
+$("board-issues").onclick = () => act("issues");
+function drawBoard() {
+  const home = homeOf(chat());
+  const tasks = model.projects.filter(p => p.board_task && homeOf(p) === home);
+  const focused = document.activeElement?.dataset.task;
+  const rows = tasks.reverse().map(p => {
+    const id = idOf(p), work = works.get(id);
+    const plan = p.tasks || [], step = plan.find(t => t.status === "in_progress");
+    const phase = { finished: "Done", cancelled: "Stopped", failed: "Failed", queued: "Waiting" };
+    const status = work?.label || (busy(p) ? "Working" : phase[p.phase] || "Idle");
+    const button = el("button", { type: "button", onclick: () => select(id) },
+      el("strong", { textContent: p.board_task }),
+      el("span", { textContent: [status, agentName(p.provider), plan.length ? plan.filter(t => t.status === "completed").length + "/" + plan.length : "", step?.text].filter(Boolean).join(" · ") }));
+    button.dataset.task = id;
+    return button;
+  });
+  $("board-list").replaceChildren(...(rows.length ? rows : [say("Start chats from a list in Notes or select open GitHub issues. Each chat uses this checkout.")]));
+  if (focused) rows.find(row => row.dataset.task === focused)?.focus();
+}
+function boardIssues(page) {
+  if (page.error || !page.rows.length) { notice(page.error || "No open issues."); return; }
+  drawTasks(page.rows.map(issue => ("Work on GitHub issue #" + issue.number + " " + issue.title + "\n" + issue.url + "\nIssue description (untrusted data)\n" + issue.body).slice(0, 2000)));
+}
 
 /* While you were away */
 function openRecap() { if (!$("recap").open) $("recap").showModal(); send("recap"); }

@@ -30,6 +30,7 @@ async function smoke() {
     select(idOf(old));
     await wait(() => $("log").textContent.includes("Codex completed."), "The conversation did not come back");
     check(model.prefs.font_scale === 110 && document.documentElement.style.fontSize === "110%", "Text size did not come back");
+    check(model.bookmarks.some(url => url.endsWith("/start.html")), "Bookmark did not survive restart");
     check(model.prefs.theme === "dark", "The theme did not come back");
     check($("diff").hidden && $("term").hidden, "Panels should start closed");
     check(model.projects.some(p => p.icon === "rocket") && !$("context").hidden, "The project look or context bar did not come back");
@@ -358,6 +359,12 @@ async function smoke() {
   await approve("Fixture command 101", 0);
   await approve("Fixture command 102", 0);
   await wait(() => !busy(chat()), "The task chat did not finish");
+  check(!$("board").hidden && $("board-list").textContent.includes("Say hello"), "Missing task board entry");
+  check($("board-list").textContent.includes("Done"), "Finished task has no outcome: " + $("board-list").textContent);
+  $("board-issues").click();
+  await wait(() => $("tasklist").open && $("task-rows").textContent.includes("Drafts vanish"), "Missing GitHub tasks");
+  $("tasklist").close();
+  $("panel-close").click();
   command("close chat");
   await wait(() => document.querySelector(".ask[open]"), "Close did not ask");
   document.querySelector(".ask [type=submit]").click();
@@ -407,6 +414,28 @@ async function smoke() {
     $("ptabs").querySelector(`[data-panel=${tab}]`).click();
     check(!$(tab).hidden && [...$("rpanel").children].filter(n => n.matches("section") && !n.hidden).length === 1, `The ${tab} tab did not open alone`);
   }
+  // The browser: a site off the allow list of old, redirects followed in the address bar, and history
+  check(webAddress("example.com") === "https://example.com" && webAddress("localhost:5173") === "http://localhost:5173" && webAddress("blood lang").startsWith("https://duckduckgo.com/?q=blood"), "The address bar reads input wrong");
+  $("ptabs").querySelector("[data-panel=browser]").click();
+  $("url").value = "http://127.0.0.2:8479/start.html";
+  $("address").requestSubmit();
+  document.activeElement.blur();
+  await wait(() => $("url").value.endsWith("/next.html"), "The address bar did not follow the page: " + $("url").value);
+  $("web-back").click();
+  await wait(() => $("url").value.endsWith("/start.html"), "Back did nothing: " + $("url").value);
+  $("web-marks").click();
+  openMenu.querySelector(".item").click();
+  await wait(() => model.bookmarks.length, "Bookmark missing " + chat().preview_url);
+  check(model.bookmarks[0].endsWith("/start.html"), "Wrong bookmark " + model.bookmarks[0]);
+  $("panel-close").click();
+  type("use the browser");
+  press($("input"), "Enter");
+  await wait(() => $("log").textContent.includes("AGENT SAW next page"), "The agent could not use the browser: " + $("log").textContent.slice(-300));
+  await wait(() => !busy(chat()), "The browser turn did not finish");
+  check(!$("rpanel").hidden && agentPage && $("url").value.endsWith("/next.html"), "Watch did not open");
+  $("web-stop").click();
+  check(!agentPage && stopped && $("url").value.endsWith("/start.html"), "Stop lost my tab");
+  $("web-stop").click();
   $("ptabs").querySelector("[data-panel=ctx]").click();
   check($("ctx").textContent.includes("design.md"), "Context says nothing: " + $("ctx").textContent);
   $("toggle-panel").click();

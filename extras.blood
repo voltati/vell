@@ -86,6 +86,7 @@ priv fn start_tasks(mut app: App, index: u64, request: std.json.Cursor) needs { 
     for task in tasks {
         if !chat_like(mut app, source) { return }
         let at = app.saved.projects.len() - 1
+        app.saved.projects[at].board_task = excerpt(task, 160)
         submit_prompt(mut app, at, task, "")
     }
 }

@@ -35,6 +35,34 @@ priv fn config_key(name: str) -> bool {
 }
 
 /// Arguments that keep the servers switched off for this project out of a new agent process.
+/// Where the browser's tool server is and how it reaches the app. Empty outside the desktop app.
+priv fn browser_server(on: bool) -> Vec<str> needs { std.sys.Env } {
+    let socket = std.sys.Env.var("VEIN_BROWSER_SOCKET").unwrap_or("")
+    let install = std.sys.Env.var("BLOODLINE_HOME").unwrap_or("")
+    if !on || socket.is_empty() || install.is_empty() { return [] }
+    ["-I", std.path.join(install, "tools/browser_mcp.py"), move socket]
+}
+
+priv fn browser_args(provider: str, server: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if server.len() == 0 { return move out }
+    if provider == "claude" {
+        out.push("--mcp-config={\"mcpServers\":{\"vein-browser\":{\"command\":\"python3\",\"args\":${std.json.encode(server)}}}}")
+    } else if provider == "codex" {
+        out.push("-c")
+        out.push("mcp_servers.vein_browser.command=\"python3\"")
+        out.push("-c")
+        out.push("mcp_servers.vein_browser.args=${std.json.encode(server)}")
+    }
+    move out
+}
+
+/// The same for agents that speak ACP, as the list their session takes.
+priv fn browser_acp(server: Vec<str>) -> str {
+    if server.len() == 0 { return "[]" }
+    "[{\"name\":\"vein-browser\",\"command\":\"python3\",\"args\":${std.json.encode(server)},\"env\":[]}]"
+}
+
 priv fn mcp_args(project: Project) -> Vec<str> {
     let out: Vec<str> = []
     if project.provider == "claude" {

@@ -212,7 +212,24 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         }
         "childLine" | "childExit" | "childError" | "childLog" => child_event(mut app, op, key, data)
         "hostError" => notice(excerpt(data, 500))
+        "webWatch" | "webPicked" | "webAgentUrl" => emit(op, app.saved.selected, data)
+        "bookmark" => {
+            if (data.starts_with("https://") || data.starts_with("http://")) && data.len() <= 4096 {
+                let kept: Vec<str> = [url.clone() for url in app.saved.bookmarks if url != data]
+                if kept.len() == app.saved.bookmarks.len() { kept.push(data.clone()) }
+                app.saved.bookmarks = move kept
+                persist(app)
+                render(app)
+            }
+        }
         "webReady" => emit("webReady", app.saved.selected, data)
+        "webUrl" => {
+            if selected(app) is .Some(index) { app.saved.projects[index].preview_url = data.clone() }
+            emit("webUrl", app.saved.selected, data)
+        }
+        "browserNav" => {
+            if data == "back" || data == "forward" || data == "reload" || data == "mine" || data == "agent" || data == "pick" || data == "halt" || data == "resume" { Desktop.preview(std.bytes.of_str(data)) }
+        }
         "testResult" => {
             if std.sys.Env.var("BLOOD_WORKSPACE_SMOKE").unwrap_or("") == "1" {
                 try { std.sys.Stdio.write_out("$data\n")? } catch {
@@ -511,10 +528,6 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "habitYes" | "habitNo" => {
             habit_action(mut app, index, op, data, request)
-            return
-        }
-        "chromium" => {
-            open_chromium(app, data)
             return
         }
         "exportMarkdown" => {

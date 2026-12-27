@@ -115,6 +115,7 @@
           <button type="button" role="tab" data-panel="browser">Browser</button>
           <button type="button" role="tab" data-panel="ctx">Context</button>
           <button type="button" role="tab" data-panel="notes">Notes</button>
+          <button type="button" role="tab" data-panel="board">Tasks</button>
           <span class="gap"></span>
           <button type="button" id="panel-close" class="only icon i-close" aria-label="Close panel" title="Close panel"></button>
         </div>
@@ -135,10 +136,23 @@
       </section>
       <section id="term" aria-label="Terminal" hidden></section>
       <section id="browser" aria-label="Browser" hidden>
-        <form id="address"><input id="url" aria-label="Address" placeholder="http://127.0.0.1:5173, or any site for Chromium" spellcheck="false" autocomplete="off"><button type="submit" class="outline">Go</button><button type="button" id="chromium" class="outline" title="Open this address in a real Chromium window">Chromium</button></form>
+        <div class="web-tools">
+          <button id="web-mine" aria-pressed="true">My tab</button>
+          <button id="web-agent" aria-pressed="false">Agent</button>
+          <button id="web-stop" hidden>Stop</button>
+          <span class="gap"></span>
+          <button id="web-pick" title="Click a page element to add it to your message">Point at it</button>
+          <button id="web-marks" aria-haspopup="menu">Bookmarks</button>
+        </div>
+        <form id="address"><button type="button" id="web-back" class="only" aria-label="Back" title="Back"></button><button type="button" id="web-forward" class="only" aria-label="Forward" title="Forward"></button><button type="button" id="web-reload" class="only" aria-label="Reload" title="Reload"></button><input id="url" aria-label="Address" placeholder="Address or search" spellcheck="false" autocomplete="off"><button type="submit" class="outline">Go</button></form>
         <form id="serve"><input id="serve-command" aria-label="Command that starts the server" placeholder="Start command, e.g. npm run dev" spellcheck="false" autocomplete="off"><button type="submit" class="outline" id="serve-go">Run</button></form>
         <pre id="serve-log" aria-label="Server output"></pre>
-        <div id="frame"><p class="none">Shows a site that runs on this computer.</p></div>
+        <div id="frame"><p class="none">Type an address or search for something.</p></div>
+      </section>
+      <section id="board" aria-label="Task board" hidden>
+        <h2>Task board</h2>
+        <div class="row"><button id="board-notes" class="outline">From notes</button><button id="board-issues" class="outline">From GitHub issues</button></div>
+        <div id="board-list"></div>
       </section>
       <section id="ctx" aria-label="Context" hidden></section>
       <section id="notes" aria-label="Notes" hidden>
@@ -221,7 +235,7 @@
       <header><h3 id="page-name"></h3><button type="button" id="settings-close" class="only icon i-close" aria-label="Close settings" title="Close settings"></button></header>
       <div class="page" data-page="general" role="tabpanel" hidden><label class="setting"><span><b>Pick the model for me</b><small>Chooses model and effort from your first message.</small></span><input type="checkbox" id="s-auto_route"></label><label class="setting"><span><b>Notifications</b><small>Tell me when an agent finishes while the window is in the background.</small></span><input type="checkbox" id="s-notify"></label></div>
       <div class="page" data-page="appearance" role="tabpanel" hidden><label class="setting"><span><b>Theme</b><small>Follows your system unless you pick one.</small></span><select id="s-theme" aria-label="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select></label><label class="setting"><span><b>Accent color</b><small>Buttons, switches and focus rings.</small></span><select id="s-accent" aria-label="accent"><option value="">Blue</option><option value="red">Red</option><option value="orange">Orange</option><option value="green">Green</option><option value="cyan">Cyan</option><option value="violet">Violet</option><option value="pink">Pink</option></select></label><label class="setting"><span><b>Text size</b><small>Scales the whole interface.</small></span><select id="s-font_scale" aria-label="font_scale"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="120">120%</option><option value="135">135%</option><option value="150">150%</option></select></label><label class="setting"><span><b>Compact</b><small>Less space between rows.</small></span><input type="checkbox" id="s-compact"></label><label class="setting"><span><b>Wrap code</b><small>Long lines in code and changes break instead of scrolling.</small></span><input type="checkbox" id="s-wrap_code"></label><label class="setting"><span><b>High contrast</b><small>Stronger text and borders.</small></span><input type="checkbox" id="s-high_contrast"></label><label class="setting"><span><b>Reduce motion</b><small>Turns animations off.</small></span><input type="checkbox" id="s-reduce_motion"></label><label class="setting"><span><b>Fun</b><small>Sillier words while it works, and a little splash when it is done.</small></span><input type="checkbox" id="s-fun"></label></div>
-      <div class="page" data-page="chat" role="tabpanel" hidden><label class="setting"><span><b>Show thinking</b><small>Include the agent’s thinking in the conversation.</small></span><input type="checkbox" id="s-show_thinking"></label><label class="setting"><span><b>Send with Ctrl+Enter</b><small>Enter then makes a new line.</small></span><input type="checkbox" id="s-send_ctrl"></label><label class="setting"><span><b>Ask before using a skill</b><small>New sessions look for a fitting skill and ask you first.</small></span><input type="checkbox" id="s-ask_skills"></label></div>
+      <div class="page" data-page="chat" role="tabpanel" hidden><label class="setting"><span><b>Show thinking</b><small>Include the agent’s thinking in the conversation.</small></span><input type="checkbox" id="s-show_thinking"></label><label class="setting"><span><b>Send with Ctrl+Enter</b><small>Enter then makes a new line.</small></span><input type="checkbox" id="s-send_ctrl"></label><label class="setting"><span><b>Ask before using a skill</b><small>New sessions look for a fitting skill and ask you first.</small></span><input type="checkbox" id="s-ask_skills"></label><label class="setting"><span><b>Agents may use the browser</b><small>They see and click in the Browser tab, where you may be logged in. New sessions only.</small></span><input type="checkbox" id="s-agent_browser"></label></div>
       <div class="page" data-page="providers" role="tabpanel" hidden>
     <div id="bindings"></div>
     <details id="binding-add"><summary>Add a provider</summary>

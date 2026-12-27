@@ -108,13 +108,15 @@ bloodline /path/to/project-a /path/to/project-b
 `./run.sh --new` starts the rebuilt interface from `view2/`: chats on the left, one conversation, and everything else closed until you ask for it. It uses the same engine but its own state in `~/.local/state/blood-workspace-2`, so it can run next to the current one. Bring an earlier conversation over with `Ctrl+P` → **Continue an earlier session**.
 
 - **Search** (`Ctrl+P`) in the sidebar suggests chats, commands and skills as you type.
-- The **side panel** (`Ctrl+Shift+B`) has Changes, Terminal, Browser, Context and Notes. The browser only opens sites that run on this computer.
+- The **side panel** (`Ctrl+Shift+B`) has Changes, Terminal, Browser, Context, Notes and Tasks.
 - Under the message box you pick the checkout or a new worktree, the branch, and what the agent may do.
 - `Ctrl+B` or the button at the top left folds the sidebar away.
 - A request you make a third time is offered as a skill. A yes puts the request for writing it into the box; you send it.
 - New sessions are told to check their skills before a task and to ask you before using one (Settings → Chat).
 - **Fun** (Settings → Appearance) swaps in sillier working words and splashes a few drops when a turn is done.
-- **Chromium** in the Browser tab opens the address in a real Chromium window with its own profile.
+- **Browser** keeps My tab and Agent separate, with shared website logins. Bookmarks persist across restarts. Choose **Point at it**, then click a page element to add its selector, label and size to your draft. Escape cancels.
+- Agent browsing opens the panel and highlights click and typing targets. Agents can request viewport screenshots and recent console output, including page errors. **Stop** closes the agent tab and blocks further browser calls until **Resume**. Disable browser access for new sessions in **Settings → Chat**.
+- **Tasks** starts up to six chats from a Notes list or open GitHub issues fetched with `gh`. Review the prompts before starting. Chats share the current checkout. Select a task to follow its progress or respond to an approval request.
 - **Pull requests** lists the open ones through `gh` and can open one from the current branch.
 
 It has a plain dark and light theme and follows the system unless you pick one under **Settings** → Appearance (`Ctrl+,`), along with accent color, text size and density.

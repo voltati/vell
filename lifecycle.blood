@@ -278,6 +278,7 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
         set_model(mut app.saved.projects[index], mut app.connections[index], hint.model, hint.effort)
     }
     title_from_prompt(mut app.saved.projects[index], text)
+    app.connections[index].browser = browser_server(app.saved.prefs.agent_browser)
     turn_begin(mut app, index, text)
     let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
     let lead = if fresh || provider.starts_with("api:") { lead_context(app.saved.projects[index]) } else { "" }

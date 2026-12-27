@@ -575,6 +575,7 @@ priv fn launch_provider(mut project: Project, mut run: Connection, move snapshot
         args.push(project.model.clone())
     }
     for extra in mcp_args(project) { args.push(extra.clone()) }
+    for extra in browser_args(project.provider, run.browser) { args.push(extra.clone()) }
     if !spawn(key, project.root, if project.provider == "gemini" { "log" } else { "lines" }, move args) {
         append_message(mut project, "status", "Could not start ${project.provider}. Check that its CLI is installed and signed in.")
         run.failure = true
@@ -790,6 +791,15 @@ priv fn on_codex(mut project: Project, mut run: Connection, mut catalogs: Vec<Pr
                         Choice { label: "Deny", value: "deny" }
                     ] }
                 })
+            }
+            // Codex asks this way before it uses a tool of an MCP server.
+            "mcpServer/elicitation/request" => {
+                if property(parameters, "serverName") == "vein_browser" {
+                    run.approvals.push(PendingApproval {
+                        id: raw_json(field(message, "id")), method: "elicit", input: "",
+                        view: allow_or_deny(excerpt(property(parameters, "message"), 600))
+                    })
+                } else { reject_unknown_rpc(key, message, method) }
             }
             _ => reject_unknown_rpc(key, message, method)
         }
@@ -1197,9 +1207,9 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
             project.capabilities.resume = can_load
             let cwd = quote(project.root)
             if can_load && !project.session.is_empty() {
-                rpc(key, 2, "session/load", "{\"sessionId\":${quote(project.session)},\"cwd\":$cwd,\"mcpServers\":[]}")
+                rpc(key, 2, "session/load", "{\"sessionId\":${quote(project.session)},\"cwd\":$cwd,\"mcpServers\":${browser_acp(run.browser)}}")
             } else if project.session.is_empty() {
-                rpc(key, 2, "session/new", "{\"cwd\":$cwd,\"mcpServers\":[]}")
+                rpc(key, 2, "session/new", "{\"cwd\":$cwd,\"mcpServers\":${browser_acp(run.browser)}}")
             } else {
                 run.failure = true
                 append_message(mut project, "status", "This provider cannot reload the previous session. Choose New session to continue.")
@@ -1308,6 +1318,10 @@ priv fn answer_approval(project: Project, mut run: Connection, option: str) need
     let id = approval.id
     match approval.method {
         "local" => {}
+        "elicit" => {
+            let action = if option == "allow" { "{\"action\":\"accept\",\"content\":{}}" } else { "{\"action\":\"decline\"}" }
+            send_line(key, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$action}")
+        }
         "claude" => {
             let decision = if option == "allow-session" && !approval.always.is_empty() {
                 "{\"behavior\":\"allow\",\"updatedInput\":${approval.input},\"updatedPermissions\":${approval.always}}"

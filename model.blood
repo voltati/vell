@@ -39,6 +39,8 @@ priv struct UiPrefs {
     compact: bool = false
     send_ctrl: bool = false
     ask_skills: bool = true
+    /// Agents may use the Browser tab, with its logins.
+    agent_browser: bool = true
     fun: bool = true
 }
 
@@ -139,6 +141,7 @@ priv struct SavedCheckpoint {
 
 @derive(std.Json)
 priv struct Project {
+    board_task: str = ""
     root: str
     checkout: str = ""
     turn_id: str = ""
@@ -273,6 +276,7 @@ priv struct ReferenceAsset {
 
 @derive(std.Json)
 priv struct Saved {
+    bookmarks: Vec<str> = []
     turn_seq: u64 = 0
     projects: Vec<Project> = []
     selected: str = ""
@@ -318,6 +322,8 @@ priv struct TerminalTarget {
 }
 
 priv struct Connection {
+    /// The browser's tool server for this agent; empty when the settings say no.
+    browser: Vec<str> = []
     now: u64 = 0
     snapshot_phase: str = ""
     failure: bool = false
@@ -540,6 +546,9 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     }
     if (request.get_field("reduce_motion") ?? .None) is .Some(_) {
         app.saved.prefs.reduce_motion = request.bool_or("reduce_motion", app.saved.prefs.reduce_motion) ?? app.saved.prefs.reduce_motion
+    }
+    if (request.get_field("agent_browser") ?? .None) is .Some(_) {
+        app.saved.prefs.agent_browser = request.bool_or("agent_browser", app.saved.prefs.agent_browser) ?? app.saved.prefs.agent_browser
     }
     if (request.get_field("ask_skills") ?? .None) is .Some(_) {
         app.saved.prefs.ask_skills = request.bool_or("ask_skills", app.saved.prefs.ask_skills) ?? app.saved.prefs.ask_skills

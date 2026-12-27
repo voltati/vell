@@ -230,11 +230,6 @@ $("habit-yes").onclick = async () => {
   const name = await ask({ title: "Name of the skill", value: habits.get(model.selected).name, action: "Write the request" });
   if (name) answerHabit("habitYes", { name });
 };
-$("chromium").onclick = () => {
-  let url = $("url").value.trim();
-  if (url && !/^https?:/.test(url)) url = "https://" + url;
-  send("chromium", { data: url });
-};
 
 /* While the agent works, the row above the message box says what it is at. Afterwards the log ends with "Worked for 1m 12s". */
 function drawWork(item, working) {
@@ -795,5 +790,6 @@ function drawState(next) {
   drawDiff(item, switched);
   if (switched) { askWords(); switchPanel(); }
   else if (!$("ctx").hidden) drawContext();
+  else if (!$("board").hidden) drawBoard();
   $("serve-go").textContent = item.preview_running ? "Stop" : "Run";
 }

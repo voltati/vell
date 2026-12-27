@@ -593,3 +593,11 @@ button:active:not(:disabled) { scale: .96; }
 :root[data-compact] .chat .pick, :root[data-compact] .project, :root[data-compact] #side > button, :root[data-compact] #foot button { height: 1.625rem; }
 :root[data-compact] #log > * { margin-bottom: .75rem; }
 :root[data-wrap] .code pre, :root[data-wrap] .file pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.web-tools { display: flex; flex-wrap: wrap; align-items: center; padding: .375rem .5rem 0; gap: .25rem; font-size: .8125rem; }
+.web-tools [aria-pressed="true"] { background: var(--on); }
+#web-stop { color: var(--red); }
+#board { overflow: auto; padding: .75rem 1rem; }
+#board .row { flex-wrap: wrap; margin-bottom: 1rem; }
+#board-list button { width: 100%; height: auto; display: grid; justify-content: stretch; gap: .375rem; padding: .75rem .5rem; text-align: left; white-space: normal; overflow-wrap: anywhere; border-top: 1px solid var(--line); }
+#board-list span { color: var(--muted); font-size: .8125rem; }
