@@ -249,8 +249,10 @@ priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { De
         let expanded = expand_command(app.saved.projects[index].root, app.saved.projects[index].provider, text)
         let images = context_images(app, index)
         let sending: Vec<str> = [image.id.clone() for image in images]
-        steer(mut app.saved.projects[index], mut app.connections[index], expanded, images)
+        let imported = context_for_prompt(app, index)
+        steer(mut app.saved.projects[index], mut app.connections[index], "$imported$expanded", images)
         mark_sent(mut app.saved.refs, mut app.connections[index].sent_refs, sending)
+        context_consumed(mut app, index)
         return
     }
     if !can_dispatch_turn(app, index) || !app.saved.projects[index].queued.is_empty() {

@@ -27,14 +27,18 @@ priv fn model_can_see(mime: str) -> bool {
 }
 
 /// Attached images this session has not received yet, capped so one request stays writable.
-priv fn pending_images(refs: Vec<ReferenceAsset>, root: str, sent: Set<str>) -> Vec<ImagePart> {
+priv fn pending_images(refs: Vec<ReferenceAsset>, root: str, sent: Set<str>, chat: str) -> Vec<ImagePart> {
     let out: Vec<ImagePart> = []
     let total: u64 = 0
-    for asset in refs {
-        if !ref_applies(asset, root) || sent.contains(asset.id) || !model_can_see(asset.mime) { continue }
-        if total + asset.data_url.len() > 3000000 { continue }
-        total += asset.data_url.len()
-        out.push(ImagePart { id: asset.id.clone(), mime: asset.mime.clone(), url: asset.data_url.clone(), once: asset.once })
+    for direct in [true, false] {
+        for asset in refs {
+            if (!asset.attachment_chat.is_empty()) != direct { continue }
+            if direct && asset.attachment_chat != chat { continue }
+            if !ref_applies(asset, root) || sent.contains(asset.id) || !model_can_see(asset.mime) { continue }
+            if total + asset.data_url.len() > 3000000 { continue }
+            total += asset.data_url.len()
+            out.push(ImagePart { id: asset.id.clone(), mime: asset.mime.clone(), url: asset.data_url.clone(), once: asset.once })
+        }
     }
     move out
 }

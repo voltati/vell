@@ -77,6 +77,10 @@ def codex():
             if params.get("model"):
                 last_model = params["model"]
             last_effort = params.get("effort", "")
+            for item in params.get("input", []):
+                text = item.get("text", "")
+                if text.startswith("Fix @main.txt") and "Keep drafts open, and check" in text:
+                    assert "fixture attachment contents" in text, "Codex did not receive the attachment"
             result(request, turn={"id": "turn-workspace"})
             queue = [101, 102]
             for identifier in queue:

@@ -97,8 +97,10 @@ async function smoke() {
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
   prompt.dispatchEvent(new Event("input", { bubbles: true }));
   await wait(() => !byId("mention-menu").hidden, "File mentions did not reopen");
+  await addComposerFiles([new File(["fixture attachment contents"], "fixture.txt", { type: "text/plain" })]);
   if (press("Enter") || prompt.value !== "") throw new Error("Enter did not submit the prompt");
-  await wait(() => project().messages.some(entry => entry.role === "you" && entry.text === multiline),
+  await wait(() => project().messages.some(entry => entry.role === "you" &&
+    entry.text.startsWith(multiline + "\n\n") && entry.text.includes("fixture attachment contents")),
     "The submitted prompt did not preserve the new line");
   await wait(() => latest("approval")?.key === a && latest("approval").data.includes("101"), "Codex approval did not appear");
   select(b);
@@ -146,6 +148,8 @@ async function smoke() {
   send("writeCode", { path: "main.txt", content: "Drafts now stay open after a save fails.\nEdited in Bloodline.\n" });
   await wait(() => contains("source", "Edited in Bloodline."), "Quick edit writeCode did not save and refresh");
   send("explain");
+  await wait(() => project()?.summary?.includes("If saving fails"), "Plain language output did not arrive in state");
+  tab("changes");
   await wait(() => contains("change-summary", "If saving fails"), "Plain language output did not arrive");
 
   tab("stats");
@@ -165,6 +169,17 @@ async function smoke() {
   send("previewStart", { type: "web", command: "python3 -m http.server " + smokePort + " --bind 127.0.0.1",
     url: "http://127.0.0.1:" + smokePort + "/" });
   await wait(() => latest("webReady")?.key === a, "In-app website preview failed");
+  const previewStates = received.filter(event => event.kind === "state").length;
+  send("childLog", { key: "preview:" + a, data: "PREVIEW_LOG_ONLY" });
+  await wait(() => contains("preview-log", "PREVIEW_LOG_ONLY"), "Preview log did not update");
+  if (received.filter(event => event.kind === "state").length !== previewStates) {
+    throw new Error("A preview log line caused a full workspace refresh");
+  }
+  const previewLoads = received.filter(event => event.kind === "webReady").length;
+  send("previewShow", { type: "web", command: "python3 -m http.server " + smokePort + " --bind 127.0.0.1",
+    url: "http://127.0.0.1:" + smokePort + "/" });
+  await wait(() => received.filter(event => event.kind === "webReady").length > previewLoads,
+    "Refreshing the existing preview failed");
   send("previewStop");
   await wait(() => !project().preview_running, "Website process did not stop");
   send("previewStart", { type: "desktop", command: nativeTest, url: "" });
@@ -173,6 +188,39 @@ async function smoke() {
   if (!project().preview_running) throw new Error("Native preview exited unexpectedly");
   send("previewStop");
   await wait(() => !project().preview_running, "Native preview process did not stop");
+
+  const field = byId("prompt-text");
+  field.value = "/skill";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(() => !byId("slash-menu").hidden, "Slash menu did not open");
+  const skillsCommand = [...byId("slash-menu").querySelectorAll(".slash-item")]
+    .find(item => item.dataset.cmd === "/skills");
+  if (!skillsCommand) throw new Error("Skills did not appear in slash results");
+  skillsCommand.click();
+  if (!byId("skill-dialog").open) throw new Error("Slash action did not run");
+  byId("skill-dialog").close();
+
+  await addComposerFiles([new File(["attachment payload"], "notes.txt", { type: "text/plain" })]);
+  if (!hasComposerAttachments() || !contains("composer-attachments", "notes.txt")) {
+    throw new Error("Text attachment chip did not appear");
+  }
+  const attachedPrompt = prepareComposerAttachments("Read it");
+  if (!attachedPrompt.includes("attachment payload") || hasComposerAttachments()) {
+    throw new Error("Attachment payload did not follow the prompt");
+  }
+
+  send("skillDraft", { name: "shared-smoke", description: "Test a global skill", data: "Bring shared instructions." });
+  await wait(() => latest("skillPreview")?.data.includes("shared-smoke"), "Global skill did not preview");
+  send("skillInstall", { scope: "global" });
+  await wait(() => latest("skillInstalled")?.data.endsWith("shared-smoke"), "Global skill did not install");
+  select(b);
+  await wait(() => root() === b, "Could not switch projects to check the global skill");
+  send("skills");
+  await wait(() => latest("skillList")?.key === b && contains("skill-list", "shared-smoke · Global"), "Global skill was missing in the other project");
+  send("skillUse", { data: "shared-smoke" });
+  await wait(() => contains("composer-attachments", "Skill: shared-smoke"), "Skill was not staged for the next prompt");
+  select(a);
+  await wait(() => root() === a && !contains("composer-attachments", "shared-smoke"), "Staged skill leaked into another chat");
 
   send("skillDraft", { name: "check-draft", description: "Check draft behavior", data: "Confirm that the draft stays open." });
   await wait(() => latest("skillPreview")?.data.includes("check-draft"), "Created skill did not preview");

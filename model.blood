@@ -247,6 +247,7 @@ priv struct ReferenceAsset {
     excluded_roots: Vec<str> = []
     data_url: str = ""
     once: bool = false
+    attachment_chat: str = ""
 }
 
 @derive(std.Json)
@@ -1354,6 +1355,12 @@ priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, s
         let p = item.as_str() ?? ""
         if !p.is_empty() && !excluded.contains(p) { excluded.push(move p) }
     }
+    let once = request.bool_or("once", false) ?? false
+    let attachment_chat = if once { property(request, "attachment_chat") } else { "" }
+    if !attachment_chat.is_empty() {
+        let .Some(index) = project_index(app, attachment_chat) else { return }
+        if app.saved.projects[index].root != project_root { return }
+    }
     app.ref_seq += 1
     let id = "ref-${app.ref_seq}"
     if app.saved.refs.len() >= 48 { let _old = app.saved.refs.try_remove(0) }
@@ -1366,7 +1373,7 @@ priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, s
         project_root: move project_root,
         excluded_roots: move excluded,
         data_url: move data_url,
-        once: request.bool_or("once", false) ?? false
+        once, attachment_chat: move attachment_chat
     })
     persist(app)
     render(app)

@@ -65,7 +65,7 @@
     };
     more.onclick = () => open(!wrap.classList.contains("options-open"));
     byId("conversation").addEventListener("click", () => open(false));
-    const moved = [byId("conversation-title"), byId("chat-menu"), byId("stop"), byId("send")]
+    const moved = [byId("conversation-title"), byId("chat-menu"), byId("stop"), byId("send"), byId("attach-image")]
       .map(node => ({ node, home: node.parentElement, next: node.nextSibling }));
     const placeholder = text.placeholder, rows = text.rows;
     const apply = () => {
@@ -78,7 +78,7 @@
         const header = document.querySelector("header.top");
         header.append(moved[0].node, moved[1].node);
         form.prepend(more);
-        form.append(moved[2].node, moved[3].node);
+        form.append(moved[4].node, moved[2].node, moved[3].node);
       } else {
         more.remove();
         for (const { node, home, next } of [...moved].reverse()) home.insertBefore(node, next);

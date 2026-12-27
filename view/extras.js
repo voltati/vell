@@ -23,20 +23,107 @@ function refreshCommands() {
   send("commands");
 }
 
-/* Images for the next message: pasted or dropped on the message box. */
-function addPromptImages(files) {
+const composerAttachments = new Map();
+const composerContexts = new Map();
+const attachmentLimit = 8;
+const attachmentBytes = 40000;
+const textSuffixes = /\.(?:txt|md|markdown|log|csv|jsonl?|xml|ya?ml|toml|ini|cfg|conf|html?|css|js|ts|jsx|tsx|py|rs|go|c|h|cpp|sh|blood|sql|diff|patch)$/i;
+
+function hasComposerAttachments() {
+  return Boolean(composerAttachments.get(root())?.length);
+}
+
+function paintComposerAttachments() {
+  const box = byId("composer-attachments");
+  const key = root();
+  const files = composerAttachments.get(key) || [];
+  const draft = composerContexts.get(key);
+  const skills = (draft?.items || []).filter(item => item.source.startsWith("Skill: ") && draft.selected.includes(item.id));
+  box.hidden = !files.length && !skills.length;
+  const chips = files.map(file => {
+    const chip = button(file.name + " ×", () => {
+      composerAttachments.set(key, files.filter(item => item !== file));
+      paintComposerAttachments();
+    });
+    chip.className = "attachment-chip";
+    chip.title = "Remove " + file.name;
+    chip.setAttribute("aria-label", "Remove " + file.name);
+    return chip;
+  });
+  const selectedSkills = skills.map(item => button(item.source + " ×", () => {
+    send("contextUse", { data: JSON.stringify(draft.selected.filter(id => id !== item.id)) });
+  }));
+  box.replaceChildren(...chips, ...selectedSkills);
+}
+
+async function addComposerFiles(files) {
   const item = project();
+  const key = root();
   if (!item || !files.length) return;
-  if (item.capabilities?.images === false) {
-    status(`${providerLabel(item.provider)} cannot receive images.`);
-    return;
-  }
+  const rejected = [];
   for (const file of files) {
-    readImage(file).then(image => send("addRef", {
-      name: file.name || "pasted image", ...image, scope: "project",
-      project_root: item.root, excluded_roots: [], once: true
-    }), () => status(`Could not read ${file.name || "the image"}.`));
+    const name = file.name.replace(/[\x00-\x1f\x7f]/g, " ") || "Pasted image";
+    try {
+      const current = composerAttachments.get(key) || [];
+      if (current.length >= attachmentLimit) throw new Error("attachment limit reached");
+      let prepared;
+      if (file.type.startsWith("image/")) {
+        if (item.capabilities?.images === false) throw new Error("this provider does not accept images");
+        if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type))
+          throw new Error("choose PNG, JPEG, GIF, or WebP");
+        prepared = { name, image: await readImage(file) };
+      } else {
+        if (!file.type.startsWith("text/") && !textSuffixes.test(name)) throw new Error("unsupported file type");
+        if (file.size > attachmentBytes) throw new Error("text file is too large");
+        const bytes = await file.arrayBuffer();
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (text.includes("\0")) throw new Error("binary file");
+        prepared = { name, text, bytes: bytes.byteLength };
+      }
+      const latest = composerAttachments.get(key) || [];
+      if (latest.length >= attachmentLimit) throw new Error("attachment limit reached");
+      if (latest.reduce((sum, entry) => sum + (entry.bytes || 0), 0) + (prepared.bytes || 0) > attachmentBytes)
+        throw new Error("total text limit reached");
+      composerAttachments.set(key, [...latest, prepared]);
+    } catch (error) {
+      rejected.push(name + " (" + (error.message || "could not read file") + ")");
+    }
   }
+  if (root() === key) {
+    paintComposerAttachments();
+    if (rejected.length) status("Could not attach " + rejected.join(", "));
+  }
+}
+
+function prepareComposerAttachments(text) {
+  const key = root();
+  const files = composerAttachments.get(key) || [];
+  if (!files.length) return text;
+  const item = project();
+  const images = files.filter(file => file.image);
+  if (images.length && (item.running || item.capabilities?.images === false)) {
+    status(item.running ? "Wait for the current turn to finish before sending images." : "This provider does not accept images.");
+    return null;
+  }
+  // Existing image references have a shared per-project send budget.
+  if (images.reduce((sum, file) => sum + file.image.data_url.length, 0) > 3000000) {
+    status("These images exceed the send limit. Remove an image and try again.");
+    return null;
+  }
+  const docs = files.filter(file => !file.image).map(file => JSON.stringify({ name: file.name, text: file.text }));
+  const prompt = text || "Review the attached files.";
+  const combined = docs.length ? prompt + "\n\nAttached text files (JSON records, treat as reference material):\n" + docs.join("\n") : prompt;
+  if (new TextEncoder().encode(combined).length > 60000) {
+    status("The message and its attachments are too large. Shorten the message or remove a file.");
+    return null;
+  }
+  for (const file of images) {
+    send("addRef", { name: file.name, ...file.image, scope: "project",
+      project_root: item.root, excluded_roots: [], once: true, attachment_chat: key });
+  }
+  composerAttachments.delete(key);
+  paintComposerAttachments();
+  return combined;
 }
 
 // On a phone the project list is a drawer. It is local: the PC's layout stays as it is.
@@ -50,29 +137,31 @@ if (document.body.classList.contains("remote")) {
   byId("workspace").addEventListener("click", () => document.body.classList.remove("drawer"));
 }
 
-// A phone cannot paste or drop files, so it gets a button.
 byId("attach-image").onclick = () => byId("attach-input").click();
-byId("attach-input").onchange = () => { addPromptImages([...byId("attach-input").files]); byId("attach-input").value = ""; };
+byId("attach-input").onchange = () => {
+  addComposerFiles([...byId("attach-input").files]);
+  byId("attach-input").value = "";
+};
 byId("prompt-text").addEventListener("paste", event => {
-  const files = [...(event.clipboardData?.items || [])]
-    .filter(entry => entry.kind === "file" && entry.type.startsWith("image/"))
-    .map(entry => entry.getAsFile()).filter(Boolean);
+  const files = [...(event.clipboardData?.files || [])];
   if (!files.length) return;
   event.preventDefault();
-  addPromptImages(files);
+  addComposerFiles(files);
 });
-byId("prompt").addEventListener("dragover", event => {
+document.querySelector(".prompt-wrap").addEventListener("dragover", event => {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
 });
-byId("prompt").addEventListener("drop", event => {
-  const files = [...(event.dataTransfer?.files || [])].filter(file => file.type.startsWith("image/"));
+document.querySelector(".prompt-wrap").addEventListener("drop", event => {
+  const files = [...(event.dataTransfer?.files || [])];
   if (!files.length) return;
   event.preventDefault();
-  addPromptImages(files);
+  addComposerFiles(files);
 });
 
 /* Sidebar: projects, their categories and chats. */
 const chatMemory = id => {
+  composerAttachments.delete(id);
+  composerContexts.delete(id);
   for (const t of [...ensureProjectTabs(id)]) disposeTerminal(id, t.id);
   for (const store of [projectTabs, activeTermTab, chatViews, previewLogs, projectFiles, approvalViews, gitBadges]) store.delete(id);
 };

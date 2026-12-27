@@ -2665,7 +2665,7 @@ dialog button, dialog input:not([type="checkbox"]):not([type="range"]), dialog s
 body.remote :is(#remote-open, #new-project-open, #open-project, #sidebar-add, #first-new-project, #first-project,
   #skills, #plugins, #bindings, #a11y-open, #workbar-terminal, #terminal-panel, #split-terminal, #split-work,
   .inspection, #voice-btn, #export-md, #mcp-open, #env-group) { display: none !important; }
-body:not(.remote) #attach-image { display: none; }
+
 
 body.remote .conversation { flex: 1 1 auto; }
 body.remote :is(#panel-toggle, #new-session) { display: none !important; }
@@ -2697,10 +2697,11 @@ body.phone #jump-latest { min-height: 44px; }
 
 body.phone .prompt-wrap #prompt { gap: 6px; padding: 8px; align-items: flex-end; }
 body.phone .prompt-wrap #prompt textarea { min-width: 0; min-height: 44px; max-height: 132px; resize: none; field-sizing: content; }
-body.phone :is(#phone-more, #stop, #send) { flex: none; height: 44px; min-height: 44px; }
+body.phone :is(#phone-more, #stop, #send, #attach-image) { flex: none; height: 44px; min-height: 44px; }
 body.phone #phone-more { width: 44px; padding: 0; font-size: 22px; }
 body.phone #phone-more[aria-expanded="true"] { border-color: var(--line-strong); background: var(--surface); }
 body.phone #stop:disabled { display: none; }
+body.phone #prompt:has(#stop:not(:disabled)) #attach-image { display: none; }
 
 /* Closed, the options bar keeps only what warns or waits for an answer. */
 body.phone .composer-bar { padding: 0 8px; gap: 8px; }
@@ -2729,3 +2730,10 @@ body.phone .quick-replies > button { flex: none; }
 body.phone .prompt-wrap:not(.options-open) .composer-bar #access-mode[data-access="full"] {
   -webkit-appearance: none; border: 0; background: none; height: 20px; min-height: 20px; padding: 0; }
 body.phone .prompt-wrap:not(.options-open) .composer-bar > #access-group { margin-bottom: 4px; }
+
+.pinned-actions, .composer-attachments { display: flex; flex-wrap: wrap; gap: .4rem; }
+.composer-attachments:not([hidden]) { margin-block: .35rem; }
+.attachment-chip { max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  body.remote :is(#pinned-actions, #skills, #composer-commands) { display: none; }
+}

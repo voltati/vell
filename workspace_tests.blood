@@ -405,7 +405,7 @@ test "Environment access modes classify safe vs sensitive actions" {
 }
 
 test "Swarm templates bind installed project skills and squads" {
-    provide { Desktop } {
+    provide { Desktop, std.sys.Host } {
         let catalog = swarm_template_catalog(".")
         assert catalog.templates.len() >= 8
         assert catalog.squads.len() == 3
@@ -573,12 +573,12 @@ test "attached images go out once and only to the project they belong to" {
         ReferenceAsset { id: "b", name: "b", mime: "image/svg+xml", data_url: "data:image/svg+xml;base64,BBBB" },
         ReferenceAsset { id: "c", name: "c", mime: "image/png", scope: "project", project_root: "/other", data_url: "data:image/png;base64,CCCC" }
     ]
-    let images = pending_images(refs, "/proj", sent)
+    let images = pending_images(refs, "/proj", sent, "/proj")
     assert images.len() == 1
     assert claude_content("hi", images).contains("\"data\":\"AAAA\"")
     assert codex_input("hi", images).contains("\"type\":\"image\",\"url\":\"data:image/png;base64,AAAA\"")
     let _added = sent.insert("a")
-    assert pending_images(refs, "/proj", sent).len() == 0
+    assert pending_images(refs, "/proj", sent, "/proj").len() == 0
 }
 
 test "allow for session keeps Claude's rules to this session" {

@@ -230,7 +230,7 @@ priv fn draft_skill(mut app: App, request: std.json.Cursor) needs { Desktop, std
     show_skill(mut app, "", content, "")
 }
 
-priv fn install_skill(mut app: App) needs { Desktop, std.sys.Fs } {
+priv fn install_skill(mut app: App, global: bool) needs { Desktop, std.sys.Fs, std.sys.Env } {
     let draft = app.skill
     if draft.name.is_empty() || draft.project != app.saved.selected { return }
     let .Some(index) = selected(app) else { return }
@@ -238,13 +238,21 @@ priv fn install_skill(mut app: App) needs { Desktop, std.sys.Fs } {
         notice("The selected agent changed. Preview the skill again for this agent.")
         return
     }
-    let .Some(parent) = install_parent(draft.project, draft.provider) else {
-        notice("The project skill folder could not be opened safely.")
+    let root = if global {
+        let home = std.sys.Env.var("HOME").unwrap_or("")
+        if home.is_empty() { "" } else { resolve(home) }
+    } else { app.saved.projects[index].root.clone() }
+    if root.is_empty() {
+        notice("The skill folder is unavailable.")
+        return
+    }
+    let .Some(parent) = install_parent(root, draft.provider) else {
+        notice("The skill folder could not be opened safely.")
         return
     }
     let target = std.path.join(parent, draft.name)
     if kind(target) != 0 {
-        notice("A skill with this name already exists in the project.")
+        notice("A skill with this name already exists in this install scope.")
         return
     }
     let staging = temp_dir(parent)
@@ -281,18 +289,55 @@ priv fn install_skill(mut app: App) needs { Desktop, std.sys.Fs } {
     list_skills(app)
 }
 
-priv fn list_skills(app: App) needs { std.sys.Fs, Desktop } {
+@derive(std.Json)
+priv struct InstalledSkill {
+    name: str
+    scope: str
+    path: str
+}
+
+priv fn installed_skill_dirs(project: Project) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    local_skill_roots(project.root, std.sys.Env.var("HOME").unwrap_or(""),
+        std.sys.Env.var("BLOODLINE_HOME").unwrap_or(""))
+}
+
+priv fn list_skills(app: App) needs { std.sys.Fs, std.sys.Env, Desktop } {
     let .Some(index) = selected(app) else { return }
     let project = app.saved.projects[index]
-    let folder = provider_skill_root(project.root, project.provider)
-    let names: Vec<str> = []
-    for entry in std.sys.Fs.list(folder) ?? [] {
-        if valid_skill_name(entry.name) && kind(std.path.join(std.path.join(folder, entry.name), "SKILL.md")) == 2 {
-            names.push(entry.name.clone())
+    let dirs = installed_skill_dirs(project)
+    let project_dirs = local_skill_roots(project.root, "", "")
+    let rows: Vec<InstalledSkill> = []
+    for name in local_skill_catalog(dirs) {
+        let path = skill_doc_in(dirs, name)
+        let scope = if skill_doc_in(project_dirs, name) == path { "Project" } else { "Global" }
+        rows.push(InstalledSkill { name: name.clone(), scope: scope.clone(), path: move path })
+    }
+    emit("skillList", chat_id(project), std.json.encode(rows))
+}
+
+priv fn use_installed_skill(mut app: App, index: u64, name: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let dirs = installed_skill_dirs(app.saved.projects[index])
+    let content = local_skill_text(dirs, name)
+    if content.is_empty() {
+        notice("No installed skill with that name.")
+        return
+    }
+    let key = chat_id(app.saved.projects[index])
+    let draft = context_draft(app, index)
+    let source = "Skill: $name"
+    for item in draft.items {
+        if item.source == source && draft.selected.contains(item.id) {
+            notice("$source is already attached.")
+            return
         }
     }
-    names.sort()
-    emit("skillList", chat_id(project), std.json.encode(names))
+    let id: u64 = 1
+    for item in draft.items { id = std.num.max(id, item.id + 1) }
+    draft.items.push(ContextItem { id, source: source.clone(), content: excerpt(content, 12000) })
+    draft.selected.push(id)
+    app.context_drafts.insert(key.clone(), move draft)
+    emit_context(app, index)
+    notice("$source attached to the next prompt.")
 }
 
 priv fn start_github_import(mut app: App, url: str) needs { Desktop, std.sys.Fs } {

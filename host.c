@@ -44,6 +44,7 @@ static unsigned preview_attempts;
 static bool preview_load_failed;
 static bool closed;
 static GSubprocess *artery_picker;
+static gboolean webkit_choose_files(WebKitWebView *view, WebKitFileChooserRequest *request, gpointer data);
 static int state_lock = -1;
 static char *view_directory;
 
@@ -197,6 +198,7 @@ int32_t bw_init(const char *directory, size_t length) {
     GdkRGBA black = {0.039, 0.039, 0.039, 1};
     webkit_web_view_set_background_color(shell_view, &black);
     g_signal_connect(shell_view, "decide-policy", G_CALLBACK(navigation), NULL);
+    g_signal_connect(shell_view, "run-file-chooser", G_CALLBACK(webkit_choose_files), NULL);
     // The interface is text and short transitions: drawing it on the CPU starts faster and uses less memory.
     webkit_settings_set_hardware_acceleration_policy(webkit_web_view_get_settings(shell_view),
                                                      WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
@@ -241,13 +243,12 @@ static gboolean reload_preview(gpointer unused) {
 }
 
 static gboolean preview_failed(WebKitWebView *view, WebKitLoadEvent phase, const char *uri, GError *reason, gpointer unused) {
-    (void)view;
     (void)phase;
     (void)unused;
-    preview_load_failed = true;
     g_autofree char *origin = origin_of(uri);
-    if (!origin || g_strcmp0(origin, preview_origin) || !preview_address ||
+    if (view != preview_view || !origin || g_strcmp0(origin, preview_origin) || !preview_address ||
         g_error_matches(reason, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)) return FALSE;
+    preview_load_failed = true;
     if (preview_attempts++ < 15) {
         if (!preview_retry) preview_retry = g_timeout_add(700, reload_preview, NULL);
         return TRUE;
@@ -268,6 +269,18 @@ void bw_preview(const char *url, size_t length) {
     if (preview_retry) g_source_remove(preview_retry);
     preview_retry = 0;
     preview_attempts = 0;
+    g_autofree char *address = length ? copy_text(url, length) : NULL;
+    g_autofree char *origin = address ? origin_of(address) : NULL;
+    if (preview_view && origin && !g_strcmp0(origin, preview_origin)) {
+        g_free(preview_address);
+        preview_address = g_steal_pointer(&address);
+        if (!g_strcmp0(webkit_web_view_get_uri(preview_view), preview_address))
+            webkit_web_view_reload_bypass_cache(preview_view);
+        else
+            webkit_web_view_load_uri(preview_view, preview_address);
+        return;
+    }
+
     g_clear_pointer(&preview_origin, g_free);
     g_clear_pointer(&preview_address, g_free);
     if (preview_view) {
@@ -276,24 +289,100 @@ void bw_preview(const char *url, size_t length) {
     }
     gtk_widget_hide(preview_box);
     if (!length) return;
-    g_autofree char *address = copy_text(url, length);
-    preview_origin = origin_of(address);
-    if (!preview_origin) {
+    if (!origin) {
         const char *message = "Enter an HTTP URL on localhost.";
         event("hostError", "", message, strlen(message));
         return;
     }
     preview_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "is-ephemeral", TRUE, NULL));
-    preview_address = g_strdup(address);
+    preview_origin = g_steal_pointer(&origin);
+    preview_address = g_steal_pointer(&address);
     g_signal_connect(preview_view, "decide-policy", G_CALLBACK(navigation), NULL);
     g_signal_connect(preview_view, "load-failed", G_CALLBACK(preview_failed), NULL);
     g_signal_connect(preview_view, "load-changed", G_CALLBACK(preview_progress), NULL);
     g_signal_connect(preview_view, "permission-request", G_CALLBACK(permission), NULL);
-    gtk_container_add(GTK_CONTAINER(preview_box), GTK_WIDGET(preview_view));
+    gtk_box_pack_start(GTK_BOX(preview_box), GTK_WIDGET(preview_view), TRUE, TRUE, 0);
     gtk_widget_show(GTK_WIDGET(preview_view));
     gtk_widget_show(preview_box);
     gtk_paned_set_position(GTK_PANED(layout), gtk_widget_get_allocated_width(layout) * 55 / 100);
-    webkit_web_view_load_uri(preview_view, address);
+    webkit_web_view_load_uri(preview_view, preview_address);
+}
+
+static bool start_artery_picker(bool folder, bool multiple, const char *title) {
+    if (artery_picker) return false;
+    g_autofree char *launcher = g_build_filename(g_get_home_dir(), ".local", "bin", "artery", NULL);
+    g_autofree char *marker = g_build_filename(g_get_user_data_dir(), "artery", "picker-v1", NULL);
+    if (!g_file_test(marker, G_FILE_TEST_IS_REGULAR)) return false;
+    const char *argv[] = { launcher, folder ? "--pick-folder" : "--pick-file", g_get_home_dir(),
+                           title, "Choose", "", multiple ? "1" : "0", NULL };
+    artery_picker = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL);
+    return artery_picker != NULL;
+}
+
+static void webkit_choose_gtk(WebKitFileChooserRequest *request) {
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Attach files", GTK_WINDOW(window), GTK_FILE_CHOOSER_ACTION_OPEN,
+        "Cancel", GTK_RESPONSE_CANCEL, "Open", GTK_RESPONSE_ACCEPT, NULL);
+    GtkFileChooser *picker = GTK_FILE_CHOOSER(dialog);
+    gtk_file_chooser_set_select_multiple(picker, webkit_file_chooser_request_get_select_multiple(request));
+    GtkFileFilter *filter = webkit_file_chooser_request_get_mime_types_filter(request);
+    if (filter) gtk_file_chooser_add_filter(picker, filter);
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        GSList *paths = gtk_file_chooser_get_filenames(picker);
+        g_autoptr(GPtrArray) files = g_ptr_array_new();
+        for (GSList *entry = paths; entry; entry = entry->next) g_ptr_array_add(files, entry->data);
+        g_ptr_array_add(files, NULL);
+        webkit_file_chooser_request_select_files(request, (const gchar *const *)files->pdata);
+        g_slist_free_full(paths, g_free);
+    } else {
+        webkit_file_chooser_request_cancel(request);
+    }
+    gtk_widget_destroy(dialog);
+}
+
+static void webkit_artery_chosen(GObject *source, GAsyncResult *result, gpointer data) {
+    g_autoptr(WebKitFileChooserRequest) request = data;
+    GSubprocess *process = G_SUBPROCESS(source);
+    g_autoptr(GBytes) output = NULL;
+    bool ok = g_subprocess_communicate_finish(process, result, &output, NULL, NULL);
+    g_clear_object(&artery_picker);
+    if (closed) return;
+    if (ok && g_subprocess_get_successful(process)) {
+        gsize size = 0;
+        const char *bytes = g_bytes_get_data(output, &size);
+        g_autoptr(GPtrArray) files = g_ptr_array_new();
+        while (size) {
+            const char *end = memchr(bytes, 0, size);
+            if (!end || end == bytes || !g_path_is_absolute(bytes) || !g_utf8_validate(bytes, end - bytes, NULL))
+                break;
+            g_ptr_array_add(files, (gpointer)bytes);
+            size -= (gsize)(end - bytes) + 1;
+            bytes = end + 1;
+        }
+        if (!size && files->len) {
+            g_ptr_array_add(files, NULL);
+            webkit_file_chooser_request_select_files(request, (const gchar *const *)files->pdata);
+            return;
+        }
+    }
+    if (ok && g_subprocess_get_if_exited(process) && g_subprocess_get_exit_status(process) == 1) {
+        webkit_file_chooser_request_cancel(request);
+        return;
+    }
+    webkit_choose_gtk(request);
+}
+
+static gboolean webkit_choose_files(WebKitWebView *view, WebKitFileChooserRequest *request, gpointer data) {
+    (void)view;
+    (void)data;
+    if (artery_picker) {
+        webkit_file_chooser_request_cancel(request);
+    } else if (start_artery_picker(false, webkit_file_chooser_request_get_select_multiple(request), "Choose files")) {
+        g_subprocess_communicate_async(artery_picker, NULL, NULL, webkit_artery_chosen, g_object_ref(request));
+    } else {
+        webkit_choose_gtk(request);
+    }
+    return TRUE;
 }
 
 static void choose_gtk(const char *key) {
@@ -333,19 +422,11 @@ static void artery_chosen(GObject *source, GAsyncResult *result, gpointer data) 
 void bw_choose(const char *purpose, size_t length) {
     if (artery_picker) return;
     g_autofree char *key = copy_text(purpose, length);
-    g_autofree char *launcher = g_build_filename(g_get_home_dir(), ".local", "bin", "artery", NULL);
-    // An opt-in marker also keeps this compatible with older installed Artery builds.
-    g_autofree char *marker = g_build_filename(g_get_user_data_dir(), "artery", "picker-v1", NULL);
-    if (g_file_test(marker, G_FILE_TEST_IS_REGULAR)) {
-        bool folder = strcmp(key, "skillFile") != 0 && strcmp(key, "soulFile") != 0;
-        const char *title = strcmp(key, "soulFile") == 0 ? "Choose SOUL.md" : (folder ? "Choose a folder" : "Choose SKILL.md");
-        const char *argv[] = { launcher, folder ? "--pick-folder" : "--pick-file", g_get_home_dir(),
-                               title, "Choose", "", "0", NULL };
-        artery_picker = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL);
-        if (artery_picker) {
-            g_subprocess_communicate_async(artery_picker, NULL, NULL, artery_chosen, g_steal_pointer(&key));
-            return;
-        }
+    bool folder = strcmp(key, "skillFile") != 0 && strcmp(key, "soulFile") != 0;
+    const char *title = strcmp(key, "soulFile") == 0 ? "Choose SOUL.md" : (folder ? "Choose a folder" : "Choose SKILL.md");
+    if (start_artery_picker(folder, false, title)) {
+        g_subprocess_communicate_async(artery_picker, NULL, NULL, artery_chosen, g_steal_pointer(&key));
+        return;
     }
     choose_gtk(key);
 }

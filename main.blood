@@ -709,7 +709,11 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "skillInstall" => {
-            install_skill(mut app)
+            install_skill(mut app, property(request, "scope") == "global")
+            return
+        }
+        "skillUse" => {
+            use_installed_skill(mut app, index, data.trim())
             return
         }
         "plugins" => {
@@ -1012,7 +1016,10 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             if op == "childExit" {
                 app.saved.projects[index].preview_running = false
                 emit("previewLog", path, "\nPreview exited ($data).\n")
-            } else { emit("previewLog", path, data) }
+            } else {
+                emit("previewLog", path, data)
+                return
+            }
         }
         "explain" => {
             if op == "childLine" { explanation_line(mut app.connections[index], data) }

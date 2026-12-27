@@ -3,7 +3,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
-mkdir "$scratch/a" "$scratch/b" "$scratch/bin"
+mkdir "$scratch/a" "$scratch/b" "$scratch/bin" "$scratch/home"
+export HOME="$scratch/home"
 cp -r "$root/view" "$scratch/view"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 printf 'const smokePort = %s;\n' "$port" > "$scratch/view/smoke.js"

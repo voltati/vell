@@ -71,6 +71,7 @@ const defaultPrefs = {
 
 const nerdFontStack = '"JetBrainsMono Nerd Font", "FiraCode Nerd Font", "Hack Nerd Font", "CaskaydiaCove Nerd Font", "MesloLGS Nerd Font", OpenMono, monospace';
 const slashCommands = [
+  { cmd: "/help", desc: "Open Keyboard Shortcuts" },
   { cmd: "/new", desc: "Start a new session" },
   { cmd: "/fork", desc: "Fork conversation into a new branch" },
   { cmd: "/stop", desc: "Stop the running agent" },
@@ -93,10 +94,10 @@ const slashCommands = [
   { cmd: "/vim", desc: "Toggle Vim keyboard motions" },
   { cmd: "/terminal", desc: "Toggle right-side Terminal" },
   { cmd: "/skills", desc: "Open Skills dialog" },
+  { cmd: "/skill", desc: "Use an installed skill (/skill name)" },
   { cmd: "/plugins", desc: "Open Plugins dialog" },
   { cmd: "/api", desc: "Open API Bindings dialog" },
   { cmd: "/clear", desc: "Clear visible messages" },
-  { cmd: "/help", desc: "Open Keyboard Shortcuts" }
 ];
 let slashIndex = 0;
 let model = { projects: [], selected: "", prefs: { ...defaultPrefs } };
@@ -293,7 +294,8 @@ function tab(name, { restore = false } = {}) {
   const item = project();
   if (name === "agents") { renderAgentsPane(); send("agentsState"); }
   if (!item) return;
-  if (name === "swarm") { renderSwarm(item); send("swarmTemplates"); }
+  if (name === "changes") renderChangesPanel(item);
+  else if (name === "swarm") { renderSwarm(item); send("swarmTemplates"); }
   else if (name === "automations") renderAutomations(model.automations || []);
   else if (name === "refs") renderRefs(model.refs || [], mainProjects(model.projects), item.root);
   else if (name === "motion") { renderSavedAnimations(model.animations || []); requestAnimationPreview(); }
@@ -699,7 +701,16 @@ function nearLatest(list) {
 
 function transcriptPosition(list) {
   const top = list.getBoundingClientRect().top;
-  const anchor = [...list.children].find(node => node.getBoundingClientRect().bottom > top);
+  const rows = list.children;
+  // Transcript rows are stacked vertically, so only probe rows near the viewport.
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (rows[middle].getBoundingClientRect().bottom > top) high = middle;
+    else low = middle + 1;
+  }
+  const anchor = rows[low];
   return { scroll: list.scrollTop, anchor, offset: anchor ? anchor.getBoundingClientRect().top - top : 0 };
 }
 
@@ -786,7 +797,8 @@ function renderConversation(item) {
   if (switched && transcriptRows.length) {
     saveChatView(transcriptChat, { scroll_top: Math.round(list.scrollTop), follow: nearLatest(list) });
   }
-  const position = switched ? { scroll: view.scroll_top ?? item.scroll_top } : transcriptPosition(list);
+  const position = switched ? { scroll: view.scroll_top ?? item.scroll_top }
+    : follow ? null : transcriptPosition(list);
   const messages = (item.messages || []).slice(-250);
   const showThinking = prefs().show_thinking;
   const visible = messages.filter(message => showThinking || message.role !== "thinking");
@@ -1111,6 +1123,14 @@ function renderState(next) {
   const item = project();
   byId("empty").hidden = Boolean(item);
   byId("workspace").hidden = !item;
+  if (changed) {
+    hideSlashMenu();
+    slashIndex = 0;
+    if (typeof paintComposerAttachments === "function") {
+      paintComposerAttachments();
+      if (item && !document.body.classList.contains("remote")) send("contextShow");
+    }
+  }
   byId("skills").disabled = !item;
   byId("plugins").disabled = !item;
   byId("top-project").textContent = item?.root || "";
@@ -1130,7 +1150,7 @@ function renderState(next) {
   const autoProvSel = byId("auto-provider");
   if (autoProvSel) updateOptions(autoProvSel, provOptions);
   syncAgentProviderSelects(provOptions);
-  renderBindingList(next.bindings || []);
+  if (byId("binding-dialog").open) renderBindingList(next.bindings || []);
 
   renderSidebar(next);
 
@@ -1243,6 +1263,15 @@ function renderState(next) {
   }
   updateContextPill(item);
   renderActiveRefsBar(next.refs || [], item.root);
+  if (currentTab === "changes") renderChangesPanel(item);
+  byId("preview-stop").disabled = !item.preview_running;
+  byId("preview-start").disabled = item.preview_running;
+  byId("url-label").hidden = byId("preview-kind").value !== "web";
+  byId("preview-show").hidden = byId("preview-kind").value !== "web";
+  renderConversation(item);
+}
+
+function renderChangesPanel(item) {
   byId("changes-placeholder").hidden = Boolean(item.diff || item.summary || item.files?.length);
   byId("blood-bar").hidden = !item.is_blood;
   byId("blood-bar").querySelectorAll("button[data-blood]").forEach(b => { b.disabled = Boolean(item.blood_running); });
@@ -1263,11 +1292,6 @@ function renderState(next) {
     lastChangeFilesKey = filesKey;
     byId("change-files").replaceChildren(...(item.files || []).map(path => button(path, () => readFile(path))));
   }
-  byId("preview-stop").disabled = !item.preview_running;
-  byId("preview-start").disabled = item.preview_running;
-  byId("url-label").hidden = byId("preview-kind").value !== "web";
-  byId("preview-show").hidden = byId("preview-kind").value !== "web";
-  renderConversation(item);
 }
 
 function renderFilteredFiles(matches) {
@@ -1508,12 +1532,21 @@ window.receive = message => {
       break;
     case "webReady": status("Live preview ready · " + message.data); break;
     case "approval": paintApproval(message); break;
+    case "contextDraft":
+      if (!document.body.classList.contains("remote")) {
+        composerContexts.set(message.key, JSON.parse(message.data));
+        if (message.key === root()) paintComposerAttachments();
+      }
+      break;
     case "skillCandidates":
       byId("skill-candidates").replaceChildren(...JSON.parse(message.data).map(path => button(path, () => send("skillCandidate", { path }))));
       break;
-    case "skillList":
-      byId("skill-list").textContent = JSON.parse(message.data).join(" · ");
+    case "skillList": {
+      if (message.key !== root()) break;
+      installedSkills = JSON.parse(message.data);
+      paintInstalledSkills();
       break;
+    }
     case "skillInstalled":
       byId("skill-preview").hidden = true;
       byId("skill-draft").hidden = true;
@@ -1521,7 +1554,9 @@ window.receive = message => {
     case "skillPreview": {
       const skill = JSON.parse(message.data);
       byId("skill-preview").hidden = false;
-      byId("skill-target").textContent = "Install to " + skill.target;
+      byId("skill-scope").value = "project";
+      byId("skill-scope").dataset.projectTarget = skill.target;
+      updateSkillTarget();
       byId("skill-content").textContent = skill.content;
       byId("skill-assets").textContent = skill.assets.length ? "Includes " + skill.assets.join(", ") : "";
       break;
@@ -1849,11 +1884,35 @@ if (byId("access-mode")) {
     send("accessMode", { mode });
   };
 }
+let installedSkills = [];
+function paintInstalledSkills() {
+  const filter = byId("skill-filter").value.trim().toLowerCase();
+  const skills = installedSkills.filter(skill => (skill.name + " " + skill.scope).toLowerCase().includes(filter));
+  const rows = skills.map(skill => {
+    const row = document.createElement("div");
+    row.className = "skill-buttons";
+    const title = document.createElement("span");
+    title.textContent = skill.name + " · " + skill.scope;
+    title.title = skill.path;
+    row.append(title, button("Use in this chat", () => {
+      send("skillUse", { data: skill.name });
+      byId("skill-dialog").close();
+      byId("prompt-text").focus();
+    }));
+    return row;
+  });
+  byId("skill-list").replaceChildren(...(rows.length ? rows : [filter ? "No matching skills" : "No installed skills"]));
+}
+byId("skill-filter").oninput = paintInstalledSkills;
 byId("skills").onclick = event => {
   byId("skill-preview").hidden = true;
   byId("skill-draft").hidden = true;
   byId("skill-candidates").replaceChildren();
+  installedSkills = [];
+  byId("skill-filter").value = "";
+  byId("skill-list").replaceChildren();
   openDialog(byId("skill-dialog"), event.currentTarget);
+  byId("skill-filter").focus();
   send("skills");
 };
 byId("remote-open").onclick = event => { openDialog(byId("remote-dialog"), event.currentTarget); send("remote"); };
@@ -1978,7 +2037,7 @@ byId("fork-select").onchange = event => {
 byId("toggle-thinking").onclick = () => savePrefs({ show_thinking: !prefs().show_thinking }, true);
 byId("export-md").onclick = () => send("exportMarkdown");
 if (byId("dict-open")) byId("dict-open").onclick = event => openPromptDictionary(event.currentTarget);
-byId("cmd-palette-open").onclick = event => openCommandPalette(event.currentTarget);
+byId("cmd-palette-open").onclick = byId("composer-commands").onclick = event => openCommandPalette(event.currentTarget);
 byId("pref-auto-route").onchange = event => savePrefs({ auto_route: event.target.checked }, true);
 byId("pref-vim-mode").onchange = event => savePrefs({ vim_mode: event.target.checked }, true);
 byId("subagent-clear").onclick = () => send("subagentClear");
@@ -2014,7 +2073,7 @@ byId("prompt").onsubmit = event => {
   event.preventDefault();
   const field = byId("prompt-text");
   const text = field.value.trim();
-  if (!text) return;
+  if (!text && !hasComposerAttachments()) return;
   hideSlashMenu();
   pendingMentionRange = null;
   hideMentionMenu();
@@ -2022,8 +2081,11 @@ byId("prompt").onsubmit = event => {
     field.value = "";
     return;
   }
+  if (text === "/") { updateSlashMenu(); return; }
   if (!byId("send").disabled) {
-    send("prompt", { data: text });
+    const prompt = prepareComposerAttachments(text);
+    if (prompt === null) return;
+    send("prompt", { data: prompt });
     field.value = "";
   }
 };
@@ -2061,6 +2123,11 @@ byId("prompt-text").onkeydown = event => {
       event.preventDefault();
       byId("prompt-text").value = items[slashIndex].dataset.cmd + " ";
       hideSlashMenu();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && items[slashIndex]) {
+      event.preventDefault();
+      items[slashIndex].click();
       return;
     }
     if (event.key === "Escape") {
@@ -2171,7 +2238,14 @@ byId("skill-draft").onsubmit = event => {
   event.preventDefault();
   send("skillDraft", { name: byId("skill-name").value, description: byId("skill-description").value, data: byId("skill-body").value });
 };
-byId("skill-install").onclick = () => send("skillInstall");
+function updateSkillTarget() {
+  const scope = byId("skill-scope");
+  byId("skill-target").textContent = scope.value === "global"
+    ? "Install in your home skill library for all projects"
+    : "Install to " + scope.dataset.projectTarget;
+}
+byId("skill-scope").onchange = updateSkillTarget;
+byId("skill-install").onclick = () => send("skillInstall", { scope: byId("skill-scope").value });
 
 /* View & Accessibility Controls */
 function stepFont(delta) {
@@ -2406,9 +2480,19 @@ function updateSlashMenu() {
     desc.textContent = item.desc;
     btn.append(cmd, desc);
     btn.onclick = () => {
-      byId("prompt-text").value = item.cmd + " ";
+      const field = byId("prompt-text");
       hideSlashMenu();
-      byId("prompt-text").focus();
+      if (!slashCommands.includes(item) || ["/model", "/effort", "/skill"].includes(item.cmd)) {
+        field.value = item.cmd + " ";
+        if (item.cmd === "/model") status("Type a model ID after /model.");
+        if (item.cmd === "/effort") status("Type low, medium, or high after /effort.");
+        if (item.cmd === "/skill") status("Type the installed skill name after /skill.");
+        field.focus();
+      } else {
+        field.value = item.cmd;
+        byId("prompt").requestSubmit();
+        if (!document.querySelector("dialog[open]")) field.focus();
+      }
     };
     return btn;
   }));
@@ -2453,6 +2537,7 @@ function handleSlashCommand(raw) {
     case "/vim": savePrefs({ vim_mode: !prefs().vim_mode }, true); return true;
     case "/terminal": toggleTerminalPanel(); return true;
     case "/skills": byId("skills").click(); return true;
+    case "/skill": if (arg) send("skillUse", { data: arg }); else byId("skills").click(); return true;
     case "/plugins": byId("plugins").click(); return true;
     case "/api": byId("bindings").click(); return true;
     case "/clear": send("clearMessages"); return true;
@@ -2953,6 +3038,7 @@ byId("media-snap").onclick = () => {
   a.click();
   status("Exported PNG frame.");
 };
+byId("media-file-open").onclick = () => byId("media-file-input").click();
 byId("media-file-input").onchange = event => {
   const file = event.target.files?.[0];
   if (!file) return;
@@ -3232,8 +3318,33 @@ const promptTemplates = [
 ];
 
 let paletteIndex = 0;
+const pinnable = [
+  ["Terminal", () => toggleTerminalPanel()],
+  ["Changes", () => tab("changes")],
+  ["Agents", () => tab("agents")]
+];
+let pinnedActions = new Set(["Terminal", "Changes", "Agents"]);
+try {
+  const savedPins = JSON.parse(localStorage.getItem("bloodline.pinned-actions"));
+  if (Array.isArray(savedPins)) pinnedActions = new Set(savedPins);
+} catch {}
+function paintPinnedActions() {
+  byId("workbar-terminal").hidden = !pinnedActions.has("Terminal");
+  byId("pinned-actions").replaceChildren(...pinnable.filter(([name]) => name !== "Terminal" && pinnedActions.has(name))
+    .map(([name, run]) => button(name, run)));
+}
+paintPinnedActions();
 function paletteActions() {
   const list = [
+    { label: "Attach files", group: "Prompt", run: () => byId("attach-image").click() },
+    ...pinnable.map(([name]) => ({
+      label: (pinnedActions.has(name) ? "Unpin " : "Pin ") + name, group: "Toolbar",
+      run: () => {
+        if (pinnedActions.has(name)) pinnedActions.delete(name); else pinnedActions.add(name);
+        try { localStorage.setItem("bloodline.pinned-actions", JSON.stringify([...pinnedActions])); } catch {}
+        paintPinnedActions();
+      }
+    })),
     { label: "New project (Blood / Bloodyframes / Git)", group: "Project", run: () => byId("new-project-open").click() },
     { label: "New session", group: "Session", run: () => send("newSession") },
     { label: "Fork conversation", group: "Session", run: () => send("fork", { title: "" }) },

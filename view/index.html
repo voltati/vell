@@ -34,7 +34,6 @@
         <button type="button" id="cmd-palette-open" title="Command Palette (Ctrl+P)">Command palette  Ctrl+P</button>
         <button type="button" id="new-project-open" title="Create a new project">New project</button>
         <button type="button" id="open-project" title="Open existing project folder (Ctrl+O)">Open folder</button>
-        <button type="button" id="skills">Skills</button>
         <button type="button" id="plugins">Plugins</button>
         <button type="button" id="bindings">API keys</button>
         <button type="button" id="remote-open">Remote control</button>
@@ -115,6 +114,8 @@
               <select id="fork-select" class="fork-select" aria-label="Switch conversation branch" hidden></select>
               <button type="button" id="workbar-terminal" aria-expanded="false" aria-controls="terminal-panel" title="Toggle terminal (Ctrl+`)">Terminal</button>
               <button type="button" id="panel-toggle" aria-pressed="true" title="Show or hide changes and code">Panel</button>
+              <button type="button" id="skills">Skills</button>
+              <span id="pinned-actions" class="pinned-actions"></span>
               <details class="menu" id="chat-menu">
                 <summary title="More for this chat" aria-label="More for this chat">⋯</summary>
                 <div class="menu-panel">
@@ -149,6 +150,7 @@
               </details>
               <div id="queued-list" class="queued-list" hidden aria-label="Messages waiting for the agent"></div>
               <div id="active-refs-bar" class="active-refs-bar" hidden aria-label="Active reference images for this project"></div>
+              <div id="composer-attachments" class="composer-attachments" aria-label="Attachments for the next message" hidden></div>
               <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
               <div id="mention-menu" class="slash-menu" role="listbox" aria-label="File mentions" hidden></div>
               <form id="prompt">
@@ -195,8 +197,9 @@
                 <button type="button" id="ctx-pill" class="ghost ctx-pill tabular" title="Context window usage — click to open Stats (/stats)" hidden>ctx 0%</button>
                 <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" title="Voice-to-text dictation (Ctrl+M)" aria-label="Start voice-to-text dictation">Mic</button>
                 <button type="button" id="stop" disabled>Stop</button>
-                <button type="button" id="attach-image" title="Attach an image">Image</button>
-          <input id="attach-input" type="file" accept="image/*" multiple hidden>
+                <button type="button" id="composer-commands" title="Search commands (Ctrl+P)">Commands</button>
+                <button type="button" id="attach-image" title="Attach images or text files">Attach</button>
+          <input id="attach-input" type="file" multiple hidden>
           <button type="submit" class="primary" id="send" form="prompt">Send <span aria-hidden="true">▸</span></button>
               </div>
             </div>
@@ -540,7 +543,7 @@
                 <button type="button" id="media-run" class="primary">Play</button>
                 <button type="button" id="media-pause">Pause</button>
                 <button type="button" id="media-snap" class="ghost">Export PNG</button>
-                <label class="ghost media-upload-btn" for="media-file-input">Preview file</label>
+                <button type="button" class="ghost media-upload-btn" id="media-file-open">Preview file</button>
                 <input id="media-file-input" type="file" accept="image/*,video/*" hidden>
                 <span id="media-stats" class="muted tabular">frame 0 · 0 fps</span>
               </div>
@@ -744,7 +747,7 @@
   </dialog>
 
   <dialog id="skill-dialog" aria-labelledby="skill-dialog-title">
-    <form method="dialog" class="dialog-header"><h2 id="skill-dialog-title">Project skills</h2><button aria-label="Close skill window">Close</button></form>
+    <form method="dialog" class="dialog-header"><h2 id="skill-dialog-title">Skills</h2><button aria-label="Close skill window">Close</button></form>
     <section class="skill-actions">
       <div class="skill-buttons">
         <button type="button" id="skill-create">+ Create</button>
@@ -757,6 +760,7 @@
         <button type="submit">Import link</button>
       </form>
     </section>
+    <input id="skill-filter" type="search" aria-label="Filter installed skills" placeholder="Find a skill">
     <div id="skill-list"></div>
     <div id="skill-candidates"></div>
     <form id="skill-draft" class="stack" hidden>
@@ -766,6 +770,7 @@
       <button type="submit">Preview skill</button>
     </form>
     <section id="skill-preview" hidden>
+      <label>Install scope <select id="skill-scope"><option value="project">Project</option><option value="global">Global</option></select></label>
       <p id="skill-target"></p><pre id="skill-content"></pre><div id="skill-assets"></div>
       <button type="button" class="primary" id="skill-install">Install skill</button>
     </section>
