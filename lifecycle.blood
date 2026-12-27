@@ -50,13 +50,6 @@ priv fn checkout_root(root: str) -> str needs { Desktop } {
     root.clone()
 }
 
-priv fn project_is_agentic_api(saved: Saved, project: Project) -> bool {
-    if find_binding(saved, project.provider) is .Some(binding) {
-        return binding.agentic && binding.protocol == "openai"
-    }
-    false
-}
-
 priv fn project_uses_local_gpu(saved: Saved, project: Project) -> bool {
     if find_binding(saved, project.provider) is .Some(binding) {
         return is_local_binding(binding)
@@ -77,17 +70,6 @@ priv fn local_gpu_busy(saved: Saved, index: u64) -> bool {
         if find_binding(saved, auto.provider) is .Some(binding) {
             if is_local_binding(binding) { return true }
         }
-    }
-    false
-}
-
-priv fn checkout_busy(saved: Saved, index: u64) -> bool {
-    let project = saved.projects[index]
-    for i in 0..saved.projects.len() {
-        let other = saved.projects[i]
-        if i == index || !other.running { continue }
-        if other.provider.starts_with("api:") && !project_is_agentic_api(saved, other) { continue }
-        if other.root == project.root || (!project.checkout.is_empty() && other.checkout == project.checkout) { return true }
     }
     false
 }
@@ -206,12 +188,31 @@ priv fn queue_turn(mut app: App, index: u64, text: str) needs { Desktop } {
     if !app.saved.projects[index].running { app.saved.projects[index].phase = "queued" }
 }
 
+/// Replaces a waiting message. `from` is the text the editor opened with, so a queue
+/// that drained or shifted meanwhile cannot edit the wrong message.
+priv fn edit_queued_message(mut project: Project, at: u64, from: str, text: str) -> bool {
+    let edited = excerpt(text, 60000)
+    if edited.trim().is_empty() { return false }
+    let target: Option<u64> = if at < project.queued.len() && project.queued[at] == from { .Some(at) } else { .None }
+    if target.is_none() {
+        for i in 0..project.queued.len() {
+            if project.queued[i] == from {
+                target = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(index) = target else { return false }
+    project.queued[index] = edited
+    true
+}
+
+// Chats dispatch independently, even several in one folder. Only the single local
+// GPU slot serializes turns; a busy chat queues only its own next messages.
 priv fn can_dispatch_turn(app: App, index: u64) -> bool {
     let project = app.saved.projects[index]
     if project.running || project.explaining || app.connections[index].stage == "stopping" || project.queue_paused { return false }
-    if local_gpu_busy(app.saved, index) { return false }
-    if project.provider.starts_with("api:") && !project_is_agentic_api(app.saved, project) { return true }
-    !checkout_busy(app.saved, index)
+    !local_gpu_busy(app.saved, index)
 }
 
 priv fn next_queued(app: App) -> Option<u64> {

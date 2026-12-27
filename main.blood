@@ -557,6 +557,12 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             let at = request.u64_or("at", 0) ?? 0
             if at < app.saved.projects[index].queued.len() { let _removed = app.saved.projects[index].queued.try_remove(at) }
         }
+        "editQueued" => {
+            let at = request.u64_or("at", 0) ?? 0
+            if edit_queued_message(mut app.saved.projects[index], at, property(request, "from"), data) {
+                drain_turns(mut app)
+            }
+        }
         "planMode" => set_plan_mode(mut app.saved.projects[index], mut app.connections[index], data == "1")
         "compact" => compact_context(mut app.saved.projects[index], mut app.connections[index])
         "approvalDecision" => {

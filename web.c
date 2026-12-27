@@ -20,7 +20,7 @@
 
 static const char *const ALLOWED[] = {
     "ready", "select", "prompt", "stop", "approvalDecision", "setModel", "provider", "newChat", "renameChat",
-    "sessionList", "sessionOpen", "planMode", "unqueue", "compact", "fork", "switchFork", "listModels",
+    "sessionList", "sessionOpen", "planMode", "unqueue", "editQueued", "compact", "fork", "switchFork", "listModels",
     "files", "mentionFiles", "commands", "quickSuggestions", "gitStatus", "dictSearch", "addRef", "deleteRef", NULL};
 
 /* The view sends these by itself, so refusing them is not news. */

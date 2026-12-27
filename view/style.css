@@ -2503,6 +2503,7 @@ summary:focus-visible,
 .queued-list { display: flex; flex-direction: column; gap: 2px; margin: 4px 8px 0; color: var(--muted); }
 .queued-list > div { display: flex; align-items: center; gap: 6px; }
 .queued-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-edit { flex: 1; min-width: 0; font: inherit; color: var(--paper); background: var(--ground); border: 1px solid var(--line-strong); padding: 6px; }
 #plan-toggle { border-color: transparent; background: transparent; color: var(--muted); }
 #plan-toggle:hover:not(:disabled) { border-color: var(--line-strong); color: var(--paper); }
 #plan-toggle[aria-pressed="true"] { border-color: var(--red); background: var(--red-dim); color: var(--paper); font-weight: 700; }

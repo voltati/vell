@@ -690,6 +690,29 @@ test "local GPU single-slot lock serializes local jobs without blocking cloud ch
     assert local_gpu_busy(saved, 1)
 }
 
+test "an idle chat dispatches at once while another chat in the same folder runs" {
+    let saved = Saved {
+        projects: [
+            Project { root: "/a", id: "/a", provider: "codex", running: true },
+            Project { root: "/a", id: "/a#2", provider: "claude", running: false }
+        ]
+    }
+    let app = App { saved, connections: [Connection {}, Connection {}], state_file: "", state_root: "" }
+    assert !can_dispatch_turn(app, 0)
+    assert can_dispatch_turn(app, 1)
+}
+
+test "editing a queued message replaces it only while its original text still waits" {
+    let project = Project { root: "/a", queued: ["first", "second"] }
+    assert edit_queued_message(mut project, 1, "second", "second, revised")
+    assert project.queued == ["first", "second, revised"]
+    assert edit_queued_message(mut project, 1, "first", "first, revised")
+    assert project.queued == ["first, revised", "second, revised"]
+    assert !edit_queued_message(mut project, 0, "sent already", "too late")
+    assert !edit_queued_message(mut project, 0, "first, revised", "   ")
+    assert project.queued == ["first, revised", "second, revised"]
+}
+
 test "local agent path safety, unique replace, plan tools, and context compaction" {
     assert safe_local_rel_path("./src/main.blood") == "src/main.blood"
     assert safe_local_rel_path("../secret").is_empty()

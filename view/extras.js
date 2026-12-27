@@ -486,7 +486,29 @@ function renderTurnControls(item) {
       const row = document.createElement("div");
       const label = document.createElement("span");
       label.textContent = `Waiting: ${text}`;
-      row.append(label, sideButton("×", "Remove this waiting message", () => send("unqueue", { at }), "row-action"));
+      const restore = () => row.replaceChildren(label, edit, remove);
+      const edit = sideButton("✎", "Edit this waiting message", () => {
+        const field = document.createElement("textarea");
+        field.className = "queued-edit";
+        field.value = text;
+        field.rows = 3;
+        field.setAttribute("aria-label", "Edit waiting message");
+        const save = sideButton("✓", "Save this waiting message", () => {
+          if (!field.value.trim()) { field.focus(); return; }
+          send("editQueued", { at, from: text, data: field.value });
+          restore();
+        }, "row-action");
+        const cancel = sideButton("×", "Cancel editing", restore, "row-action");
+        row.replaceChildren(field, save, cancel);
+        field.focus();
+        field.select();
+        field.addEventListener("keydown", event => {
+          if (event.key === "Escape") { event.preventDefault(); restore(); edit.focus(); }
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save.click(); }
+        });
+      }, "row-action");
+      const remove = sideButton("×", "Remove this waiting message", () => send("unqueue", { at }), "row-action");
+      row.append(label, edit, remove);
       return row;
     }));
   }
