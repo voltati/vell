@@ -3,6 +3,7 @@ namespace workbench
 // Fine-grain drawing: a shape is built from discs, lit like a small planet and dithered
 // into grains that are written out as SVG paths.
 
+@derive(Copy)
 priv struct GrainDisc {
     x: f32
     y: f32

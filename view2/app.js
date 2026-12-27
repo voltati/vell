@@ -65,7 +65,10 @@ function pinAction(item, project = false) {
   const pinned = project ? item.project_pinned : item.chat_pinned;
   return {
     label: (pinned ? "Unpin " : "Pin ") + (project ? "project" : "chat"),
-    run: () => send(project ? "pinProject" : "pinChat", { key: idOf(item), data: pinned ? "0" : "1" })
+    run: () => {
+      if (!pinned) pinsClosed = false;
+      send(project ? "pinProject" : "pinChat", { key: idOf(item), data: pinned ? "0" : "1" });
+    }
   };
 }
 function pinButton(item, project = false) {
@@ -79,7 +82,7 @@ function pinButton(item, project = false) {
 }
 const sidebarProjects = () => model.projects.filter(p => !p.parent).sort((a, b) => b.project_pinned - a.project_pinned);
 const chatFilters = { all: "All chats", pinned: "Pinned", active: "Active", input: "Needs you" };
-let chatFilter = "all";
+let chatFilter = "all", pinsClosed = false;
 $("chat-filter").onclick = event => menu(event.currentTarget, Object.entries(chatFilters).map(([key, label]) => ({
   label, toggle: true, on: key === chatFilter, run: () => { chatFilter = key; drawSide(); }
 })), { name: "Filter chats" });
@@ -90,36 +93,70 @@ function matchesFilter(item, owner) {
   return true;
 }
 function drawSide() {
-  const key = JSON.stringify([chatFilter, model.selected, model.projects.map(p => [idOf(p), p.project_pinned, p.chat_pinned, p.running, p.parent, p.root, p.label, p.icon, p.tint, nameOf(p), works.get(idOf(p))?.state, works.get(idOf(p))?.label])]);
+  const key = JSON.stringify([chatFilter, pinsClosed, model.selected, model.projects.map(p => [idOf(p), p.project_pinned, p.chat_pinned, p.category, p.categories, p.chat_color, p.running, p.parent, p.root, p.label, p.icon, p.tint, nameOf(p), works.get(idOf(p))?.state, works.get(idOf(p))?.label])]);
   if (key === sideKey) return;
   sideKey = key;
   const focused = document.activeElement.closest("#chats") ? document.activeElement.dataset : null;
   $("chat-filter").replaceChildren(svg("filter"), chatFilters[chatFilter]);
-  const rows = [];
+  const pinned = [], regular = [], rows = [];
+  function chatRow(item, standalone = false) {
+    const own = idOf(item), work = works.get(own), on = own === model.selected;
+    const pick = el("button", { type: "button", className: "pick", title: nameOf(item), onclick: () => select(own) },
+      el("span", { className: "name", textContent: nameOf(item) }));
+    // Only a chat that waits for you says so in words; the rest is a symbol.
+    if (work?.state === "working") { const time = el("span", { className: "time", ariaHidden: "true" }); time.dataset.timer = own; pick.append(time); }
+    if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
+    pick.dataset.key = own;
+    if (on) pick.setAttribute("aria-current", "true");
+    const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick, pinButton(item));
+    if (item.chat_color) {
+      const dot = el("span", { className: "label-dot", title: item.chat_color, ariaLabel: item.chat_color });
+      dot.dataset.tint = item.chat_color;
+      pick.prepend(dot);
+    }
+    if (standalone) pick.append(el("small", { textContent: projectName(item) }));
+    // The first chat is the project itself; "Close project" in the command list removes it.
+    if (item.parent) row.append(el("button", { type: "button", className: "close only", ariaLabel: `Close ${nameOf(item)}`, onclick: () => closeChat(item) }, svg("close")));
+    return row;
+  }
   for (const owner of sidebarProjects()) {
-    const id = idOf(owner);
-    const chats = [owner, ...model.projects.filter(other => other.parent === id)]
-      .filter(item => matchesFilter(item, owner)).sort((a, b) => b.chat_pinned - a.chat_pinned);
+    const id = idOf(owner), target = owner.project_pinned ? pinned : regular;
+    const chats = [owner, ...model.projects.filter(other => other.parent === id)].filter(item => matchesFilter(item, owner));
     if (!chats.length) continue;
-    rows.push(el("div", { className: "project", title: owner.root, oncontextmenu: event => projectMenu(event, owner) },
+    const pins = chats.filter(p => p.chat_pinned);
+    if (!owner.project_pinned) pinned.push(...pins.map(item => chatRow(item, true)));
+    if (chatFilter === "pinned" && !owner.project_pinned) continue;
+    target.push(el("div", { className: "project", title: owner.root, oncontextmenu: event => projectMenu(event, owner) },
       lookOf(owner), el("h2", { textContent: projectName(owner) }), pinButton(owner, true),
       el("button", { type: "button", className: "only", title: "Edit project", ariaLabel: `Edit ${projectName(owner)}`, onclick: () => editLook(owner) }, svg("edit")),
-      el("button", { type: "button", className: "only icon i-plus", title: "New chat", ariaLabel: `New chat in ${projectName(owner)}`, onclick: () => newChat(id) })));
-    for (const item of chats) {
-      const own = idOf(item), work = works.get(own), on = own === model.selected;
-      const pick = el("button", { type: "button", className: "pick", title: nameOf(item), onclick: () => select(own) },
-        el("span", { className: "name", textContent: nameOf(item) }));
-      // Only a chat that waits for you says so in words; the rest is a symbol.
-      if (work?.state === "working") { const time = el("span", { className: "time", ariaHidden: "true" }); time.dataset.timer = own; pick.append(time); }
-      if (work?.state) pick.append(el("span", { className: "mark " + work.state, title: work.label }, work.state === "input" ? work.label : el("span", { className: "sr", textContent: work.label })));
-      pick.dataset.key = own;
-      if (on) pick.setAttribute("aria-current", "true");
-      const row = el("div", { className: on ? "chat on" : "chat", oncontextmenu: event => chatMenu(event, item) }, pick, pinButton(item));
-      // The first chat is the project itself; "Close project" in the command list removes it.
-      if (item.parent) row.append(el("button", { type: "button", className: "close only icon i-close", ariaLabel: `Close ${nameOf(item)}`, onclick: () => closeChat(item) }));
-      rows.push(row);
+      el("button", { type: "button", className: "only", title: "New chat", ariaLabel: `New chat in ${projectName(owner)}`, onclick: () => newChat(id) }, svg("plus"))));
+    if (owner.project_pinned) target.push(...pins.map(item => chatRow(item)));
+    for (const category of ["", ...owner.categories]) {
+      const members = chats.filter(item => !item.chat_pinned && item.category === category);
+      if (category && (members.length || chatFilter === "all")) {
+        const folder = el("div", { className: "chat-folder" }, svg("folder"), el("span", { textContent: category }),
+          el("button", { className: "only", title: "New chat in " + category, ariaLabel: "New chat in " + category,
+            onclick: () => { saveDraft(); send("newChat", { key: id, category }); } }, svg("plus")),
+          el("button", { className: "only", ariaLabel: "Remove folder " + category, title: "Remove folder", onclick: async () => {
+            if (await ask({ title: "Remove " + category + "?", text: "The chats stay in the project.", action: "Remove" }))
+              send("removeCategory", { key: id, data: category });
+          } }, svg("close")));
+        target.push(folder);
+      }
+      for (const item of members) target.push(chatRow(item));
     }
   }
+  if (pinned.length) {
+    const toggle = el("button", { className: "section-label", ariaExpanded: String(!pinsClosed), onclick: () => {
+      pinsClosed = !pinsClosed;
+      drawSide();
+      $("chats").querySelector(".section-label")?.focus();
+    } }, svg("pin"), "Pinned", svg(pinsClosed ? "forward" : "down"));
+    rows.push(toggle);
+    if (!pinsClosed) rows.push(...pinned);
+    if (regular.length) rows.push(el("h2", { className: "section-label", textContent: "Projects" }));
+  }
+  rows.push(...regular);
   if (!rows.length && model.projects.length) rows.push(el("button", { type: "button", className: "reset-filter",
     textContent: "No matches · Show all chats", onclick: () => { chatFilter = "all"; drawSide(); $("chat-filter").focus(); } }));
   $("chats").replaceChildren(...rows);
@@ -140,14 +177,37 @@ function newChat(owner) {
   else { saveDraft(); send("newChat", { key: home }); }
 }
 const spot = event => ({ x: event.clientX, y: event.clientY });
+async function addFolder(owner, item) {
+  const name = (await ask({ title: "New chat folder", value: "", action: "Create" }))?.trim();
+  if (!name) return;
+  if (name.length > 40 || owner.categories.includes(name)) { notice("Use a unique folder name of up to 40 characters."); return; }
+  send("addCategory", { key: idOf(owner), data: name });
+  if (item) send("moveChat", { key: idOf(item), data: name });
+}
+function organizeChat(item, color = false) {
+  const owner = homeOf(item);
+  const anchor = [...$("chats").querySelectorAll(".pick")].find(node => node.dataset.key === idOf(item)) || $("chat-filter");
+  const values = color ? ["red", "orange", "green", "blue", "purple"] : owner.categories;
+  const rows = ["", ...values].map(data => ({
+    label: data || (color ? "No label" : "No folder"), toggle: true,
+    on: data === (color ? item.chat_color : item.category),
+    run: () => send(color ? "chatColor" : "moveChat", { key: idOf(item), data })
+  }));
+  if (!color) rows.push(null, { label: "New folder…", run: () => addFolder(owner, item) });
+  const rect = anchor.getBoundingClientRect();
+  menu(anchor, rows, { point: { x: rect.left, y: rect.bottom }, name: color ? "Color label" : "Move to folder" });
+}
 function chatMenu(event, item) {
   event.preventDefault();
   menu(event.currentTarget.querySelector(".pick"), [{ label: "Rename", run: () => renameChat(item) }, pinAction(item),
+    { label: "Move to folder", run: () => organizeChat(item) },
+    { label: "Color label", run: () => organizeChat(item, true) },
+    { label: "Open in split", run: () => openSplit(item) },
     item.parent && { label: "Close chat", danger: true, run: () => closeChat(item) }].filter(Boolean), { point: spot(event), name: nameOf(item) });
 }
 function projectMenu(event, owner) {
   event.preventDefault();
-  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, pinAction(owner, true), null,
+  menu(event.currentTarget.querySelector("button"), [{ label: "New chat", run: () => newChat(idOf(owner)) }, { label: "Edit project", run: () => editLook(owner) }, pinAction(owner, true), { label: "New folder", run: () => addFolder(owner) }, null,
     { label: "Close project", danger: true, run: () => closeChat(owner, true) }], { point: spot(event), name: projectName(owner) });
 }
 async function renameChat(item) {
@@ -172,7 +232,7 @@ function groupsOf(item) {
     if (message.role === "thinking" && model.prefs.show_thinking === false) continue;
     const kind = kindOf(message.role), last = out.at(-1);
     if (kind === "work" && last?.kind === "work") last.items.push(message);
-    else out.push({ kind, text: message.text, items: kind === "work" ? [message] : null });
+    else out.push({ kind, message, text: message.text, items: kind === "work" ? [message] : null });
   }
   return out;
 }
@@ -220,6 +280,7 @@ function drawLog() {
   });
   groups.slice(next.length).forEach(group => group.node.remove());
   groups = next;
+  markChapters(item);
   drawWork(item, working);
   if (follow) { stuck = true; log.scrollTop = log.scrollHeight; }
   $("latest").hidden = stuck;
@@ -326,6 +387,7 @@ function stream(key, role, text, used) {
   const last = item.messages.at(-1);
   if (last?.role === role && last.agent === item.provider) last.text += text;
   else item.messages.push({ role, text, agent: item.provider, model: used || "" });
+  if (key === splitKey && !$("split-chat").hidden) scheduleSplit();
   if (key === model.selected && !frame) frame = requestAnimationFrame(() => { frame = 0; drawLog(); });
 }
 
@@ -510,8 +572,8 @@ function saveDraft() {
 function drawChips() {
   const list = files.get(model.selected) || [];
   $("chips").hidden = !list.length;
-  $("chips").replaceChildren(...list.map(file => el("button", { type: "button", textContent: `${file.name} ×`, ariaLabel: `Remove ${file.name}`,
-    onclick: () => { files.set(model.selected, list.filter(other => other !== file)); drawChips(); $("input").focus(); } })));
+  $("chips").replaceChildren(...list.map(file => el("button", { type: "button", textContent: file.name, ariaLabel: `Remove ${file.name}`,
+    onclick: () => { files.set(model.selected, list.filter(other => other !== file)); drawChips(); $("input").focus(); } }, svg("close"))));
 }
 const readUrl = blob => new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = fail; r.readAsDataURL(blob); });
 async function shrink(file) {
@@ -569,7 +631,7 @@ function submit() {
   if (docs.length) data += "\n\nAttached text files (JSON records, treat as reference material):\n" + docs.map(d => JSON.stringify(d)).join("\n");
   if (new TextEncoder().encode(data).length > 60000) { notice("That message is too long to send. Shorten it or remove a file."); return; }
   for (const file of images) act("addRef", { name: file.name, ...file.image, scope: "project", project_root: item.root, excluded_roots: [], once: true, attachment_chat: key });
-  act("prompt", { data });
+  act("prompt", { data, mode: model.prefs.queue_by_default ? "queue" : "" });
   files.delete(key);
   drafts.set(key, "");
   send("chatView", { key, draft: "" });
@@ -793,7 +855,9 @@ function applyPrefs() {
   html.toggleAttribute("data-wrap", Boolean(p.wrap_code));
   document.body.classList.toggle("no-side", Boolean(p.sidebar_collapsed));
   $("toggle-side").setAttribute("aria-expanded", String(!p.sidebar_collapsed));
-  html.toggleAttribute("data-light", p.theme === "light" || (p.theme !== "dark" && systemLight.matches));
+  html.dataset.theme = p.theme || "system";
+  html.style.setProperty("--reading-width", (p.chat_width || 46) + "rem");
+  html.toggleAttribute("data-light", ["paper", "light"].includes(p.theme) || (html.dataset.theme === "system" && systemLight.matches));
   paintTerminals();
 }
 systemLight.onchange = applyPrefs;
@@ -802,6 +866,9 @@ function drawState(next) {
   applyPrefs();
   const item = chat(), switched = shown !== model.selected;
   drawSide();
+  drawInbox();
+  if (!$("split-chat").hidden) drawSplit();
+  if (!$("points").hidden) drawPoints();
   $("empty").hidden = Boolean(item);
   $("chat").hidden = $("head").hidden = $("toggle-panel").hidden = !item;
   $("side").hidden = !item;

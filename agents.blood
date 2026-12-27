@@ -644,6 +644,16 @@ priv fn finish_turn(mut project: Project, mut run: Connection) needs {
     run.prompt = ""
     run.approvals.clear()
     if run.needs_restart { restart_agent(project, mut run) }
+    // Compaction has no file changes. Keep the last editable turn and its Undo.
+    if run.compacting {
+        run.compacting = false
+        project.running = false
+        project.waiting = false
+        project.phase = "finished"
+        if run.cancelled { append_message(mut project, "status", "Context compaction cancelled.") }
+        else if run.failure { append_message(mut project, "status", "Context compaction failed.") }
+        return
+    }
     run.snapshot_phase = "after"
     if !begin_snapshot(project, mut run, "after") {
         finalize_review(mut project, mut run, Snapshot { complete: false, skipped: true })
@@ -1254,7 +1264,7 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                 let last = project.messages.len() - 1
                 project.messages[last].role == "you" && project.messages[last].text == "/compact"
             } else { false }
-            if compacted && project.running { append_message(mut project, "status", "Context compacted.") }
+            if (run.compacting || compacted) && project.running { append_message(mut project, "status", "Context compacted.") }
             finish_turn(mut project, mut run)
         }
         _ => {}

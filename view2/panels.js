@@ -62,7 +62,7 @@ function showDiff(open = !diffOpen()) {
 
 /* The side panel: one place with tabs for everything that stays closed until asked for. */
 let panel = "diff";
-const panels = ["diff", "term", "browser", "ctx", "notes", "board"];
+const panels = ["diff", "term", "browser", "ctx", "notes", "board", "split-chat", "inbox", "points"];
 function showPanel(tab) {
   if (tab && !chat()) return;
   const before = $("rpanel").hidden ? "" : panel;
@@ -76,11 +76,15 @@ function showPanel(tab) {
   if (before === "browser" && tab !== "browser") syncFrame();
   if (!tab) { if (before && chat()) $("input").focus(); return; }
   if (tab !== before) openPanel(tab);
+  if (tab) $("ptabs").querySelector('[data-panel="' + tab + '"]').scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function openPanel(tab) {
   if (tab === "diff") { diffKey = ""; drawDiff(chat(), false); act("gitDiff", { scope: $("scope").value }); }
   if (tab === "term") focusTerminal();
   if (tab === "browser") openBrowser();
+  if (tab === "split-chat") drawSplit();
+  if (tab === "inbox") drawInbox();
+  if (tab === "points") drawPoints();
   if (tab === "board") drawBoard();
   if (tab === "ctx") drawContext();
   if (tab === "notes") { switchNotes(); $("notes-text").focus(); }
@@ -254,17 +258,22 @@ function termTheme() {
 }
 let termKey = "";
 function paintTerminals() {
-  const theme = termTheme(), key = JSON.stringify(theme);
+  const theme = termTheme(), fontSize = Math.round(13 * (model.prefs.font_scale || 100) / 100);
+  const scrollback = model.prefs.terminal_history || 4000, cursorBlink = !model.prefs.reduce_motion;
+  const key = JSON.stringify([theme, fontSize, scrollback, cursorBlink]);
   if (key === termKey) return;
   termKey = key;
-  for (const item of shells.values()) item.term.options.theme = theme;
+  for (const item of shells.values()) {
+    Object.assign(item.term.options, { theme, fontSize, scrollback, cursorBlink });
+    if (!item.node.hidden && termOpen()) requestAnimationFrame(() => item.fit.fit());
+  }
 }
 function shell(key) {
   if (shells.has(key)) return shells.get(key);
   const node = el("div");
   $("term").append(node);
   const term = new Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
-    fontSize: Math.round(13 * (model.prefs.font_scale || 100) / 100), scrollback: 4000,
+    fontSize: Math.round(13 * (model.prefs.font_scale || 100) / 100), scrollback: model.prefs.terminal_history || 4000,
     cursorStyle: "bar", cursorBlink: !document.documentElement.hasAttribute("data-still"), theme: termTheme() });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -303,6 +312,13 @@ function actions() {
     if (changedTurn(item)) add("Second opinion on the last changes", () => act("secondOpinion"));
     add("Plan mode: turn " + (item.plan_mode ? "off" : "on"), () => act("planMode", { data: item.plan_mode ? "0" : "1" }));
     for (const action of [pinAction(home, true), pinAction(item)]) add(action.label, action.run);
+    add("Chat chapters", openChapters);
+    add("Create chat folder", () => addFolder(home));
+    add("Move chat to folder", () => organizeChat(item));
+    add("Chat color label", () => organizeChat(item, true));
+    add("Split conversations", () => openSplit());
+    add("Approvals inbox", () => showPanel("inbox"));
+    add("Git checkpoints", () => showPanel("points"));
     add("Edit project", () => editLook(home), projectName(home));
     add("Terminal", () => showTerminal(), "Ctrl `");
     add("Change agent or model", () => togglePicker(true), "Ctrl M");
@@ -369,7 +385,7 @@ $("palette-input").onkeydown = event => {
   if (step && results.length) { event.preventDefault(); at = (at + step + results.length) % results.length; drawResults(); }
   if (event.key === "Enter") { event.preventDefault(); choose(at); }
 };
-const sheets = ["settings", "usage", "issues", "pulls", "skills", "words", "look", "tasklist", "recap"];
+const sheets = ["chapters", "settings", "usage", "issues", "pulls", "skills", "words", "look", "tasklist", "recap"];
 for (const id of ["palette", ...sheets]) $(id).onmousedown = event => { if (event.target === $(id) && outside($(id), event)) $(id).close(); };
 function outside(node, event) {
   const box = node.getBoundingClientRect();
@@ -416,23 +432,26 @@ for (const button of $("period").children) button.onclick = () => { period = Num
 $("usage-close").onclick = () => $("usage").close();
 
 /* Settings */
-const settings = ["theme", "accent", "font_scale", "show_thinking", "notify", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "agent_browser", "fun"];
+const settings = ["auto_compact", "chapter_size", "queue_by_default", "chat_width", "terminal_history", "theme", "accent", "font_scale", "show_thinking", "notify", "notification_sound", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "ask_skills", "agent_browser", "fun"];
 function drawSettings() {
   for (const name of settings) {
     const node = $("s-" + name), value = model.prefs[name];
     if (node.type === "checkbox") node.checked = Boolean(value); else node.value = String(value ?? (name === "theme" ? "system" : ""));
   }
+  paintThemeChoices();
   $("bindings").replaceChildren(...(model.bindings || []).map(b => el("div", { className: "binding" },
     el("span", { textContent: `${b.label}, ${b.model || "default model"}`, title: b.base_url }),
     el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${b.label}`, onclick: async () => { if (await ask({ title: `Remove ${b.label}?`, action: "Remove", danger: true })) send("deleteBinding", { key: b.id }); } }))));
 }
 function openSettings(tab) {
+  $("settings-find").value = "";
+  findSettings();
   drawSettings();
   if (!$("settings").open) $("settings").showModal();
   showTab(typeof tab === "string" ? tab : "general");
 }
 for (const name of settings) $("s-" + name).onchange = event =>
-  send("uiPrefs", { [name]: event.target.type === "checkbox" ? event.target.checked : name === "font_scale" ? Number(event.target.value) : event.target.value });
+  send("uiPrefs", { [name]: event.target.type === "checkbox" ? event.target.checked : ["font_scale", "chapter_size", "auto_compact", "chat_width", "terminal_history"].includes(name) ? Number(event.target.value) : event.target.value });
 $("keys").replaceChildren(...[["Search", "Ctrl P"], ["New chat", "Ctrl N"], ["Open folder", "Ctrl O"], ["Sidebar", "Ctrl B"], ["Side panel", "Ctrl Shift B"], ["Changes", "Ctrl D"], ["Terminal", "Ctrl `"], ["Notes", "Ctrl J"],
   ["Agent and model", "Ctrl M"], ["Issues", "Ctrl I"], ["Skills", "Ctrl K"], ["Usage", "Ctrl U"], ["While you were away", "Ctrl R"], ["Settings", "Ctrl ,"], ["Allow, deny", "Alt Y, Alt N"]]
   .flatMap(([what, keys]) => [el("dt", { textContent: what }), el("dd", {}, el("kbd", { textContent: keys }))]));
@@ -457,7 +476,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !$("meter-more").hidden) { openMeter(false); $("input").focus(); return; }
   if (event.key === "Escape" && !$("effort-pop").hidden) { toggleEffort(false); $("input").focus(); return; }
   if (event.key === "Escape" && !$("picker").hidden) { togglePicker(false); $("input").focus(); return; }
-  if (event.altKey && !mod && approval) {
+  if (event.altKey && !mod && approval && !$("rpanel").contains(event.target)) {
     const buttons = [...$("approval").querySelectorAll("div button")];
     const button = { y: buttons[0], n: buttons.at(-1) }[event.key.toLowerCase()];
     if (button) { event.preventDefault(); button.click(); }
@@ -482,6 +501,15 @@ window.receive = message => {
   const here = message.key === model.selected, data = () => JSON.parse(message.data);
   switch (message.kind) {
     // Comes right before every state and belongs to it.
+    case "inbox": inbox = data(); break;
+    case "promptRejected":
+      if (message.key === splitKey && !here) {
+        const draft = [message.data, splitDrafts.get(splitKey)].filter(Boolean).join("\n");
+        splitDrafts.set(splitKey, draft);
+        $("split-input").value = draft;
+      } else if (here && !$("input").value) setInput(message.data);
+      break;
+    case "activity": notice(message.data); break;
     case "work": setWorks(data()); break;
     case "usage": drawUsage(data()); break;
     case "meter": meters.set(message.key, data()); break;
@@ -518,7 +546,7 @@ window.receive = message => {
     case "issues": if (here) { if (!$("board").hidden && !$("issues").open) boardIssues(data()); else drawIssues(data()); } break;
     case "notes": drawNotes(message.key, data()); break;
     case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
-    case "prefs": model.prefs = data(); applyPrefs(); drawLog(); break;
+    case "prefs": model.prefs = data(); applyPrefs(); drawLog(); if ($("settings").open) drawSettings(); if (!$("split-chat").hidden) drawSplitLog(); break;
     case "chunk": stream(message.key, "agent", message.data, message.tab); break;
     case "thinking": stream(message.key, "thinking", message.data); break;
     case "approval": if (!message.key || here) drawApproval(data()); break;
@@ -537,3 +565,104 @@ window.receive = message => {
   }
 };
 function syncHidden() { for (const [key, item] of shells) item.node.hidden = key !== model.selected; }
+
+/* Use the same approval IDs and queue order as the main composer. */
+let inbox = [], inboxKey = "";
+$("open-inbox").onclick = () => showPanel("inbox");
+function drawInbox() {
+  const count = inbox.reduce((sum, entry) => sum + entry.count, 0);
+  $("open-inbox").replaceChildren(svg("inbox"), count ? "Approvals · " + count : "Approvals");
+  if ($("inbox").hidden) return;
+  const key = JSON.stringify([inbox, model.projects.map(p => [nameOf(p), projectName(p)])]);
+  if (inboxKey === key) return;
+  inboxKey = key;
+  const rows = [];
+  for (const entry of inbox) {
+    const item = model.projects.find(p => idOf(p) === entry.chat);
+    if (!item) continue;
+    const question = entry.question;
+    const choices = el("div", { className: "decisions" });
+    for (const option of question.options) choices.append(el("button", {
+      className: "outline", textContent: option.label, onclick: () => {
+        for (const button of choices.children) button.disabled = true;
+        send("approvalDecision", { chat: entry.chat, id: question.id, data: option.value });
+      }
+    }));
+    rows.push(el("article", {},
+      el("button", { textContent: projectName(item) + " / " + nameOf(item) + " · " + entry.count, onclick: () => select(entry.chat) }),
+      el("pre", { textContent: question.title, tabIndex: 0 }), choices));
+  }
+  $("inbox").replaceChildren(...(rows.length ? rows : [el("p", { className: "none", textContent: "No approvals waiting." })]));
+}
+
+function drawPoints() {
+  const item = chat();
+  if (!item) return;
+  const points = [...item.git_points].reverse();
+  $("points").replaceChildren(el("h2", { textContent: "Git checkpoints" }),
+    el("p", { textContent: "Tracked files before each turn. Copy a commit ID to inspect it with git show." }),
+    ...points.map(point => el("article", {},
+      el("strong", { textContent: point.label || point.turn }),
+      el("button", { className: "outline", title: point.oid, textContent: "Copy " + point.oid.slice(0, 10),
+        onclick: () => { send("copy", { data: point.oid }); notice("Checkpoint ID copied."); } }))),
+    ...(!points.length ? [el("p", { className: "none", textContent: "No checkpoints yet. A Git repository with a commit is required." })] : []));
+}
+
+/* The second composer always targets its displayed chat, independent of selection. */
+let splitKey = "", splitFrame = 0, splitGroups = [], splitShown = "", splitOwner = "";
+const splitDrafts = new Map();
+dropdown($("split-select"));
+$("split-select").onchange = () => { splitKey = $("split-select").value; drawSplit(); };
+$("swap-chat").onclick = () => select(splitKey);
+$("split-input").oninput = () => splitDrafts.set(splitKey, $("split-input").value);
+$("split-input").onkeydown = event => {
+  if (event.isComposing || event.key !== "Enter" || event.shiftKey) return;
+  if (model.prefs.send_ctrl && !event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  $("split-form").requestSubmit();
+};
+$("split-form").onsubmit = event => {
+  event.preventDefault();
+  const data = $("split-input").value.trim();
+  if (!data || !splitKey || splitKey === model.selected) return;
+  if (new TextEncoder().encode(data).length > 60000) { notice("Shorten the message before sending."); return; }
+  send("prompt", { chat: splitKey, data, mode: model.prefs.queue_by_default ? "queue" : "" });
+  splitDrafts.delete(splitKey);
+  $("split-input").value = "";
+};
+function openSplit(item) {
+  if (item && idOf(item) !== model.selected) splitKey = idOf(item);
+  showPanel("split-chat");
+  drawSplit();
+}
+function scheduleSplit() {
+  if (!splitFrame) splitFrame = requestAnimationFrame(() => { splitFrame = 0; if (!$("split-chat").hidden) drawSplitLog(); });
+}
+function drawSplit() {
+  const others = model.projects.filter(p => idOf(p) !== model.selected);
+  for (const id of splitDrafts.keys()) if (!model.projects.some(p => idOf(p) === id)) splitDrafts.delete(id);
+  if (splitKey === model.selected) splitKey = splitOwner;
+  splitOwner = model.selected;
+  if (!others.some(p => idOf(p) === splitKey)) splitKey = others.length ? idOf(others[0]) : "";
+  const choice = $("split-select");
+  choice.replaceChildren(...others.map(p => el("option", { value: idOf(p), textContent: projectName(p) + " / " + nameOf(p) + (busy(p) ? " · " + (p.waiting ? "Needs you" : "Working") : "") })));
+  choice.value = splitKey;
+  $("swap-chat").disabled = choice.disabled = $("split-form").hidden = !splitKey;
+  if (splitShown !== splitKey) $("split-input").value = splitDrafts.get(splitKey) || "";
+  drawSplitLog();
+}
+function drawSplitLog() {
+  const item = model.projects.find(p => idOf(p) === splitKey), log = $("split-log");
+  const changed = splitShown !== splitKey;
+  if (changed) { splitGroups = []; splitShown = splitKey; }
+  if (!item) { log.textContent = "Open another chat to see both conversations."; return; }
+  const follow = changed || log.scrollHeight - log.clientHeight - log.scrollTop < 80;
+  const next = groupsOf(item);
+  next.forEach((group, i) => drawGroup(group, splitGroups[i]));
+  if (changed || !next.length || next.length !== splitGroups.length || next.some((g, i) => g.node !== splitGroups[i]?.node)) {
+    log.replaceChildren(...next.map(g => g.node));
+    if (!next.length) log.textContent = "Start a conversation below.";
+  }
+  splitGroups = next;
+  if (follow) log.scrollTop = log.scrollHeight;
+}

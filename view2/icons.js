@@ -1,6 +1,14 @@
 "use strict";
 /* Line icons: Lucide (ISC). A string is a path, everything else is [tag, attributes]. */
 const lines = {
+  "chapters": ["M4 5h16M9 12h11M9 19h11M4 11v2M4 18v2"],
+  "inbox": ["M3 13l3-9h12l3 9v7H3z", "M3 13h5l2 3h4l2-3h5"],
+  "chat": ["M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z", "M8 9h8M8 13h5"],
+  "keys": [["rect", {"x":2,"y":5,"width":20,"height":14,"rx":2}], "M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"],
+  "plus": ["M5 12h14M12 5v14"],
+  "compose": ["M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7", "m17 3 4 4-10 10-5 1 1-5z"],
+  "send": ["M12 20V4m-7 7 7-7 7 7"],
+  "stop": [["rect", {"x":5,"y":5,"width":14,"height":14,"rx":2}]],
   "pin": ["M12 17v5", "M5 17h14c0-3-3-3-3-6V6l2-2V2H6v2l2 2v5c0 3-3 3-3 6Z"],
   "filter": ["M3 6h18M6 12h12M9 18h6"],
   "settings": ["M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z", ["circle",{"cx":"12","cy":"12","r":"3"}]],
@@ -66,3 +74,4 @@ function svg(name) {
   for (const part of lines[name] || lines.folder) root.append(typeof part === "string" ? make("path", { d: part }) : make(...part));
   return root;
 }
+for (const node of document.querySelectorAll("[data-icon]")) node.prepend(svg(node.dataset.icon));

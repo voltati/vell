@@ -199,6 +199,7 @@ const hints = {
 let tab = "general", design = "", docDirty = false;
 function showTab(next) {
   saveDoc();
+  $("settings-body").scrollTop = 0;
   tab = next;
   design = "";
   for (const button of $("tabs").children) { button.setAttribute("aria-selected", String(button.dataset.tab === next)); button.tabIndex = button.dataset.tab === next ? 0 : -1; if (button.dataset.tab === next) $("page-name").textContent = button.textContent; }
@@ -274,7 +275,7 @@ function drawWords(page) {
   $("words-on").checked = page.on;
   $("word-rows").replaceChildren(...(page.rows.length ? page.rows.map(row => {
     const node = el("div", { className: "word" }, el("span", { className: "label", textContent: row.say, title: row.say }), el("span", { textContent: row.means }));
-    if (row.own) node.append(el("button", { type: "button", className: "only icon i-close", ariaLabel: `Remove ${row.say}`, onclick: () => askList("wordDelete", { key: row.say }) }));
+    if (row.own) node.append(el("button", { type: "button", className: "only", ariaLabel: `Remove ${row.say}`, onclick: () => askList("wordDelete", { key: row.say }) }, svg("close")));
     return node;
   }) : [say("Not in here yet. Add it above.")]));
 }
@@ -438,3 +439,120 @@ $("find").onkeydown = event => {
 };
 send("window", { data: "bar" });
 send("ready");
+
+/* Chapter names live on the prompt, so they follow it as older messages roll off. */
+$("chapters-open").append(svg("chapters"));
+$("chapters-open").onclick = openChapters;
+$("chapter-find").oninput = drawChapters;
+$("chapter-all").onchange = drawChapters;
+function chapterEntries(item, size) {
+  const prompts = [];
+  let since = 0;
+  item.messages.forEach((message, at) => {
+    if (message.role !== "you") return;
+    const start = Boolean(message.chapter) || !prompts.length || (size > 0 && since >= size);
+    if (start) since = 0;
+    since++;
+    prompts.push({ message, at, start, name: message.chapter || line(message.text) || "Message " + (prompts.length + 1) });
+  });
+  return prompts;
+}
+function markChapters(item) {
+  const entries = chapterEntries(item, model.prefs.chapter_size);
+  $("chapters-open").hidden = !entries.length;
+  const show = entries.some((entry, i) => entry.message.chapter || (i && entry.start));
+  let i = 0;
+  for (const group of groups) {
+    if (group.kind !== "you") continue;
+    const entry = entries[i++];
+    const label = show && entry?.start ? entry.name : "";
+    if (label && group.node.dataset.chapter !== label) group.node.dataset.chapter = label;
+    if (!label && group.node.dataset.chapter) delete group.node.dataset.chapter;
+  }
+  if ($("chapters").open) drawChapters();
+}
+function openChapters() {
+  if (!chat()) return;
+  $("chapter-find").value = "";
+  $("chapter-all").checked = false;
+  drawChapters();
+  $("chapters").showModal();
+  $("chapter-find").focus();
+}
+function drawChapters() {
+  const item = chat(), key = model.selected;
+  if (!item) return;
+  const query = $("chapter-find").value.trim().toLowerCase();
+  const entries = chapterEntries(item, model.prefs.chapter_size).filter(entry =>
+    query ? (entry.name + " " + entry.message.text).toLowerCase().includes(query) : entry.start || $("chapter-all").checked);
+  const rows = entries.map(({ message, at, name }) => {
+    const save = data => send("chapter", { chat: key, at, turn: message.turn_id, original: message.text, data });
+    const row = el("div", { className: "chapter-row" },
+      el("button", { className: "chapter-jump", textContent: name, title: name, onclick: () => {
+        const node = groups.find(group => group.message === message)?.node;
+        if (!node) return;
+        $("chapters").close();
+        node.scrollIntoView({ block: "start" });
+        stuck = nearEnd();
+        $("latest").hidden = stuck;
+        $("log").focus({ preventScroll: true });
+      } }),
+      el("button", { className: "only", title: "Name chapter", ariaLabel: "Name chapter " + name, onclick: async () => {
+        const title = await ask({ title: "Name chapter", value: name.slice(0, 100), action: "Save" });
+        if (title) save(title.slice(0, 100));
+      } }, svg("edit")));
+    if (message.chapter) row.append(el("button", { className: "only", title: "Remove chapter name", ariaLabel: "Remove chapter name " + name, onclick: () => save("") }, svg("close")));
+    return row;
+  });
+  $("chapter-rows").replaceChildren(...(rows.length ? rows : [say("No matching messages.")]));
+}
+
+/* Search goes to the live setting instead of making a second copy of its control. */
+const settingsIcons = { general: "settings", appearance: "palette", chat: "chat", providers: "cpu", context: "notes", design: "edit", soul: "heart", keys: "keys" };
+for (const button of $("tabs").children) button.prepend(svg(settingsIcons[button.dataset.tab]));
+$("settings-skills").prepend(svg("skills"));
+$("settings-words").prepend(svg("words"));
+$("settings-find").oninput = findSettings;
+$("settings-find").onkeydown = event => {
+  if (event.key === "Enter") $("settings-results").querySelector("button")?.click();
+  if (event.key === "Escape" && event.target.value) {
+    event.preventDefault();
+    event.target.value = "";
+    findSettings();
+  }
+};
+function findSettings() {
+  const query = $("settings-find").value.trim().toLowerCase();
+  const output = $("settings-results");
+  output.hidden = !query;
+  for (const id of ["tabs", "settings-skills", "settings-words"]) $(id).hidden = Boolean(query);
+  if (!query) { output.replaceChildren(); return; }
+  const rows = [];
+  for (const button of $("tabs").children) {
+    const name = button.dataset.tab;
+    const add = (title, row) => rows.push(el("button", { textContent: title, onclick: () => {
+      $("settings-find").value = "";
+      findSettings();
+      showTab(name);
+      const target = row?.querySelector("input, button.select") || button;
+      target.focus();
+      target.scrollIntoView({ block: "nearest" });
+    } }));
+    if (button.textContent.toLowerCase().includes(query)) add(button.textContent);
+    for (const row of $("settings").querySelectorAll('[data-page="' + name + '"] .setting')) {
+      if (row.textContent.toLowerCase().includes(query)) add(row.querySelector("b").textContent, row);
+    }
+  }
+  output.replaceChildren(...(rows.length ? rows : [say("No settings match.")]));
+}
+for (const option of $("s-theme").options) {
+  const button = el("button", { type: "button", onclick: () => {
+    $("s-theme").value = option.value;
+    $("s-theme").dispatchEvent(new Event("change"));
+  } }, el("span", { className: "sample", ariaHidden: "true" }, el("i"), el("i")), option.textContent);
+  button.dataset.theme = option.value;
+  $("theme-gallery").append(button);
+}
+function paintThemeChoices() {
+  for (const button of $("theme-gallery").children) button.setAttribute("aria-pressed", String(button.dataset.theme === model.prefs.theme));
+}

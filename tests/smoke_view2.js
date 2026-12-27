@@ -31,6 +31,9 @@ async function smoke() {
     await wait(() => $("log").textContent.includes("Codex completed."), "The conversation did not come back");
     check(model.prefs.font_scale === 110 && document.documentElement.style.fontSize === "110%", "Text size did not come back");
     check(model.projects[1].project_pinned && !model.projects[1].chat_pinned && model.projects[0].chat_pinned, "Independent pins did not survive restart");
+    check(model.prefs.queue_by_default && model.prefs.chapter_size === 10 && model.prefs.auto_compact === 0 && model.prefs.chat_width === 60 && model.prefs.terminal_history === 1000, "Reading and context settings did not persist");
+    check(old.messages.some(m => m.chapter === "First review"), "Chapter did not persist");
+    check(old.git_points.length && old.category === "Review" && old.chat_color === "green", "Checkpoint or folder settings did not persist");
     check(model.bookmarks.some(url => url.endsWith("/start.html")), "Bookmark did not survive restart");
     check(model.prefs.theme === "dark", "The theme did not come back");
     check($("diff").hidden && $("term").hidden, "Panels should start closed");
@@ -152,6 +155,14 @@ async function smoke() {
   pin("project", b);
   await wait(() => $("chats").querySelector(".pick").dataset.key === b, "Pinned project did not move up");
   check(!model.projects[1].chat_pinned && shown === a, "Pinning a project changed its chat or selection");
+  const togglePins = () => $("chats").querySelector("button.section-label").click();
+  togglePins();
+  check($("chats").querySelectorAll(".pick").length === 1, "Pinned section did not collapse");
+  togglePins();
+  send("addCategory", { key: a, data: "Review" });
+  send("moveChat", { key: a, data: "Review" });
+  send("chatColor", { key: a, data: "green" });
+  await wait(() => $("chats").querySelector(".chat-folder")?.textContent.includes("Review") && $("chats").querySelector(".label-dot[data-tint=green]"), "Folder or chat label missing");
   await filterChats("Pinned");
   check($("chats").querySelectorAll(".pick").length === 1, "Pinned filter included an unpinned project");
   await filterChats("Needs you");
@@ -209,7 +220,7 @@ async function smoke() {
   type("Half a thought");
   select(b);
   await wait(() => shown === b, "Could not switch");
-  check($("input").value === "", "A draft leaked into another chat");
+  check($("input").value === "", "A draft leaked into another chat: " + JSON.stringify([$("input").value, drafts.get(b), chat().draft, shown, model.selected]));
   select(a);
   await wait(() => shown === a && $("input").value === "Half a thought", "The draft was lost");
 
@@ -220,6 +231,7 @@ async function smoke() {
   check($("input").value === "Fix @main.txt ", "The file was not inserted: " + $("input").value);
   await attach([new File(["fixture attachment contents"], "fixture.txt", { type: "text/plain" })]);
   check($("chips").textContent.includes("fixture.txt"), "No chip for the attachment");
+  send("focus", { data: "0" });
   type("Fix @main.txt Keep drafts open, and check");
   hideSuggest();
   press($("input"), "Enter");
@@ -227,11 +239,27 @@ async function smoke() {
   await wait(() => $("chats").querySelector(".mark.input")?.textContent === "Needs you", "The sidebar does not say the chat needs you");
   check(works.get(a).timed, "The turn has no start time");
   await new Promise(done => setTimeout(done, 1100));
-  await approve("Fixture command 101", 0);
+  check(chat().git_points.length === 1, "No pre-turn Git checkpoint");
+  send("focus", { data: "1" });
+  $("open-inbox").click();
+  await wait(() => $("inbox").textContent.includes("Fixture command 101"), "Approval not in inbox");
+  $("inbox").querySelector(".decisions button").click();
+  $("panel-close").click();
   check(nearEnd(), "The approval covered the newest message");
   check(!$("stop").hidden && $("log").querySelector(".you"), "A running turn is not visible");
   await approve("Fixture command 102", 0);
   await wait(() => !busy(chat()) && $("log").querySelector(".agent")?.textContent.includes("fixture-codex-deep/high priority"), "The turn did not finish");
+  $("chapters-open").click();
+  check($("chapter-rows").textContent.includes("Fix @main.txt"), "Chapter prompt missing");
+  $("chapter-rows").querySelector(".only").click();
+  await wait(() => document.querySelector(".ask[open] input"), "Chapter naming did not open");
+  document.querySelector(".ask input").value = "First review";
+  document.querySelector(".ask [type=submit]").click();
+  await wait(() => $("chapter-rows").textContent.includes("First review"), "Chapter name not saved");
+  $("chapter-rows").querySelector(".chapter-jump").click();
+  check(!$("chapters").open && $("log").querySelector('[data-chapter="First review"]'), "Chapter jump failed");
+  const long = { messages: Array.from({ length: 11 }, (_, i) => ({ role: "you", text: "Prompt " + i })) };
+  check(chapterEntries(long, 5).filter(e => e.start).length === 3 && chapterEntries(long, 0).filter(e => e.start).length === 1, "Wrong chapter boundaries");
   check($("stop").hidden && $("approval").hidden && $("think").hidden, "The finished turn left controls behind");
 
   check(/^Worked for \d+s$/.test($("busy")?.firstElementChild.textContent), "The finished turn does not say how long it took: " + $("busy")?.textContent);
@@ -381,6 +409,26 @@ async function smoke() {
   await wait(() => !chat().chat_pinned, "Could not unpin task");
   pin("chat", a);
   await wait(() => model.projects[0].chat_pinned && !model.projects[0].project_pinned, "Chat pin changed project pin");
+  openSplit(homeOf(chat()));
+  check(splitKey === a && $("split-log").textContent.includes("Codex completed."), "Split did not show the other chat");
+  $("split-input").value = "Draft in the other pane";
+  $("split-input").dispatchEvent(new Event("input"));
+  $("swap-chat").click();
+  await wait(() => shown === a && splitKey === taskId && $("split-log").textContent.includes("Say hello"), "Split swap failed");
+  $("split-input").value = "Follow up in split";
+  $("split-form").requestSubmit();
+  await wait(() => inbox.some(entry => entry.chat === taskId) && $("split-log").textContent.includes("Follow up in split"), "Second composer missed the task");
+  $("open-inbox").click();
+  for (const number of [101, 102]) {
+    await wait(() => $("inbox").textContent.includes("Fixture command " + number), "Missing background approval");
+    $("inbox").querySelector(".decisions button").click();
+  }
+  await wait(() => !busy(model.projects.find(p => idOf(p) === taskId)) && !inbox.length, "Background decisions did not finish the task");
+  check(shown === a && !chat().messages.some(m => m.text === "Follow up in split"), "Approval switched chats or sent to wrong target");
+  showPanel("split-chat");
+  $("swap-chat").click();
+  await wait(() => shown === taskId && $("split-input").value === "Draft in the other pane", "Split draft lost");
+  showPanel("board");
   check(!$("board").hidden && $("board-list").textContent.includes("Say hello"), "Missing task board entry");
   check($("board-list").textContent.includes("Done"), "Finished task has no outcome: " + $("board-list").textContent);
   $("board-issues").click();
@@ -453,7 +501,8 @@ async function smoke() {
   type("use the browser");
   press($("input"), "Enter");
   await wait(() => $("log").textContent.includes("AGENT SAW next page"), "The agent could not use the browser: " + $("log").textContent.slice(-300));
-  await wait(() => !busy(chat()), "The browser turn did not finish");
+  await wait(() => !busy(chat()) && chat().messages.some(m => m.text === "Context compacted."), "Auto-compaction did not finish");
+  check(chat().stats.context_used === 2000 && chat().messages.filter(m => m.text === "Compacting context automatically.").length === 1, "Compaction retried or missed fresh usage");
   check(!$("rpanel").hidden && agentPage && $("url").value.endsWith("/next.html"), "Watch did not open");
   $("web-stop").click();
   check(!agentPage && stopped && $("url").value.endsWith("/start.html"), "Stop lost my tab");
@@ -517,6 +566,19 @@ async function smoke() {
   // Settings
   $("open-settings").click();
   check($("settings").open, "Settings did not open");
+  $("settings-find").value = "Auto-compact";
+  $("settings-find").dispatchEvent(new Event("input"));
+  $("settings-results").querySelector("button").click();
+  check(tab === "chat" && document.activeElement === $("s-auto_compact").previousElementSibling, "Setting search did not focus the result");
+  for (const [key, value] of [["auto_compact", 0], ["chapter_size", 10], ["chat_width", 60], ["queue_by_default", true]]) {
+    const field = $("s-" + key);
+    if (value === true) field.checked = true; else field.value = String(value);
+    field.dispatchEvent(new Event("change"));
+    await wait(() => model.prefs[key] === value, "Preference did not update: " + key);
+  }
+  $("s-terminal_history").value = "1000";
+  $("s-terminal_history").dispatchEvent(new Event("change"));
+  await wait(() => shells.get(a).term.options.scrollback === 1000, "Terminal history did not update");
   $("tabs").querySelector("[data-tab=appearance]").click();
   for (const [name, value, seen] of [["accent", "green", () => document.documentElement.dataset.accent === "green"], ["compact", true, () => document.documentElement.hasAttribute("data-compact")]]) {
     const node = $("s-" + name);
@@ -527,7 +589,10 @@ async function smoke() {
   $("s-font_scale").value = "110";
   $("s-font_scale").dispatchEvent(new Event("change"));
   await wait(() => document.documentElement.style.fontSize === "110%", "Text size did not change");
-  for (const [theme, ground] of [["light", "#fcfcfc"], ["dark", "#000"]]) {
+  check(shells.get(a).term.options.fontSize === 14, "Terminal text size stayed behind");
+  $("theme-gallery").querySelector('[data-theme="forest"]').click();
+  await wait(() => shells.get(a).term.options.theme.background === "#101c19", "Forest preview failed");
+  for (const [theme, ground] of [["midnight", "#0e1525"], ["plum", "#1d1523"], ["paper", "#faf6ed"], ["light", "#fcfcfc"], ["dark", "#000"]]) {
     $("s-theme").value = theme;
     $("s-theme").dispatchEvent(new Event("change"));
     await wait(() => shells.get(a).term.options.theme.background === ground, `The ${theme} theme did not arrive`);

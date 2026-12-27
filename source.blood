@@ -4,7 +4,15 @@ priv const MAX_FILES: u64 = 1200
 priv const MAX_FILE: u64 = 384000
 priv const MAX_SNAPSHOT: u64 = 24000000
 
+@derive(std.Json)
+priv struct GitPoint {
+    oid: str
+    turn: str
+    label: str
+}
+
 priv struct Snapshot {
+    oid: str = ""
     files: Map<str, str> = Map.new()
     known: Set<str> = Set.new()
     skipped: bool = false
@@ -121,14 +129,26 @@ priv struct SnapshotEntry {
 
 @derive(std.Json)
 priv struct SnapshotData {
+    oid: str = ""
     entries: Vec<SnapshotEntry> = []
     complete: bool = false
     skipped: bool = true
 }
 
-priv fn snapshot_worker(root: str, directory: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Process } {
+// stash create writes a commit without pushing a stash or resetting the checkout.
+priv fn git_point(root: str) -> str needs { std.sys.Process } {
+    let .Some(head) = capture(root, "git", ["rev-parse", "--verify", "HEAD"]) else { return "" }
+    let .Some(saved) = capture(root, "git", ["-c", "user.name=Vein", "-c", "user.email=vein@localhost", "stash", "create", "Vein before agent edits"]) else { return "" }
+    let oid = if saved.stdout.trim().is_empty() { head.stdout.trim() } else { saved.stdout.trim() }
+    if oid.len() != 40 && oid.len() != 64 { return "" }
+    if capture(root, "git", ["update-ref", "refs/vein/checkpoints/$oid", oid.clone()]).is_none() { return "" }
+    move oid
+}
+
+priv fn snapshot_worker(root: str, directory: str, before: bool) -> u8 needs { Desktop, std.sys.Fs, std.sys.Process } {
     let snapshot = take_snapshot(root)
     let data = SnapshotData { complete: snapshot.complete, skipped: snapshot.skipped }
+    if before { data.oid = git_point(root) }
     for path in snapshot.known.items_view() {
         data.entries.push(SnapshotEntry {
             path: path.clone(),
@@ -147,7 +167,7 @@ priv fn begin_snapshot(project: Project, mut run: Connection, when: str) -> bool
     run.snapshot_dir = temp_dir("/tmp")
     if run.snapshot_dir.is_empty() { return false }
     let key = "snapshot:$when:${project.turn_id}:${chat_id(project)}"
-    if spawn(key, project.root, "log", ["/proc/self/exe", "--snapshot", project.root.clone(), run.snapshot_dir.clone()]) {
+    if spawn(key, project.root, "log", ["/proc/self/exe", if when == "before" { "--snapshot-before" } else { "--snapshot" }, project.root.clone(), run.snapshot_dir.clone()]) {
         return true
     }
     clean_stage(run.snapshot_dir)
@@ -163,7 +183,7 @@ priv fn snapshot_done(mut run: Connection, status: str) -> Snapshot needs { Desk
     }
     clean_stage(run.snapshot_dir)
     run.snapshot_dir = ""
-    let snapshot = Snapshot { complete: data.complete, skipped: data.skipped }
+    let snapshot = Snapshot { oid: data.oid.clone(), complete: data.complete, skipped: data.skipped }
     for entry in data.entries {
         snapshot.known.insert(entry.path.clone())
         if entry.readable { snapshot.files.insert(entry.path.clone(), entry.text.clone()) }

@@ -104,6 +104,14 @@ priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.jso
                 if !title.is_empty() { app.saved.projects[index].title = move title }
             }
         }
+        "chatColor" => {
+            if project_index(app, key) is .Some(index) {
+                let colors: Vec<str> = ["", "red", "orange", "green", "blue", "purple"]
+                if colors.contains(data) {
+                    app.saved.projects[index].chat_color = data.clone()
+                }
+            }
+        }
         "moveChat" => {
             if project_index(app, key) is .Some(index) {
                 let owner = owner_id(app.saved.projects[index])

@@ -98,6 +98,12 @@ def codex():
             if params.get("model"):
                 last_model = params["model"]
             result(request, thread={"id": params.get("threadId", "thread-workspace")}, model=last_model)
+        elif method == "thread/compact/start":
+            result(request)
+            send(method="turn/started", params={"turn": {"id": "compact-fixture"}})
+            send(method="item/completed", params={"item": {"type": "contextCompaction"}})
+            send(method="thread/tokenUsage/updated", params={"tokenUsage": {"modelContextWindow": 100000, "last": {"totalTokens": 2000}}})
+            send(method="turn/completed", params={"turn": {"id": "compact-fixture", "status": "completed"}})
         elif method == "turn/start":
             params = request.get("params") or {}
             if params.get("model"):
@@ -111,6 +117,7 @@ def codex():
             result(request, turn={"id": "turn-workspace"})
             if any(item.get("text", "").endswith("use the browser") for item in params.get("input", [])):
                 seen = browse()
+                send(method="thread/tokenUsage/updated", params={"tokenUsage": {"modelContextWindow": 100000, "last": {"totalTokens": 90000}}})
                 send(method="item/agentMessage/delta", params={"delta": "AGENT SAW " + ("next page" if "next page" in seen and "\ntyped by the agent" in seen else seen)})
                 send(method="turn/completed", params={"turn": {"status": "completed"}})
                 continue

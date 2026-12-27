@@ -4,6 +4,7 @@ const NEW_SESSION: str = "The next prompt will start a new provider session."
 
 @derive(std.Json)
 priv struct Message {
+    chapter: str = ""
     turn_id: str = ""
     role: str
     text: str
@@ -14,6 +15,11 @@ priv struct Message {
 @derive(std.Json)
 priv struct UiPrefs {
     theme: str = "system"
+    chapter_size: u64 = 5
+    auto_compact: u64 = 85
+    chat_width: u64 = 46
+    terminal_history: u64 = 4000
+    queue_by_default: bool = false
     terminal_dock: str = "right"
     terminal_visible: bool = false
     terminal_width: u64 = 420
@@ -30,6 +36,7 @@ priv struct UiPrefs {
     auto_route: bool = false
     vim_mode: bool = true
     notify: bool = true
+    notification_sound: bool = true
     onboarded: bool = false
     free_presets_seeded: bool = false
     words: bool = true
@@ -173,6 +180,8 @@ priv struct Project {
     folded: bool = false
     project_pinned: bool = false
     chat_pinned: bool = false
+    chat_color: str = ""
+    git_points: Vec<GitPoint> = []
     id: str = ""
     parent: str = ""
     title: str = ""
@@ -324,6 +333,8 @@ priv struct TerminalTarget {
 }
 
 priv struct Connection {
+    compacting: bool = false
+    compact_requested: bool = false
     /// The browser's tool server for this agent; empty when the settings say no.
     browser: Vec<str> = []
     now: u64 = 0
@@ -505,7 +516,12 @@ priv fn clamp_u64(value: u64, lo: u64, hi: u64) -> u64 {
 }
 
 priv fn clamp_prefs(mut prefs: UiPrefs) {
-    if prefs.theme != "dark" && prefs.theme != "light" { prefs.theme = "system" }
+    let themes: Vec<str> = ["dark", "light", "midnight", "forest", "plum", "paper"]
+    if !themes.contains(prefs.theme) { prefs.theme = "system" }
+    if prefs.auto_compact != 0 { prefs.auto_compact = clamp_u64(prefs.auto_compact, 60, 95) }
+    if prefs.chapter_size != 0 { prefs.chapter_size = clamp_u64(prefs.chapter_size, 3, 30) }
+    prefs.chat_width = clamp_u64(prefs.chat_width, 36, 80)
+    prefs.terminal_history = clamp_u64(prefs.terminal_history, 1000, 20000)
     if prefs.terminal_dock != "bottom" { prefs.terminal_dock = "right" }
     prefs.terminal_width = clamp_u64(prefs.terminal_width, 240, 960)
     prefs.terminal_height = clamp_u64(prefs.terminal_height, 120, 640)
@@ -515,6 +531,11 @@ priv fn clamp_prefs(mut prefs: UiPrefs) {
 }
 
 priv fn update_prefs(mut app: App, request: std.json.Cursor) {
+    app.saved.prefs.auto_compact = request.u64_or("auto_compact", app.saved.prefs.auto_compact) ?? app.saved.prefs.auto_compact
+    app.saved.prefs.chapter_size = request.u64_or("chapter_size", app.saved.prefs.chapter_size) ?? app.saved.prefs.chapter_size
+    app.saved.prefs.chat_width = request.u64_or("chat_width", app.saved.prefs.chat_width) ?? app.saved.prefs.chat_width
+    app.saved.prefs.terminal_history = request.u64_or("terminal_history", app.saved.prefs.terminal_history) ?? app.saved.prefs.terminal_history
+    app.saved.prefs.queue_by_default = request.bool_or("queue_by_default", app.saved.prefs.queue_by_default) ?? app.saved.prefs.queue_by_default
     if (request.get_field("theme") ?? .None) is .Some(_) { app.saved.prefs.theme = property(request, "theme") }
     if (request.get_field("terminal_dock") ?? .None) is .Some(_) {
         app.saved.prefs.terminal_dock = property(request, "terminal_dock")
@@ -540,6 +561,7 @@ priv fn update_prefs(mut app: App, request: std.json.Cursor) {
     if (request.get_field("font_scale") ?? .None) is .Some(_) {
         app.saved.prefs.font_scale = request.u64_or("font_scale", app.saved.prefs.font_scale) ?? app.saved.prefs.font_scale
     }
+    app.saved.prefs.notification_sound = request.bool_or("notification_sound", app.saved.prefs.notification_sound) ?? app.saved.prefs.notification_sound
     if (request.get_field("notify") ?? .None) is .Some(_) {
         app.saved.prefs.notify = request.bool_or("notify", app.saved.prefs.notify) ?? app.saved.prefs.notify
     }
@@ -846,7 +868,23 @@ priv fn persist(app: App) needs { std.sys.Fs, Desktop } {
     }
 }
 
+@derive(std.Json)
+priv struct InboxEntry {
+    chat: str
+    count: u64
+    question: ApprovalView
+}
+
 priv fn render(app: App) needs { Desktop } {
+    let inbox: Vec<InboxEntry> = []
+    for i in 0..app.saved.projects.len() {
+        let queue = app.connections[i].approvals
+        if queue.get_view(0) is .Some(next) {
+            inbox.push(InboxEntry { chat: chat_id(app.saved.projects[i]), count: queue.len(),
+                question: approval_payload(app.saved.projects[i], next) })
+        }
+    }
+    emit("inbox", "", std.json.encode(inbox))
     emit("work", "", std.json.encode([chat_work(project, app.now) for project in app.saved.projects]))
     if project_index(app, app.saved.selected) is .Some(index) {
         emit("meter", app.saved.selected, std.json.encode(context_meter(app.saved.projects[index])))
@@ -1625,6 +1663,8 @@ priv fn set_provider(mut project: Project, mut run: Connection, name: str) needs
 }
 
 priv fn reset_agent(mut project: Project, mut run: Connection) needs { Desktop, std.sys.Fs } {
+    run.compacting = false
+    run.compact_requested = false
     if run.started {
         Desktop.stop(std.bytes.of_str(agent_key(project)))
         run.stage = "stopping"

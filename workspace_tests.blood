@@ -1292,3 +1292,31 @@ test "a request asked a third time is offered as a skill, once" {
     assert(habit_of(projects, [once], "please fix the padding of the sidebar buttons") is .None)
     assert(habit_of(projects, [], "write a poem about the sea") is .None)
 }
+
+test "automatic compaction waits for a ready session and fires once per threshold crossing" {
+    let project = Project { root: "/test", session: "session", provider: "codex", phase: "finished" }
+    let run = Connection { started: true, stage: "ready" }
+    project.stats.context_limit = 10000
+    project.stats.context_used = 8499
+    assert !compact_due(project, run, 85)
+    project.stats.context_used = 8500
+    assert compact_due(project, run, 85)
+    assert !compact_due(project, run, 0)
+    run.compact_requested = true
+    assert !compact_due(project, run, 85)
+    run.compact_requested = false
+    project.running = true
+    assert !compact_due(project, run, 85)
+    project.running = false
+    project.provider = "opencode"
+    assert !compact_due(project, run, 85)
+}
+
+test "reading preferences retain named themes and allow manual chapters" {
+    let prefs = UiPrefs { theme: "forest", chapter_size: 0, auto_compact: 100, terminal_history: 10 }
+    clamp_prefs(mut prefs)
+    assert prefs.theme == "forest"
+    assert prefs.chapter_size == 0
+    assert prefs.auto_compact == 95
+    assert prefs.terminal_history == 1000
+}

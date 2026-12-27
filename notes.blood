@@ -50,7 +50,7 @@ priv fn notes_args(provider: str, prompt: str, reply_file: str) -> Vec<str> {
     }
 }
 
-priv fn ask_notes(mut app: App, index: u64, question: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+priv fn ask_notes(mut app: App, index: u64, question: str) needs { Desktop, std.sys.Fs } {
     if app.notes_busy {
         notice("The notes helper is still working.")
         return
@@ -94,7 +94,7 @@ priv fn notes_event(mut app: App, run: str, op: str, data: str) needs { Desktop,
     if project_index(app, app.notes_owner) is .Some(index) { emit_notes(app, index) }
 }
 
-priv fn notes_action(mut app: App, index: u64, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+priv fn notes_action(mut app: App, index: u64, op: str, data: str) needs { Desktop, std.sys.Fs } {
     let owner = owner_id(app.saved.projects[index])
     match op {
         "notesSave" => {

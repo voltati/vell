@@ -31,6 +31,10 @@ fi
 printf '[{"number":7,"title":"Drafts vanish","body":"Steps **here**","labels":[{"name":"bug"}],"url":"https://example.invalid/7"}]'
 GH
 chmod +x "$scratch/bin/gh"
+for program in paplay pw-play notify-send; do
+    printf '#!/bin/sh\necho "$0 $*" >> "$HOME/alerts"\n' > "$scratch/bin/$program"
+    chmod +x "$scratch/bin/$program"
+done
 # A microphone and a speech model that exist only here. The engine looks in ~/.local/bin before /usr/bin.
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/whisper"
 printf '#!/bin/sh\nfor last; do :; done\necho RIFF > "$last"\nexec sleep 60\n' > "$HOME/.local/bin/pw-record"
@@ -52,6 +56,9 @@ export BLOODLINE_HOME="$root" BLOOD_WORKSPACE_SMOKE=1 BLOOD_WORKSPACE_STATE="$sc
 binary=${BLOOD_WORKSPACE_BINARY:-$root/build/blood-workspace}
 timeout 60s "$binary" "$scratch/view" "$scratch/a" "$scratch/b" | tee "$scratch/first.log"
 grep -qx VIEW2_OK "$scratch/first.log"
+grep -q 'message.oga' "$HOME/alerts"
+grep -q 'notify-send.*Vein' "$HOME/alerts"
+git -C "$scratch/a" for-each-ref refs/vein/checkpoints | grep -q 'refs/vein/checkpoints/'
 test "$(git -C "$scratch/a" log -1 --format=%s)" = "Keep drafts open"
 timeout 30s "$binary" "$scratch/view" | tee "$scratch/restore.log"
 grep -qx VIEW2_RESTORE_OK "$scratch/restore.log"

@@ -91,7 +91,7 @@ priv fn set_plan_mode(mut project: Project, mut run: Connection, on: bool) needs
 }
 
 priv fn can_steer(project: Project, run: Connection) -> bool {
-    if !project.running || !project.capabilities.steer || !run.started || run.stage != "active" ||
+    if run.compacting || !project.running || !project.capabilities.steer || !run.started || run.stage != "active" ||
         !run.snapshot_phase.is_empty() || !run.prompt.is_empty() || run.cancelled { return false }
     project.provider == "claude" || (project.provider == "codex" && !run.turn.is_empty() && run.last_steer.is_empty())
 }
@@ -111,9 +111,30 @@ priv fn steer(mut project: Project, mut run: Connection, text: str, images: Vec<
     }
 }
 
-priv fn compact_context(mut project: Project, mut run: Connection) needs {
-    Desktop, std.sys.Fs
-} {
+priv fn can_compact_session(project: Project, run: Connection) -> bool {
+    !project.running && !project.explaining && !project.session.is_empty() && run.started &&
+        run.stage == "ready" && run.approvals.is_empty() && !run.compacting &&
+        (project.provider == "codex" || project.provider == "claude" || project.provider == "antigravity")
+}
+
+priv fn compact_due(project: Project, run: Connection, threshold: u64) -> bool {
+    threshold > 0 && project.stats.context_limit > 0 && !run.compact_requested &&
+        project.phase == "finished" && can_compact_session(project, run) &&
+        project.stats.context_used >= project.stats.context_limit * threshold / 100
+}
+
+priv fn auto_compact(mut project: Project, mut run: Connection, threshold: u64) needs { Desktop } {
+    // Re-arm only after usage falls, even if a provider keeps reporting the old count.
+    if project.stats.context_used < project.stats.context_limit * threshold / 100 {
+        run.compact_requested = false
+    }
+    if compact_due(project, run, threshold) {
+        append_message(mut project, "status", "Compacting context automatically.")
+        compact_context(mut project, mut run)
+    }
+}
+
+priv fn compact_context(mut project: Project, mut run: Connection) needs { Desktop } {
     if project.running {
         notice("Wait for the agent to finish before compacting.")
     } else if project.provider.starts_with("api:") {
@@ -127,11 +148,19 @@ priv fn compact_context(mut project: Project, mut run: Connection) needs {
         }
     } else if project.session.is_empty() {
         notice("There is nothing to compact yet.")
-    } else if project.provider == "claude" || project.provider == "antigravity" {
-        start_prompt(mut project, mut run, "/compact", "")
-    } else if project.provider == "codex" && run.started && run.stage == "ready" {
+    } else if can_compact_session(project, run) {
         project.running = true
+        run.compacting = true
+        run.compact_requested = true
+        run.turn = ""
+        run.failure = false
+        run.cancelled = false
         run.stage = "active"
+        if project.provider != "codex" {
+            run.prompt = "/compact"
+            send_prompt(project, mut run)
+            return
+        }
         rpc(agent_key(project), 11, "thread/compact/start", "{\"threadId\":${quote(project.session)}}")
     } else {
         notice("Send a message first, then compact this session.")

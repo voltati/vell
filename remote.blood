@@ -136,35 +136,41 @@ priv fn issue_page(output: str, status: str) -> IssuePage {
     move page
 }
 
-priv fn pull_event(mut app: App, what: str, run: str, chat: str, op: str, data: str) -> bool needs { Desktop } {
-    if what != "pulls" { return false }
-    if run != "${app.pull_run}" { return true }
+priv struct GitHubRoute {
+    kind: str
+    run: str
+    chat: str
+}
+
+priv fn pull_event(mut app: App, route: GitHubRoute, op: str, data: str) -> bool needs { Desktop } {
+    if route.kind != "pulls" { return false }
+    if route.run != "${app.pull_run}" { return true }
     if op != "childExit" {
         if app.pull_buffer.len() < 1000000 { app.pull_buffer.push(data) }
         return true
     }
-    emit("pulls", chat, std.json.encode(pull_page(app.pull_buffer, data)))
+    emit("pulls", route.chat, std.json.encode(pull_page(app.pull_buffer, data)))
     app.pull_buffer = ""
     true
 }
 
 /// Collects gh's answer, true when it belonged to the issues.
-priv fn issue_event(mut app: App, what: str, run: str, chat: str, op: str, data: str) -> bool needs { Desktop, std.sys.Fs } {
-    if what != "issues" && what != "issuenew" { return false }
+priv fn issue_event(mut app: App, route: GitHubRoute, op: str, data: str) -> bool needs { Desktop, std.sys.Fs } {
+    if route.kind != "issues" && route.kind != "issuenew" { return false }
     // Asked again meanwhile: only the newest answer counts.
-    if run != "${app.issue_run}" { return true }
+    if route.run != "${app.issue_run}" { return true }
     if op != "childExit" {
         if app.issue_buffer.len() < 1000000 { app.issue_buffer.push(data) }
         return true
     }
     let output = app.issue_buffer.clone()
     app.issue_buffer = ""
-    if what == "issues" {
-        emit("issues", chat, std.json.encode(issue_page(output, data)))
+    if route.kind == "issues" {
+        emit("issues", route.chat, std.json.encode(issue_page(output, data)))
     } else if data == "0" {
         notice("Issue created.")
-        if project_index(app, chat) is .Some(index) { remote_action(mut app, index, "issues", "", std.json.Cursor.new(std.bytes.of_str("{}"))) }
-    } else { emit("issues", chat, std.json.encode(IssuePage { error: issue_page(output, data).error })) }
+        if project_index(app, route.chat) is .Some(index) { remote_action(mut app, index, "issues", "", std.json.Cursor.new(std.bytes.of_str("{}"))) }
+    } else { emit("issues", route.chat, std.json.encode(IssuePage { error: issue_page(output, data).error })) }
     true
 }
 

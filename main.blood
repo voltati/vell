@@ -3,8 +3,8 @@ namespace workbench
 pub fn main() -> u8 {
     provide { std.sys.Host, Desktop } {
         let arguments = std.os.args()
-        if arguments.len() == 3 && arguments[0] == "--snapshot" {
-            return snapshot_worker(arguments[1], arguments[2])
+        if arguments.len() == 3 && (arguments[0] == "--snapshot" || arguments[0] == "--snapshot-before") {
+            return snapshot_worker(arguments[1], arguments[2], arguments[0] == "--snapshot-before")
         }
         if arguments.len() == 2 && arguments[0] == "--usage" { return usage_worker(arguments[1]) }
         if arguments.len() >= 1 && arguments[0] == "--run-overnight" {
@@ -151,7 +151,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
                 render(app)
             }
         }
-        "newChat" | "addCategory" | "removeCategory" | "renameChat" | "moveChat" => chat_action(mut app, op, key, data, request)
+        "newChat" | "addCategory" | "removeCategory" | "renameChat" | "chatColor" | "moveChat" => chat_action(mut app, op, key, data, request)
         "select" => {
             if project_index(app, key).is_some() {
                 select_chat(mut app, key)
@@ -531,6 +531,14 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             emit("quickSuggestions", app.saved.selected, std.json.encode(generate_suggestions(text)))
             return
         }
+        "chapter" => {
+            let at = request.u64_or("at", 999999) ?? 999999
+            if app.saved.projects[index].messages.get_view(at) is .Some(message) {
+                if message.role == "you" && message.turn_id == property(request, "turn") && message.text == property(request, "original") {
+                    app.saved.projects[index].messages[at].chapter = sanitize_setting(data, 100)
+                } else { notice("The conversation changed. Select the chapter again.") }
+            }
+        }
         "prompt" => {
             let prompt_text = excerpt(data, 60000)
             if habit_of(app.saved.projects, app.saved.habits, prompt_text) is .Some(habit) {
@@ -863,13 +871,16 @@ priv fn mark_sent(mut refs: Vec<ReferenceAsset>, mut sent: Set<str>, ids: Vec<st
     }
 }
 
-priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) needs { Desktop } {
-    let name = chat_id(app.saved.projects[index])
+priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) needs { Desktop, std.sys.Fs } {
+    let project = app.saved.projects[index]
+    let name = if project.title.is_empty() { project.root.clone() } else { project.title.clone() }
     if waiting == 0 && app.connections[index].approvals.len() > 0 {
         let question = if app.connections[index].approvals.get_view(0) is .Some(next) { next.view.title.clone() } else { "" }
-        notify_user(mut app, "Bloodline is waiting for you", "$name\n$question")
+        notify_user(mut app, "Vein needs your approval", "$name\n$question")
     } else if was_busy && !app.saved.projects[index].running {
-        notify_user(mut app, "Agent finished", name)
+        if project.phase != "cancelled" {
+            notify_user(mut app, if project.phase == "failed" { "Agent failed" } else { "Agent finished" }, name)
+        }
     }
 }
 
@@ -909,8 +920,9 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         // path is "what.number:chat"
         let route = try { std.text.split_once(path, ":")? } catch { std.NotFound { .. } => return }
         let what = try { std.text.split_once(route.before, ".")? } catch { std.NotFound { .. } => return }
-        if pull_event(mut app, what.before, what.after, route.after, op, data) { return }
-        if issue_event(mut app, what.before, what.after, route.after, op, data) { return }
+        let event = GitHubRoute { kind: what.before.clone(), run: what.after.clone(), chat: route.after.clone() }
+        if pull_event(mut app, event, op, data) { return }
+        if issue_event(mut app, event, op, data) { return }
         if op == "childExit" { emit("remoteDone", route.after, "${what.before} $data") }
         else { emit("remoteLog", route.after, data) }
         return
@@ -977,8 +989,18 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         let target_id = second.after
         let .Some(index) = project_index(app, target_id) else { return }
         if app.saved.projects[index].turn_id != turn_id || app.connections[index].snapshot_phase != when { return }
+        let was_busy = app.saved.projects[index].running
+        let waiting = app.connections[index].approvals.len()
         let snapshot = snapshot_done(mut app.connections[index], data)
         if when == "before" {
+            if !snapshot.oid.is_empty() {
+                let point = GitPoint { oid: snapshot.oid.clone(), turn: turn_id.clone(),
+                    label: excerpt(app.saved.projects[index].active_prompt, 100) }
+                if app.saved.projects[index].git_points.len() >= 10 {
+                    let _old = app.saved.projects[index].git_points.try_remove(0)
+                }
+                app.saved.projects[index].git_points.push(move point)
+            }
             if app.saved.projects[index].provider.starts_with("api:") {
                 app.connections[index].snapshot_phase = ""
                 if app.connections[index].cancelled {
@@ -998,6 +1020,12 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             }
         } else if when == "after" {
             finalize_review(mut app.saved.projects[index], mut app.connections[index], snapshot)
+        }
+        update_status(mut app, index, was_busy)
+        notify_change(mut app, index, was_busy, waiting)
+        if when == "after" {
+            let threshold = app.saved.prefs.auto_compact
+            auto_compact(mut app.saved.projects[index], mut app.connections[index], threshold)
             drain_turns(mut app)
         }
         if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
@@ -1012,6 +1040,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         if app.saved.projects[index].agent_id != agent_gen { return }
         let was_busy = app.saved.projects[index].running
         let waiting = app.connections[index].approvals.len()
+        let compacting = app.connections[index].compacting
         app.connections[index].streaming_only = false
         match op {
             "childLog" => {
@@ -1047,8 +1076,16 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             request_git_badge(mut app)
         }
         if app.connections[index].streaming_only { return }
-        update_status(mut app, index, was_busy)
-        notify_change(mut app, index, was_busy, waiting)
+        if compacting && !app.saved.projects[index].running {
+            let stats = app.saved.projects[index].stats
+            if stats.context_used < stats.context_limit * app.saved.prefs.auto_compact / 100 {
+                app.connections[index].compact_requested = false
+            }
+            drain_turns(mut app)
+        } else {
+            update_status(mut app, index, was_busy)
+            notify_change(mut app, index, was_busy, waiting)
+        }
         if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
         render(app)
         return
@@ -1109,7 +1146,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     let .Some(index) = project_index(app, path) else { return }
     let was_busy = app.saved.projects[index].running
-    let _waiting = app.connections[index].approvals.len()
+    let waiting = app.connections[index].approvals.len()
     match kind {
         "blood" => {
             if op == "childExit" {
@@ -1216,6 +1253,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
         _ => {}
     }
     update_status(mut app, index, was_busy)
+    notify_change(mut app, index, was_busy, waiting)
     if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
     render(app)
 }

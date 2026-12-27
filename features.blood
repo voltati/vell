@@ -84,11 +84,22 @@ priv fn session_rules(suggestions: std.json.Cursor) -> str {
     "[$out]"
 }
 
-priv fn notify_user(mut app: App, title: str, body: str) needs { Desktop } {
-    if !app.saved.prefs.notify || app.focused { return }
+priv fn notify_user(mut app: App, title: str, body: str) needs { Desktop, std.sys.Fs } {
+    if !app.saved.prefs.notify { return }
     app.notify_seq += 1
+    if app.saved.prefs.notification_sound {
+        let sound = "/usr/share/sounds/freedesktop/stereo/message.oga"
+        let player = if installed("/usr/bin/paplay") { "paplay" } else { "pw-play" }
+        if installed(sound) {
+            let _played = spawn("notify:sound:${app.notify_seq}", app.state_root, "log", [player, sound])
+        }
+    }
+    if app.focused {
+        emit("activity", "", "$title · ${excerpt(body, 120)}")
+        return
+    }
     let _started = spawn("notify:${app.notify_seq}", app.state_root, "log",
-        ["notify-send", "--app-name=Bloodline", "--", title.clone(), excerpt(body, 200)])
+        ["notify-send", "--app-name=Vein", "--hint=boolean:suppress-sound:true", "--", title.clone(), excerpt(body, 200)])
 }
 
 @derive(std.Json)
