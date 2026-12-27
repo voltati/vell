@@ -19,6 +19,13 @@ case "${1:-}" in
         exec "$root/build/blood-workspace" "$@"
         ;;
 esac
+view="$root/view"
+if [ "${1:-}" = "--new" ]; then
+    # The rebuilt interface keeps its own state, so it can run next to the current one.
+    shift
+    view="$root/view2"
+    export BLOOD_WORKSPACE_STATE="${BLOOD_WORKSPACE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/blood-workspace-2}"
+fi
 state_dir=${BLOOD_WORKSPACE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/blood-workspace}
 log="$state_dir/launcher.log"
 (
@@ -26,4 +33,4 @@ log="$state_dir/launcher.log"
     mkdir -p -- "$state_dir"
     touch -- "$log"
 )
-exec setsid --fork -- "$root/build/blood-workspace" "$root/view" "$@" </dev/null >>"$log" 2>&1
+exec setsid --fork -- "$root/build/blood-workspace" "$view" "$@" </dev/null >>"$log" 2>&1

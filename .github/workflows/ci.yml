@@ -46,7 +46,7 @@ jobs:
 
       - name: JS syntax and remote tests
         run: |
-          for f in view/*.js; do node --check "$f"; done
+          for f in view/*.js view2/*.js; do node --check "$f"; done
           node tests/test_remote_js.js
 
       - name: Build
@@ -58,4 +58,4 @@ jobs:
         env:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: xvfb-run -a -s "-screen 0 1280x800x24" sh tests/smoke.sh
+        run: xvfb-run -a -s "-screen 0 1280x800x24" sh -c "tests/smoke.sh && tests/smoke_view2.sh"

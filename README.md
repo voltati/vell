@@ -103,6 +103,12 @@ bloodline /path/to/project-a /path/to/project-b
   <img src="assets/divider.svg" width="100%" alt="" />
 </p>
 
+### the rebuilt interface
+
+`./run.sh --new` starts the rebuilt interface from `view2/`: chats on the left, one conversation, and everything else closed until you ask for it with `Ctrl+P`. It uses the same engine but its own state in `~/.local/state/blood-workspace-2`, so it can run next to the current one. Bring an earlier conversation over with `Ctrl+P` → **Continue an earlier session**.
+
+One rule keeps it clean: a new feature never gets a permanent button. It goes into the command list first.
+
 ## `▸` local model chats
 
 Enable **Blood native tool loop** in the OpenAI binding for your local model. Chats use the project's `AGENTS.md` and `README.md`, the selected agent profile and skills, and the Blood primer for Blood projects. Loopback bindings also receive the user instructions in `~/.codex/AGENTS.md` and local background in `~/.config/bloodline/context.md` when present. The model can load installed skills and [curated Blood references](tools/blood-resources.md) on demand.
