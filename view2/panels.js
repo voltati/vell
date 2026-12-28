@@ -513,10 +513,21 @@ window.addEventListener("focus", focus);
 window.addEventListener("blur", focus);
 
 /* Messages from the engine. Kinds this view has no use for are ignored. */
+$("remote-enable").onchange = e => send("remote", {on:e.target.checked});
+$("settings").addEventListener("close", () => { $("remote-secret").open = false; });
 let remoteText = "";
 window.receive = message => {
   const here = message.key === model.selected, data = () => JSON.parse(message.data);
   switch (message.kind) {
+    case "remote": {
+      const status = data();
+      $("remote-enable").checked = status.on;
+      $("remote-info").hidden = !status.on;
+      $("remote-secret").open = false;
+      $("remote-password").textContent = status.password;
+      if (status.error) notice(status.error);
+      break;
+    }
     // Comes right before every state and belongs to it.
     case "inbox": inbox = data(); break;
     case "contextPreview":
@@ -584,7 +595,14 @@ window.receive = message => {
     case "issues": if (here) { if (!$("board").hidden && !$("issues").open) boardIssues(data()); else drawIssues(data()); } break;
     case "notes": drawNotes(message.key, data()); break;
     case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
-    case "prefs": model.prefs = data(); applyPrefs(); drawLog(); if ($("settings").open) drawSettings(); if (!$("split-chat").hidden) drawSplitLog(); break;
+    case "prefs":
+      model.prefs = data();
+      if (!model.prefs.agent_browser && (agentPage || agentUrl)) {
+        agentUrl = "";
+        browserTab(false, false);
+        $("web-agent").replaceChildren(svg("bot"), "Agent");
+      }
+      applyPrefs(); drawLog(); if ($("settings").open) drawSettings(); if (!$("split-chat").hidden) drawSplitLog(); break;
     case "chunk": stream(message.key, "agent", message.data, message.tab); break;
     case "thinking": stream(message.key, "thinking", message.data); break;
     case "approval": if (!message.key || here) drawApproval(data()); break;

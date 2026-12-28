@@ -1,0 +1,253 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+static NSWindow *window;
+static WKWebView *shell, *preview;
+static NSURL *page;
+static NSString *stringOf(const char *s, size_t n) {
+    return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding];
+}
+
+@interface BloodDesktop : NSObject <NSWindowDelegate, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate>
+@end
+static BloodDesktop *desktop;
+#include "browser.inc"
+#include "voice.inc"
+
+static void mac_remote_status(const char *script) {
+    [shell evaluateJavaScript:@(script) completionHandler:nil];
+}
+
+static NSEvent *dragStart;
+static BOOL integratedHeader, closing;
+
+static void close_workspace(void) {
+    if (!integratedHeader || !shell || shell.loading) { closed = true; return; }
+    if (closing) return;
+    closing = YES;
+    // Use View2's close handler so pending notes and drafts reach the engine before quit.
+    [shell evaluateJavaScript:@"document.getElementById('quit').click()" completionHandler:^(id result, NSError *error) {
+        if (error) closed = true;
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        closed = true;
+    });
+}
+
+static void update_header(void) {
+    if (!integratedHeader || !shell) return;
+    NSButton *zoom = [window standardWindowButton:NSWindowZoomButton];
+    NSRect button = [zoom convertRect:zoom.bounds toView:nil];
+    BOOL full = (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    CGFloat inset = full ? 12 : MAX(82, NSMaxX(button) + 12);
+    CGFloat height = full ? 36 : MAX(32, 2 * (NSHeight(shell.bounds) - NSMidY(button)));
+    NSString *script = [NSString stringWithFormat:
+        @"document.documentElement.style.setProperty('--window-inset','%.0fpx');"
+         "document.documentElement.style.setProperty('--window-height','%.0fpx')",inset,MIN(height,52)];
+    [shell evaluateJavaScript:script completionHandler:nil];
+}
+
+@implementation BloodDesktop
+- (void)windowDidEnterFullScreen:(NSNotification *)note { update_header(); }
+- (void)windowDidExitFullScreen:(NSNotification *)note { update_header(); }
+- (BOOL)windowShouldClose:(NSWindow *)sender { close_workspace(); return NO; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    close_workspace();
+    return NSTerminateCancel;
+}
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+ decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
+    NSURL *url = action.request.URL;
+    BOOL web = [@[@"http", @"https"] containsObject:url.scheme];
+    BOOL allowed = view == shell ? [url isEqual:page] && action.targetFrame.mainFrame : web;
+    if (!allowed && web && action.navigationType == WKNavigationTypeLinkActivated)
+        [NSWorkspace.sharedWorkspace openURL:url];
+    reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    if (view == shell) update_header();
+    if (view == mine || view == agent) {
+        const char *url = view.URL.absoluteString.UTF8String;
+        event(view == agent ? "webAgentUrl" : "webUrl", "", url, strlen(url));
+        if (view == mine) event("webReady", "", url, strlen(url));
+    }
+}
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)msg {
+    if (msg.webView != shell || !msg.frameInfo.mainFrame || ![shell.URL isEqual:page] ||
+        ![msg.body isKindOfClass:NSDictionary.class]) return;
+    NSString *op = msg.body[@"op"];
+    if ([op isEqual:@"captureViewport"]) { snapshot(NULL); return; }
+    if ([@[@"voiceStart",@"voiceStop",@"voiceCancel"] containsObject:op]) {
+        if ([NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]) dictation(op);
+        return;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:msg.body options:0 error:nil];
+    if (json.length && json.length < MAX_EVENT) {
+        char *payload = g_strndup(json.bytes,json.length);
+        if (remote_switch(payload)) g_free(payload);
+        else g_queue_push_tail(&events,payload);
+    }
+}
+- (void)webView:(WKWebView *)view runJavaScriptConfirmPanelWithMessage:(NSString *)message
+ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))reply {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = message;
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        reply(result == NSAlertFirstButtonReturn);
+    }];
+}
+- (void)webView:(WKWebView *)view runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))reply {
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.allowsMultipleSelection = params.allowsMultipleSelection;
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        reply(result == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
+@end
+
+static void menu(NSString *name, NSArray *items) {
+    NSMenu *sub = [[NSMenu alloc] initWithTitle:name];
+    [NSApp.mainMenu addItemWithTitle:name action:NULL keyEquivalent:@""].submenu = sub;
+    for (NSArray *item in items)
+        [sub addItemWithTitle:item[0] action:NSSelectorFromString(item[1]) keyEquivalent:item[2]];
+}
+
+int32_t bw_init(const char *directory, size_t length) {
+    @autoreleasepool {
+        NSString *resources = NSBundle.mainBundle.resourcePath;
+        if ([NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"])
+            setenv("BLOODLINE_HOME",resources.fileSystemRepresentation,1);
+        NSString *path = [NSString stringWithFormat:@"%s:%@/.local/bin:%@/.cargo/bin:%@/.opencode/bin:/opt/homebrew/bin:/usr/local/bin",
+            getenv("PATH") ?: "/usr/bin:/bin", NSHomeDirectory(), NSHomeDirectory(), NSHomeDirectory()];
+        setenv("PATH",path.fileSystemRepresentation,1);
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        desktop = [BloodDesktop new];
+        NSApp.delegate = desktop;
+        NSApp.mainMenu = [NSMenu new];
+        menu(@"Bloodline", @[@[@"Hide Bloodline",@"hide:",@"h"], @[@"Quit Bloodline",@"terminate:",@"q"]]);
+        menu(@"Edit", @[@[@"Undo",@"undo:",@"z"], @[@"Redo",@"redo:",@"Z"], @[@"Cut",@"cut:",@"x"],
+            @[@"Copy",@"copy:",@"c"], @[@"Paste",@"paste:",@"v"], @[@"Select All",@"selectAll:",@"a"]]);
+        menu(@"Window", @[@[@"Close",@"performClose:",@"w"], @[@"Minimize",@"performMiniaturize:",@"m"]]);
+        [NSApp finishLaunching];
+        BOOL view2 = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodlineView"] isEqual:@"view2"];
+        if (view2 && !getenv("BLOOD_WORKSPACE_STATE")) {
+            NSString *parent = NSProcessInfo.processInfo.environment[@"XDG_STATE_HOME"];
+            if (!parent.length) parent = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
+            NSString *state = [parent stringByAppendingPathComponent:@"blood-workspace-2"];
+            setenv("BLOOD_WORKSPACE_STATE",state.fileSystemRepresentation,1);
+        }
+        NSString *base = length ? stringOf(directory,length) :
+            [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:(view2 ? @"view2" : @"view")];
+        view_directory = g_strdup([resources stringByAppendingPathComponent:@"view"].fileSystemRepresentation);
+        if (view2) serve_agents();
+        page = [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"index.html"]];
+        if (![NSFileManager.defaultManager fileExistsAtPath:page.path]) return 0;
+        signal(SIGPIPE, SIG_IGN);
+        children = g_hash_table_new(g_str_hash, g_str_equal);
+        NSRect screen = NSScreen.mainScreen.visibleFrame;
+        NSRect rect = NSMakeRect(0,0,MIN(1440,screen.size.width),MIN(900,screen.size.height-32));
+        window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled |
+            NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+            backing:NSBackingStoreBuffered defer:NO];
+        window.title = view2 ? @"Bloodline View2" : @"Bloodline";
+        window.delegate = desktop;
+        window.releasedWhenClosed = NO;
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        [config.userContentController addScriptMessageHandler:desktop name:@"blood"];
+        shell = [[WKWebView alloc] initWithFrame:rect configuration:config];
+        shell.navigationDelegate = desktop;
+        shell.UIDelegate = desktop;
+        integratedHeader = view2;
+        if (view2) {
+            window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+            window.titleVisibility = NSWindowTitleHidden;
+            window.titlebarAppearsTransparent = YES;
+            window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+            window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+            window.contentMinSize = NSMakeSize(520,360);
+            [config.userContentController addUserScript:[[WKUserScript alloc]
+                initWithSource:@"document.documentElement.classList.add('mac-window')"
+                injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+        }
+        window.contentView = shell;
+        [window center];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        [shell loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
+        g_timeout_add_seconds(20,tick,NULL);
+        return 1;
+    }
+}
+
+int64_t bw_next(char *buffer, size_t capacity) {
+    do {
+        @autoreleasepool {
+            for (int i=0; i<16 && g_main_context_iteration(NULL,FALSE); ++i) {}
+            for (int i=0; i<32 && !closed; ++i) {
+                NSDate *until = i || !g_queue_is_empty(&events) ? NSDate.distantPast :
+                    [NSDate dateWithTimeIntervalSinceNow:0.016];
+                NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                    inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!e) break;
+                if (integratedHeader && e.window == window && e.type == NSEventTypeLeftMouseDown)
+                    dragStart = e;
+                if (e.type == NSEventTypeLeftMouseUp) dragStart = nil;
+                [NSApp sendEvent:e];
+            }
+            [NSApp updateWindows];
+        }
+    } while (!closed && g_queue_is_empty(&events));
+    if (closed) return -1;
+    g_autofree char *json = g_queue_pop_head(&events);
+    size_t n = strlen(json);
+    if (n > capacity) return 0;
+    memcpy(buffer,json,n);
+    return n;
+}
+
+void bw_display(const char *json, size_t length) {
+    @autoreleasepool {
+        web_broadcast(json,length);
+        if (g_strstr_len(json,MIN(length,64),"\"kind\":\"state\"") ||
+            g_strstr_len(json,MIN(length,64),"\"kind\":\"prefs\"")) {
+            NSDictionary *outer = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:length] options:0 error:nil];
+            NSData *state = [outer[@"data"] dataUsingEncoding:NSUTF8StringEncoding];
+            NSDictionary *inner = state ? [NSJSONSerialization JSONObjectWithData:state options:0 error:nil] : nil;
+            NSDictionary *prefs = [outer[@"kind"] isEqual:@"prefs"] ? inner : inner[@"prefs"];
+            browserAllowed = [prefs[@"agent_browser"] boolValue];
+            if (!browserAllowed && agent) discard_agent();
+        }
+        [shell evaluateJavaScript:[NSString stringWithFormat:@"window.receive?.(%@)",stringOf(json,length)]
+                completionHandler:nil];
+    }
+}
+void bw_choose(const char *purpose, size_t length) {
+    NSString *key = stringOf(purpose,length);
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.canChooseFiles = [@[@"skillFile",@"soulFile"] containsObject:key];
+    panel.canChooseDirectories = !panel.canChooseFiles;
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK) {
+            const char *path = panel.URL.fileSystemRepresentation;
+            event("chosen",key.UTF8String,path,strlen(path));
+        }
+    }];
+}
+void bw_copy(const char *text, size_t length) {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:stringOf(text,length) forType:NSPasteboardTypeString];
+}
+void bw_window(const char *action, size_t length) {
+    NSString *command = stringOf(action,length);
+    if ([command isEqual:@"size"]) [window zoom:nil];
+    if ([command isEqual:@"move"] && dragStart && (NSEvent.pressedMouseButtons & 1)) {
+        NSEvent *down = dragStart;
+        dragStart = nil;
+        [window performWindowDragWithEvent:down];
+    }
+}

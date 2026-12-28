@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case " $* " in
+  *web.c*) exec clang $(pkg-config --cflags libsoup-3.0 json-glib-1.0) "$@" ;;
+  *host.c*) exec clang -x objective-c -fobjc-arc $(pkg-config --cflags json-glib-1.0) "$@" ;;
+  *" -c "*) exec clang "$@" ;;
+  *) exec clang -framework Cocoa -framework WebKit -framework AVFoundation $(pkg-config --libs libsoup-3.0 json-glib-1.0) "$@" ;;
+esac

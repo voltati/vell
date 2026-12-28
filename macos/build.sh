@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+name=Bloodline
+case "${1:-view}" in
+    view) ;;
+    view2) name="Bloodline View2" ;;
+    *) echo "Usage: $0 [view|view2]" >&2; exit 2 ;;
+esac
+dest=${DESTDIR:-$HOME/Applications}
+if [ -e "$dest/$name.app" ]; then echo "$name already installed"; exit 1; fi
+export BLOOD_CC="$PWD/macos/cc"
+blood=${BLOOD:-$HOME/.blood/toolchains/bloodline-0.0.23/blood}
+mkdir -p build
+"$blood" pkg fetch
+"$blood" build workbench.main --release -o build/blood-workspace
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/$name.app"
+res="$app/Contents/Resources"
+mkdir -p "$res" "$app/Contents/MacOS" "$stage/AppIcon.iconset"
+cp build/blood-workspace "$app/Contents/MacOS/Bloodline"
+cp -R view view2 tools .agents .claude "$res/"
+cp macos/Info.plist "$app/Contents/"
+icon=blood-workspace.svg
+if [ "$name" = "Bloodline View2" ]; then
+    plist="$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "$name" "$plist"
+    plutil -replace CFBundleIdentifier -string com.xyzleonn.bloodline.view2 "$plist"
+    plutil -insert BloodlineView -string view2 "$plist"
+    plutil -insert NSMicrophoneUsageDescription -string "Record dictation for your prompt. Speech is transcribed locally on this Mac." "$plist"
+    icon=blood-workspace-grey.svg
+fi
+sips -s format png -Z 1024 "$icon" --out "$stage/icon.png" >/dev/null
+for n in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=''
+        if [ "$scale" = 2 ]; then suffix='@2x'; fi
+        sips -Z "$((n*scale))" "$stage/icon.png" --out "$stage/AppIcon.iconset/icon_${n}x${n}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$stage/AppIcon.iconset" -o "$res/AppIcon.icns"
+xattr -cr "$app"
+codesign --force -s - "$app"
+codesign --verify --strict "$app"
+mkdir -p "$dest"
+mv "$app" "$dest/"

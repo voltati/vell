@@ -3,10 +3,19 @@
 #include <fcntl.h>
 #include <glib-unix.h>
 #include <gio/gunixsocketaddress.h>
+#ifndef __APPLE__
 #include <gtk/gtk.h>
+#endif
 #include <json-glib/json-glib.h>
 #include <limits.h>
+#ifndef __APPLE__
 #include <pty.h>
+#else
+#include <util.h>
+#define renameat2 renameatx_np
+#define st_ctim st_ctimespec
+#define RENAME_NOREPLACE RENAME_EXCL
+#endif
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,10 +24,14 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#ifndef __APPLE__
 #include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
+#ifndef __APPLE__
 #include <webkit2/webkit2.h>
+#endif
 #include "web.h"
 
 #define MAX_EVENT (4u * 1024u * 1024u)
@@ -37,6 +50,7 @@ typedef struct {
 
 static GQueue events = G_QUEUE_INIT;
 static GHashTable *children;
+#ifndef __APPLE__
 static GtkWidget *window, *layout, *stack, *preview_box;
 static bool framed, frame_shown;
 static WebKitWebView *shell_view, *preview_view;
@@ -47,9 +61,12 @@ static char *shell_uri, *preview_address;
 static guint preview_retry;
 static unsigned preview_attempts;
 static bool preview_load_failed;
+#endif
 static bool closed;
+#ifndef __APPLE__
 static GSubprocess *artery_picker;
 static gboolean webkit_choose_files(WebKitWebView *view, WebKitFileChooserRequest *request, gpointer data);
+#endif
 static int state_lock = -1;
 static char *view_directory;
 
@@ -82,6 +99,9 @@ static gboolean tick(gpointer unused) {
     return G_SOURCE_CONTINUE;
 }
 
+#ifdef __APPLE__
+static void mac_remote_status(const char *script);
+#endif
 static void remote_message(const char *json, size_t length) {
     g_queue_push_tail(&events, g_strndup(json, length));
 }
@@ -120,10 +140,15 @@ static bool remote_switch(const char *json) {
     g_autoptr(JsonNode) quoted = json_node_init_string(json_node_alloc(), data);
     g_autofree char *literal = json_to_string(quoted, FALSE);
     g_autofree char *script = g_strdup_printf("window.receive?.({kind:\"remote\",data:%s})", literal);
+#ifdef __APPLE__
+    mac_remote_status(script);
+#else
     webkit_web_view_evaluate_javascript(shell_view, script, -1, NULL, NULL, NULL, NULL, NULL);
+#endif
     return true;
 }
 
+#ifndef __APPLE__
 static void capture_viewport(void);
 static void browser_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result, gpointer unused) {
     (void)manager;
@@ -351,15 +376,7 @@ static void switch_browser(bool agent) {
     } else gtk_widget_hide(preview_box);
 }
 
-// Installed before application code. The buffer belongs to this document only.
-static const char *capture_logs =
-    "(()=>{const lines=[]; window.__veinLogs=lines;"
-    "const add=(level,args)=>{try {const msg=args.map(x=>typeof x==='object' && x && !x.stack ? JSON.stringify(x) : String(x?.stack||x)).join(' ');"
-    "lines.push(level+': '+msg.slice(0,1000)); if(lines.length>60) lines.shift()}catch{}};"
-    "for(const k of ['log','info','debug','warn','error']){const orig=console[k].bind(console);console[k]=(...a)=>{orig(...a);add(k,a)}}"
-    "addEventListener('error',e=>add('error',[e.message||'Resource failed',e.filename||e.target?.src||e.target?.href,e.lineno]),true);"
-    "addEventListener('unhandledrejection',e=>add('rejection',[e.reason]));})();";
-
+#include "browser-common.inc"
 static void picked(GObject *view, GAsyncResult *result, gpointer unused) {
     (void)unused;
     g_autoptr(JSCValue) value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(view), result, NULL);
@@ -370,16 +387,7 @@ static void picked(GObject *view, GAsyncResult *result, gpointer unused) {
 
 static void pick_element(void) {
     webkit_web_view_call_async_javascript_function(preview_view,
-        "window.cancelPick?.();return new Promise(done=>{"
-        "const end=text=>{removeEventListener('click',click,true);removeEventListener('keydown',key,true);delete window.cancelPick;done(text)};"
-        "const key=e=>{if(e.key==='Escape')end('')};window.cancelPick=()=>end('');"
-        "const click=e=>{if(!e.isTrusted)return;e.preventDefault();e.stopImmediatePropagation();"
-        "const el=e.target,r=el.getBoundingClientRect(),path=[];"
-        "for(let n=el;n;n=n.parentElement){if(n.id){path.unshift('#'+CSS.escape(n.id));break}"
-        "path.unshift(n.localName+(n.parentElement?':nth-child('+([...n.parentElement.children].indexOf(n)+1)+')':''))}"
-        "end(JSON.stringify({page:location.origin+location.pathname,selector:path.join(' > '),"
-        "label:(el.getAttribute('aria-label')||el.innerText||'').slice(0,120),width:Math.round(r.width),height:Math.round(r.height)}).slice(0,2048))};"
-        "addEventListener('click',click,true);addEventListener('keydown',key,true)})",
+        PICK_SCRIPT,
         -1, NULL, "vein-agent", NULL, NULL, picked, NULL);
     gtk_widget_grab_focus(GTK_WIDGET(preview_view));
 }
@@ -485,38 +493,6 @@ void bw_frame(const char *rect, size_t length) {
     if (preview_view) gtk_widget_show(preview_box);
 }
 
-/* Agents use a dedicated tab through a socket only this user can reach; tools/browser_mcp.py talks to it. */
-typedef struct {
-    GSocketConnection *connection;
-    GDataInputStream *input;
-    unsigned waited, epoch;
-    char *reply;
-} Request;
-
-static void sent(GObject *stream, GAsyncResult *result, gpointer data) {
-    Request *request = data;
-    g_output_stream_write_all_finish(G_OUTPUT_STREAM(stream), result, NULL, NULL);
-    g_object_unref(request->input);
-    g_object_unref(request->connection);
-    g_free(request->reply);
-    g_free(request);
-}
-
-static void answer(Request *request, bool ok, const char *text) {
-    if (request->epoch != browser_epoch) { ok = false; text = "Browser session ended."; }
-    g_autoptr(JsonBuilder) builder = json_builder_new();
-    json_builder_begin_object(builder);
-    json_builder_set_member_name(builder, "ok");
-    json_builder_add_boolean_value(builder, ok);
-    json_builder_set_member_name(builder, "text");
-    json_builder_add_string_value(builder, text);
-    json_builder_end_object(builder);
-    g_autoptr(JsonNode) root = json_builder_get_root(builder);
-    g_autofree char *json = json_to_string(root, FALSE);
-    request->reply = g_strconcat(json, "\n", NULL);
-    g_output_stream_write_all_async(g_io_stream_get_output_stream(G_IO_STREAM(request->connection)),
-        request->reply, strlen(request->reply), G_PRIORITY_DEFAULT, NULL, sent, request);
-}
 
 static cairo_status_t png_chunk(void *buffer, const unsigned char *bytes, unsigned length) {
     g_byte_array_append(buffer, bytes, length);
@@ -579,18 +555,6 @@ static WebKitWebView *agent_view(void) {
 static void read_agent_page(Request *request, const char *body) {
     webkit_web_view_call_async_javascript_function(agent_view(), body, -1, NULL, "vein-agent", NULL, NULL, scripted, request);
 }
-
-/* A control's number is its place in this list; each call looks it up again, nothing is kept in the page. */
-#define CONTROLS \
-    "const found = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=link]')]" \
-    ".filter(e => e.checkVisibility()).slice(0, 200);"
-
-static const char *READ_PAGE =
-    CONTROLS
-    "const label = e => (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.name || (e.type === 'password' ? '' : e.value) || '')"
-    ".trim().replace(/\\s+/g, ' ').slice(0, 80);"
-    "return `URL: ${location.href}\\nTitle: ${document.title}\\n\\n${(document.body?.innerText || '').slice(0, 12000)}\\n\\nControls:\\n`"
-    " + found.map((e, i) => `[${i}] ${e.tagName.toLowerCase()}${e.type ? ' ' + e.type : ''} ${label(e)}`).join('\\n');";
 
 static gboolean when_loaded(gpointer data) {
     Request *request = data;
@@ -660,54 +624,11 @@ static void asked(GObject *source, GAsyncResult *result, gpointer data) {
     g_variant_dict_insert(&arguments, "submit", "i", (gint32)json_object_get_boolean_member_with_default(object, "submit", FALSE));
     g_variant_dict_insert(&arguments, "typing", "i", (gint32)!strcmp(op, "type"));
     webkit_web_view_call_async_javascript_function(preview_view,
-        CONTROLS
-        "const e = found[ref];"
-        "if (!e) return 'There is no control with that number. Read the page again.';"
-        "e.scrollIntoView({block:'center',inline:'nearest'});"
-        "const mark=e.animate([{outline:'3px solid #ff4141'},{outline:'3px solid #ff4141'}],900);"
-        "await new Promise(r=>setTimeout(r,250));"
-        "if (!typing) { e.click(); return ''; }"
-        "if (!('value' in e)) return 'That is not a field.';"
-        "e.focus();"
-        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, text);"
-        "e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));"
-        "if (submit) { if (e.form) e.form.requestSubmit(); else e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }"
-        "return '';",
+        ACTION_SCRIPT,
         -1, g_variant_dict_end(&arguments), "vein-agent", NULL, NULL, acted, request);
 }
 
-static gboolean agent_connected(GSocketService *service, GSocketConnection *connection, GObject *unused, gpointer data) {
-    (void)service;
-    (void)unused;
-    (void)data;
-    Request *request = g_new0(Request, 1);
-    request->epoch = browser_epoch;
-    request->connection = g_object_ref(connection);
-    request->input = g_data_input_stream_new(g_io_stream_get_input_stream(G_IO_STREAM(connection)));
-    g_data_input_stream_read_line_async(request->input, G_PRIORITY_DEFAULT, NULL, asked, request);
-    return TRUE;
-}
-
-static char *agent_socket;
-
-static void forget_socket(void) { unlink(agent_socket); }
-
-static void serve_agents(void) {
-    g_autofree char *name = g_strdup_printf("vein-browser-%d.sock", (int)getpid());
-    g_autofree char *path = g_build_filename(g_get_user_runtime_dir(), name, NULL);
-    unlink(path);
-    g_autoptr(GSocketAddress) address = g_unix_socket_address_new(path);
-    GSocketService *service = g_socket_service_new();
-    if (!g_socket_listener_add_address(G_SOCKET_LISTENER(service), address, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, NULL)) {
-        g_object_unref(service);
-        return;
-    }
-    chmod(path, 0600);
-    agent_socket = g_strdup(path);
-    atexit(forget_socket);
-    g_signal_connect(service, "incoming", G_CALLBACK(agent_connected), NULL);
-    g_setenv("VEIN_BROWSER_SOCKET", path, TRUE);
-}
+#include "browser-socket.inc"
 
 static bool start_artery_picker(bool folder, bool multiple, const char *title) {
     if (artery_picker) return false;
@@ -832,6 +753,9 @@ void bw_choose(const char *purpose, size_t length) {
     choose_gtk(key);
 }
 
+#else
+#include "macos/desktop.inc"
+#endif
 static void deliver(Child *child, int fd, const char *data, size_t length) {
     if (child->terminal) {
         g_autofree char *encoded = g_base64_encode((const guchar *)data, length);
@@ -941,7 +865,9 @@ static void child_ended(GPid pid, gint status, gpointer data) {
 
 static void child_setup(gpointer unused) {
     (void)unused;
+#ifndef __APPLE__
     prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
     setsid();
 }
 
@@ -962,6 +888,12 @@ int32_t bw_start(const char *payload, size_t length) {
     if (!key || !cwd || !mode || !args || !json_array_get_length(args) || g_hash_table_contains(children, key)) return 0;
     g_auto(GStrv) argv = g_new0(char *, json_array_get_length(args) + 1);
     for (guint i = 0; i < json_array_get_length(args); ++i) argv[i] = g_strdup(json_array_get_string_element(args, i));
+#ifdef __APPLE__
+    if (!strcmp(argv[0], "/proc/self/exe")) {
+        g_free(argv[0]);
+        argv[0] = g_strdup(NSBundle.mainBundle.executablePath.fileSystemRepresentation);
+    }
+#endif
     Child *child = g_new0(Child, 1);
     child->key = g_strdup(key);
     child->input = child->output = child->error = -1;
@@ -976,7 +908,9 @@ int32_t bw_start(const char *payload, size_t length) {
         environment = g_environ_setenv(g_steal_pointer(&environment), "TERM", "xterm-256color", TRUE);
         child->pid = forkpty(&child->output, NULL, NULL, &size);
         if (!child->pid) {
+#ifndef __APPLE__
             prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
             if (chdir(cwd) != 0) _exit(126);
             execve(argv[0], argv, environment);
             _exit(127);
@@ -1060,8 +994,13 @@ int32_t bw_kind(const char *path, size_t length) {
 
 void bw_shutdown(void) {
     closed = true;
+#ifndef __APPLE__
     if (artery_picker) g_subprocess_force_exit(artery_picker);
+#endif
     if (!children) return;
+#ifdef __APPLE__
+    stop_dictation();
+#endif
     web_stop();
     g_clear_pointer(&view_directory, g_free);
     GHashTableIter iterator;
@@ -1079,10 +1018,12 @@ void bw_shutdown(void) {
     g_hash_table_unref(children);
     if (state_lock >= 0) close(state_lock);
     g_queue_clear_full(&events, g_free);
+#ifndef __APPLE__
     gtk_widget_destroy(window);
     g_free(shell_uri);
     if (preview_retry) g_source_remove(preview_retry);
     g_free(preview_address);
+#endif
 }
 
 int64_t bw_temp(const char *parent, size_t length, char *out, size_t capacity) {
@@ -1118,6 +1059,7 @@ void bw_end_input(const char *key, size_t length) {
 void bw_quit(void) { closed = true; }
 
 /* The rebuilt interface draws its own title bar and sends what happens on it. */
+#ifndef __APPLE__
 void bw_window(const char *action, size_t length) {
     if (closed || !window) return;
     g_autofree char *name = copy_text(action, length);
@@ -1146,6 +1088,7 @@ void bw_copy(const char *text, size_t length) {
 }
 
 
+#endif
 int32_t bw_lock_state(const char *path, size_t length) {
     g_autofree char *folder = copy_text(path, length);
     g_autofree char *lock = g_build_filename(folder, "workspace.lock", NULL);

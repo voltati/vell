@@ -4,6 +4,7 @@ Package {
     toolchain: "0.0.23"
     ffi: Ffi {
         symbols: ["bw_*"]
+        macos: Link { c_sources: ["host.c", "web.c"] }
         linux: Link {
             c_sources: ["host.c", "web.c"]
             c_flags: ["-std=gnu17", "-Wall", "-Wextra"]

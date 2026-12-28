@@ -720,3 +720,9 @@ button:active:not(:disabled) { scale: .96; }
 .branch-tree ul { list-style: none; padding: 0; margin: 0; }
 .branch-tree li ul:not(:empty) { padding-left: var(--s6); margin-left: var(--s4); border-left: 1px solid var(--strong); }
 .branch-tree button[aria-current] { color: var(--accent); background: var(--on); }
+
+/* AppKit draws the three live window buttons over the leading edge of this row. */
+.mac-window body { grid-template-rows: max(var(--window-height, 36px), 1.9rem) minmax(0, 1fr); }
+.mac-window #bar { padding-left: var(--window-inset, 88px); padding-right: 10px; gap: var(--s4); grid-template-columns: auto minmax(0, 1fr) auto; }
+.mac-window #bar-start { margin-left: 0; }
+.mac-window #quit { display: none; }
