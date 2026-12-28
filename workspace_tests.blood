@@ -693,7 +693,8 @@ test "an app opened during an overnight pass waits for it and takes in its resul
 
 test "code search reads the whole project" {
     provide { Desktop, std.sys.Host } {
-        let root = temp_dir("/tmp")
+        // macOS links /tmp elsewhere, and files are only read below a resolved root.
+        let root = resolve(temp_dir("/tmp"))
         assert !root.is_empty()
         for i in 1000..2500 { std.sys.write_text(std.path.join(root, "f$i.txt"), "first\n  Needle in $i\n")? }
         std.sys.write_text(std.path.join(root, ".gitignore"), "f1000.txt\n")?
