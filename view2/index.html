@@ -108,7 +108,7 @@
       <section id="empty">
         <h1>Open a project</h1>
         <p>Choose a folder to start a chat.</p>
-        <div class="row"><button type="button" id="open-folder" class="primary">Open folder</button><button type="button" id="open-github" class="outline">Import from GitHub</button></div>
+        <div class="row"><button type="button" id="open-folder" class="primary">Open folder</button><button type="button" id="open-ssh" class="outline">Open SSH workspace</button><button type="button" id="open-github" class="outline">Import from GitHub</button></div>
       </section>
       <div id="diff-split" class="split" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize panel" aria-valuemin="25" aria-valuemax="75" aria-valuenow="45" hidden></div>
       <aside id="rpanel" aria-label="Side panel" hidden>
@@ -205,6 +205,20 @@
   <dialog id="palette" aria-label="Commands">
     <input id="palette-input" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Search chats and commands" placeholder="Search chats and commands" autocomplete="off" spellcheck="false">
     <div id="palette-list" role="listbox" aria-label="Results"></div>
+  </dialog>
+  <dialog id="ssh-status" class="sheet" aria-labelledby="ssh-heading">
+    <header><h2 id="ssh-heading">SSH workspace</h2></header>
+    <p id="ssh-message" role="status"></p>
+    <p class="foot">Check the host key and agent with ssh in Terminal, then verify the remote folder and ~/.local/bin/vell-ssh-v1.</p>
+    <div class="row"><button id="ssh-close">Close window</button><button class="primary" id="ssh-retry">Reconnect</button></div>
+  </dialog>
+  <dialog id="workspace-files" class="sheet" aria-labelledby="workspace-file-title">
+    <header><h2 id="workspace-file-title">Workspace files</h2><button class="only" id="file-close" data-icon="close" aria-label="Close files"></button></header>
+    <input id="file-filter" placeholder="Filter project files" aria-label="Filter project files">
+    <div id="file-list"></div>
+    <label id="file-path" for="file-body"></label>
+    <textarea id="file-body" spellcheck="false" disabled></textarea>
+    <div class="row"><span id="file-result" role="status"></span><button class="primary" id="file-save" disabled>Save</button></div>
   </dialog>
   <dialog id="usage" aria-labelledby="usage-title">
     <header>

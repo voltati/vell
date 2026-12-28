@@ -1,0 +1,195 @@
+namespace workbench
+
+// Only these workspace requests cross SSH. Native callbacks and local host
+// management (including the HTTP remote switch) never enter this protocol.
+priv fn ssh_allowed(op: str) -> bool {
+    match op {
+        "sshEnd" | "ready" | "select" | "find" | "fold" | "pinProject" | "pinChat" | "projectLook" | "uiPrefs" |
+        "newChat" | "branchChat" | "renameChat" | "chatColor" | "addCategory" | "removeCategory" | "moveChat" |
+        "chatView" | "closeProject" | "usagePage" | "usageRate" | "bookmark" | "chapter" | "recap" | "agentStatus" | "provider" | "setModel" | "listModels" |
+        "prompt" | "stop" | "unqueue" | "editQueued" | "resumeQueue" | "dismissRecovery" | "approvalDecision" |
+        "fastMode" | "planMode" | "accessMode" | "full" | "newSession" | "clearMessages" | "compact" |
+        "terminalOpen" | "terminalInput" | "terminalResize" | "terminalClose" |
+        "files" | "filterFiles" | "mentionFiles" | "workspaceRead" | "workspaceSave" | "searchCode" |
+        "gitStatus" | "gitDiff" | "gitBranches" | "gitSwitch" | "gitCommit" | "reviewTree" | "mergeTree" |
+        "turnInspect" | "checkpointInspect" | "checkpointPreview" | "checkpointRevert" |
+        "previewStart" | "previewShow" | "previewStop" | "qaRun" | "qaStop" | "commands" | "words" | "wordsSeen" |
+        "notesOpen" | "notesSave" | "notesAsk" | "notesStop" | "notesTasks" | "startTasks" |
+        "projectMemory" | "saveTemplate" | "removeTemplate" | "inspectContext" | "limitCheck" => true
+        _ => false
+    }
+}
+
+// SSH state is scoped to one canonical checkout and its generated sibling
+// worktrees. Never let a restored project redirect commands through a symlink.
+priv fn ssh_checkout(root: str, project: Project) -> bool needs { Desktop } {
+    if project.root == root { return true }
+    let prefix = "$root-wt-"
+    if project.parent != root || !project.root.starts_with(prefix) { return false }
+    let suffix = strip_prefix(project.root, prefix)
+    if suffix.is_empty() || suffix.contains("/") { return false }
+    // A worktree may have been deleted outside Vell. Keep its chat visible.
+    kind(project.root) == 0 || (resolve(project.root) == project.root && kind(std.path.join(project.root, ".git")) == 2)
+}
+
+priv fn ssh_host_valid(host: str) -> bool {
+    if host.is_empty() || host.len() > 255 || host.starts_with("-") || host.contains("@-") { return false }
+    if host.contains("@") {
+        let parts = try { std.text.split_once(host, "@")? } catch { std.NotFound { .. } => return false }
+        if parts.before.is_empty() || parts.before.contains(":") || parts.after.is_empty() || parts.after.contains("@") { return false }
+    }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !(is_token_char(c) || c == 46 || c == 64 || c == 58) { return false }
+    }
+    true
+}
+
+priv struct SshWorkspace {
+    host: str
+    root: str
+    port: u64
+    remote_port: u64
+}
+
+priv fn ssh_workspace(host: str, root: str, ports: str) -> SshWorkspace {
+    let both = try { std.text.split_once(ports, ":")? } catch {
+        std.NotFound { .. } => {
+            let port = parse_u64_str(ports)
+            return SshWorkspace { host: host.clone(), root: root.clone(), port: port, remote_port: port }
+        }
+    }
+    SshWorkspace { host: host.clone(), root: root.clone(), port: parse_u64_str(both.before), remote_port: parse_u64_str(both.after) }
+}
+
+priv fn connect_ssh(workspace: SshWorkspace) -> bool needs { Desktop } {
+    let host = workspace.host.clone()
+    let port = workspace.port
+    if !ssh_host_valid(host) || !workspace.root.starts_with("/") || workspace.root.len() > 4096 || port > 65535 || workspace.remote_port > 65535 || (port == 0) != (workspace.remote_port == 0) {
+        emit("sshStatus", "failed", "Use an SSH config alias or user@host and an absolute project path.")
+        return false
+    }
+    let args: Vec<str> = ["ssh", "-T", "-a", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
+    if port > 0 {
+        args.push("-o")
+        args.push("ExitOnForwardFailure=yes")
+        args.push("-L")
+        args.push("127.0.0.1:$port:127.0.0.1:${workspace.remote_port}")
+    }
+    args.push("--")
+    args.push(host.clone())
+    args.push("exec \"$$HOME/.local/bin/vell-ssh-v1\" --ssh-backend-v1")
+    if !spawn("ssh", "/", "lines", move args) {
+        emit("sshStatus", "failed", "Could not start system OpenSSH.")
+        return false
+    }
+    emit("sshStatus", "connecting", host)
+    send_line("ssh", "{\"version\":1,\"root\":${quote(workspace.root)}}")
+    true
+}
+
+// A remote window never loads a local App. A dropped connection cannot cause
+// subsequent keystrokes, commands or file writes to fall back to this machine.
+priv fn ssh_client(workspace: SshWorkspace) needs { Desktop, std.sys.Env, std.sys.Stdio } {
+    let buffer = Vec.filled<u8>(4194304, 0)
+    let active = false
+    let connecting_ticks: u64 = 0
+    let ending = false
+    let connected = false
+    let error = ""
+    loop {
+        let n = Desktop.next(mut buffer.items.slice_mut(0, buffer.len()))
+        if n < 0 { break }
+        let bytes = buffer.view_of()[0..n.to_u64()]
+        let msg = std.json.Cursor.new(bytes)
+        let op = property(msg, "op")
+        let data = property(msg, "data")
+        match op {
+            "ready" | "sshReconnect" => {
+                if !active {
+                    connecting_ticks = 0
+                    error = ""
+                    active = connect_ssh(workspace)
+                } else if connected { send_line("ssh", "{\"op\":\"ready\"}") }
+            }
+            "tick" => {
+                if active && !connected {
+                    connecting_ticks += 1
+                    if connecting_ticks == 2 {
+                        error = "No Vell handshake. Check the helper installation and SSH connection."
+                        Desktop.stop(std.bytes.of_str("ssh"))
+                    }
+                }
+            }
+            "childLine" => {
+                if property(msg, "key") != "ssh" { continue }
+                // Re-encode parsed fields. Never evaluate remote stdout as JS.
+                let wire = std.json.Cursor.new(std.bytes.of_str(data))
+                let name = property(wire, "kind")
+                if !connected && name == "sshHello" && property(wire, "data") == "1" {
+                    connected = true
+                    emit("sshStatus", "connected", workspace.host)
+                    send_line("ssh", "{\"op\":\"ready\"}")
+                } else if connected && !name.is_empty() && name != "sshStatus" && name != "remote" {
+                    emit_terminal(name, TerminalTarget { root: property(wire, "key"), tab: property(wire, "tab") }, property(wire, "data"))
+                } else if !connected {
+                    error = if name == "sshInvalid" { property(wire, "data") } else if name == "sshBusy" { "This workspace already has a connected window. Close it before reconnecting." } else { "Expected a Vell v1 helper. Check its version and remove login banners from stdout." }
+                    Desktop.stop(std.bytes.of_str("ssh"))
+                }
+            }
+            "childError" => error = excerpt("$error$data", 1200)
+            "childExit" => {
+                if ending { break }
+                Desktop.preview([])
+                active = false
+                connected = false
+                emit("sshStatus", "failed", if error.is_empty() { "SSH disconnected. Reconnect to restore the workspace." } else { error.clone() })
+            }
+            "testResult" => {
+                if std.sys.Env.var("BLOOD_WORKSPACE_SMOKE").unwrap_or("") == "1" {
+                    try { std.sys.Stdio.write_out("$data\n")? } catch { std.sys.IoError { .. } => break }
+                }
+            }
+            "hostError" => notice(data)
+            "chooseProject" => notice("Use Open SSH workspace to connect to another folder.")
+            "window" => Desktop.window(std.bytes.of_str(data))
+            "copy" => Desktop.copy(std.bytes.of_str(data))
+            "sshEnd" => {
+                if connected {
+                    ending = true
+                    send_line("ssh", "{\"op\":\"sshEnd\"}")
+                }
+            }
+            "quit" => break
+            "browserFrame" => Desktop.frame(std.bytes.of_str(data))
+            "hidePreview" | "previewStop" => {
+                Desktop.preview([])
+                if connected && op == "previewStop" { send_line("ssh", "{\"op\":\"previewStop\"}") }
+            }
+            "browserNav" => {
+                if data == "back" || data == "forward" || data == "reload" || data == "mine" || data == "pick" {
+                    Desktop.preview(std.bytes.of_str(data))
+                }
+            }
+            "webPicked" => emit("webPicked", "", data)
+            _ => {
+                if connected && !ssh_allowed(op) && op != "focus" && op != "webReady" && op != "webUrl" {
+                    notice("This action is unavailable in an SSH workspace ($op).")
+                }
+                if connected && ssh_allowed(op) {
+                    if op == "previewStart" || op == "previewShow" {
+                        let url = property(msg, "url")
+                        let base = "http://127.0.0.1:${workspace.port}"
+                        let local = "http://localhost:${workspace.port}"
+                        if workspace.port > 0 && (url == base || url.starts_with("$base/") || url == local || url.starts_with("$local/")) {
+                            Desktop.preview(std.bytes.of_str(url))
+                        } else { notice("Use the forwarded loopback URL selected when connecting.") }
+                    }
+                    let raw = std.text.from_utf8_slice(bytes) ?? ""
+                    send_line("ssh", raw)
+                }
+            }
+        }
+    }
+}

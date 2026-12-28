@@ -16,9 +16,22 @@ pub fn main() -> u8 {
             return run_automation_cli(arguments[1], custom)
         }
         let assets = arguments.get_cloned(0).unwrap_or("")
-        if Desktop.init(std.bytes.of_str(assets)) == 0 {
+        let backend = assets == "--ssh-backend-v1"
+        let client = arguments.len() == 5 && arguments[1] == "--ssh-window"
+        if client { let _mode = Desktop.ssh_init(0) }
+        if backend {
+            if Desktop.ssh_init(1) == 0 {
+                std.sys.Stdio.eprintln("Vell SSH v1 needs a readable absolute project directory other than /.")
+                return 2
+            }
+        } else if Desktop.init(std.bytes.of_str(assets)) == 0 {
             std.sys.Stdio.eprintln("Bloodline could not open the desktop window or locate its view files.")
             return 2
+        }
+        if client {
+            ssh_client(ssh_workspace(arguments[2], arguments[3], arguments[4]))
+            Desktop.shutdown()
+            return 0
         }
         let directory = state_path()
         if !prepare_state(directory) || Desktop.lock_state(std.bytes.of_str(directory)) == 0 {
@@ -27,7 +40,21 @@ pub fn main() -> u8 {
             return 2
         }
         let app = open_app(directory)
-        for index in 1..arguments.len() { open_project(mut app, arguments[index]) }
+        if backend {
+            let root = std.sys.Env.var("VELL_SSH_ROOT").unwrap_or("")
+            if root.is_empty() { return 2 }
+            for project in app.saved.projects {
+                if !ssh_checkout(root, project) {
+                    emit("sshInvalid", "", "An unexpected checkout was found in the remote workspace state. Inspect the worktree paths on the host.")
+                    Desktop.shutdown()
+                    return 2
+                }
+            }
+            emit("sshHello", root, "1")
+            if app.saved.projects.is_empty() { open_project(mut app, root) }
+        } else {
+            for index in 1..arguments.len() { open_project(mut app, arguments[index]) }
+        }
         let buffer = Vec.filled<u8>(4194304, 0)
         loop {
             let length = Desktop.next(mut buffer.items.slice_mut(0, 4194304))
@@ -37,7 +64,23 @@ pub fn main() -> u8 {
             app.now = (wall.ns / 1000000000).to_u64()
             app.zone = std.sys.Clock.zone_offset(wall) ?? 0
             for run in mut app.connections { run.now = app.now }
-            dispatch(mut app, request)
+            if backend && property(request, "op") == "sshRequest" {
+                let payload = property(request, "data")
+                let body = std.json.Cursor.new(std.bytes.of_str(payload))
+                let action = property(body, "op")
+                if action == "sshEnd" { break }
+                if action == "closeProject" && property(body, "key") == std.sys.Env.var("VELL_SSH_ROOT").unwrap_or("") {
+                    notice("Close this window to disconnect, or use End SSH session.")
+                } else if action == "chatView" {
+                    if project_index(app, property(body, "key")) is .Some(chat) {
+                        save_chat_view(mut app.saved.projects[chat], body)
+                        persist(app)
+                    }
+                } else if action == "approvalDecision" && property(body, "id").is_empty() {
+                    notice("Select the active approval before responding.")
+                } else if ssh_allowed(action) { dispatch(mut app, body) }
+                else { notice("Operation unavailable over SSH.") }
+            } else { dispatch(mut app, request) }
         }
         persist(app)
         Desktop.shutdown()
@@ -827,6 +870,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             }
             let hits = search_project(selected_dir(app), app.cached_files, data, 150)
             emit("searchResults", app.saved.selected, std.json.encode(hits))
+            return
+        }
+        "workspaceRead" | "workspaceSave" => {
+            workspace_file(mut app, index, request, op == "workspaceSave")
             return
         }
         "readCode" => {

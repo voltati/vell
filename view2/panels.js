@@ -316,6 +316,7 @@ function actions() {
   if (item) {
     const home = model.projects.find(p => idOf(p) === (item.parent || idOf(item)));
     add("New chat", () => newChat(), "Ctrl N");
+    add("Workspace files", openWorkspaceFiles);
     add("Show changes", () => showDiff(), "Ctrl D");
     add("Notes", () => showNotes(), "Ctrl J");
     add("Issues on GitHub", openIssues, "Ctrl I");
@@ -353,6 +354,12 @@ function actions() {
     if (item.parent) add("Close chat", () => closeChat(item));
     add("Close project", () => closeChat(home, true), projectName(home));
   }
+  if (sshHost) add("End SSH session", async () => {
+    if (await ask({ title: "End SSH session?", text: "Stop agents, running checks, terminals and servers on " + sshHost + ". Close the window instead to keep them running for five minutes.", action: "End session", danger: true })) {
+      saveNotes(); saveDraft(); send("sshEnd");
+    }
+  });
+  add("Open SSH workspace", () => send("sshPicker"));
   add("Open folder", () => send("chooseProject"), "Ctrl O");
   add("Import from GitHub", openGithub);
   add("Hide or show sidebar", toggleSide, "Ctrl B");
@@ -617,7 +624,7 @@ window.receive = message => {
       }
       break;
     case "webPicked":
-      if (here) setInput($("input").value + ($("input").value ? "\n" : "") + "Page element (data): " + message.data + "\n");
+      if (here || (sshHost && !message.key)) setInput($("input").value + ($("input").value ? "\n" : "") + "Page element (data): " + message.data + "\n");
       break;
     case "webAgentUrl":
       if (here && !stopped) { agentUrl = message.data; if (agentPage) browserTab(true, false); }
@@ -640,6 +647,9 @@ window.receive = message => {
     case "voiceText": addDictation(message.data); break;
     case "issues": if (here) { if (!$("board").hidden && !$("issues").open) boardIssues(data()); else drawIssues(data()); } break;
     case "notes": drawNotes(message.key, data()); break;
+    case "sshStatus": showSSHStatus(message.key, message.data); break;
+    case "files": if (here && $("workspace-files").open) drawWorkspaceFiles(data()); break;
+    case "fileLoaded": case "fileSaved": case "fileError": receiveFile(message); break;
     case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
     case "prefs":
       model.prefs = data();

@@ -1,6 +1,7 @@
 namespace workbench
 
 priv extern service Desktop {
+    fn ssh_init(backend: i32) -> i32 = "bw_ssh_init"
     fn init(path: [u8]) -> i32 = "bw_init"
     fn next(mut output: [u8]) -> i64 = "bw_next"
     fn display(value: [u8]) = "bw_display"

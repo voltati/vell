@@ -1428,3 +1428,21 @@ test "clone output separates progress from what explains a failure" {
     assert progress == "Receiving objects:  42%"
     assert said == "fatal: early EOF"
 }
+
+test "SSH accepts aliases and IPv6 but rejects options, credentials and shell fragments" {
+    assert ssh_host_valid("dev@build-box.tailnet")
+    assert ssh_host_valid("user@fd7a:115c:a1e0::2")
+    assert !ssh_host_valid("-oProxyCommand=bad")
+    assert !ssh_host_valid("user:password@host")
+    assert !ssh_host_valid("dev@host;touch file")
+    assert !ssh_host_valid("host\ncommand")
+    let target = ssh_workspace("dev", "/tmp/my repo", "8000:3000")
+    assert target.port == 8000 && target.remote_port == 3000
+}
+
+test "SSH cannot forge local callbacks or open unrelated filesystem paths" {
+    assert ssh_allowed("approvalDecision") && ssh_allowed("workspaceSave") && ssh_allowed("newChat")
+    for action in ["chosen", "childLine", "terminalData", "readCode", "writeCode", "worktreeRemove", "agentImportPath", "sshPicker", "remote"] {
+        assert !ssh_allowed(action)
+    }
+}

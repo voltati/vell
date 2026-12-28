@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <glib-unix.h>
 #include <gio/gunixsocketaddress.h>
@@ -89,6 +90,8 @@ static void event(const char *op, const char *key, const char *data, size_t leng
     g_queue_push_tail(&events, json_to_string(root, FALSE));
 }
 
+#include "ssh-backend.inc"
+
 /* Once every 20 seconds the app looks for automations that are due. */
 static gboolean tick(gpointer unused) {
     (void)unused;
@@ -108,13 +111,18 @@ static void remote_message(const char *json, size_t length) {
 
 /* The Remote switch is handled here and never reaches the app or the remote side.
  * {"op":"remote"} asks for the state, "on" changes it. */
+static void ssh_picker(void);
 static bool remote_switch(const char *json) {
     g_autoptr(JsonParser) parser = json_parser_new();
-    if (!strstr(json, "\"remote\"") || !json_parser_load_from_data(parser, json, -1, NULL)) return false;
+    if ((!strstr(json, "\"remote\"") && !strstr(json, "\"sshPicker\"")) ||
+        !json_parser_load_from_data(parser, json, -1, NULL)) return false;
     JsonNode *node = json_parser_get_root(parser);
     if (!node || !JSON_NODE_HOLDS_OBJECT(node)) return false;
     JsonObject *request = json_node_get_object(node);
-    if (g_strcmp0(json_object_get_string_member_with_default(request, "op", ""), "remote")) return false;
+    const char *op = json_object_get_string_member_with_default(request, "op", "");
+    if (!g_strcmp0(op, "sshPicker")) { ssh_picker(); return true; }
+    if (g_strcmp0(op, "remote")) return false;
+    if (ssh_window) return true;
     g_autoptr(GError) error = NULL;
     if (json_object_has_member(request, "on")) {
         if (json_object_get_boolean_member_with_default(request, "on", FALSE)) {
@@ -298,7 +306,7 @@ int32_t bw_init(const char *directory, size_t length) {
     gtk_widget_show_all(window);
     g_timeout_add_seconds(20, tick, NULL);
     webkit_web_view_load_uri(shell_view, shell_uri);
-    serve_agents();
+    if (!ssh_window) serve_agents();
     return 1;
 }
 
@@ -318,6 +326,7 @@ int64_t bw_next(char *buffer, size_t capacity) {
 }
 
 void bw_display(const char *json, size_t length) {
+    if (ssh_backend) { ssh_display(json, length); return; }
     if (closed || !shell_view) return;
     web_broadcast(json, length);
     g_autofree char *value = copy_text(json, length);
@@ -393,6 +402,7 @@ static void pick_element(void) {
 }
 
 void bw_preview(const char *url, size_t length) {
+    if (ssh_backend) return;
     g_autofree char *address = length ? copy_text(url, length) : NULL;
     if (!address) {
         browser_epoch++;
@@ -472,6 +482,7 @@ void bw_preview(const char *url, size_t length) {
 /* The rebuilt interface gives the preview a rectangle of its page, "x,y,width,height"; no width hides it.
  * The preview stays a view of its own without the bridge, it only lies on top. */
 void bw_frame(const char *rect, size_t length) {
+    if (ssh_backend) return;
     if (closed || !stack) return;
     g_autofree char *value = copy_text(rect, length);
     int x = 0, y = 0, width = 0, height = 0;
@@ -742,6 +753,7 @@ static void artery_chosen(GObject *source, GAsyncResult *result, gpointer data) 
 }
 
 void bw_choose(const char *purpose, size_t length) {
+    if (ssh_backend) return;
     if (artery_picker) return;
     g_autofree char *key = copy_text(purpose, length);
     bool folder = strcmp(key, "skillFile") != 0 && strcmp(key, "soulFile") != 0;
@@ -756,6 +768,7 @@ void bw_choose(const char *purpose, size_t length) {
 #else
 #include "macos/desktop.inc"
 #endif
+#include "ssh-picker.inc"
 static void deliver(Child *child, int fd, const char *data, size_t length) {
     if (child->terminal) {
         g_autofree char *encoded = g_base64_encode((const guchar *)data, length);
@@ -999,7 +1012,7 @@ void bw_shutdown(void) {
 #endif
     if (!children) return;
 #ifdef __APPLE__
-    stop_dictation();
+    if (!ssh_backend) stop_dictation();
 #endif
     web_stop();
     g_clear_pointer(&view_directory, g_free);
@@ -1016,10 +1029,15 @@ void bw_shutdown(void) {
         free_child(child);
     }
     g_hash_table_unref(children);
+    if (ssh_backend) {
+        if (ssh_socket_path) unlink(ssh_socket_path);
+        if (ssh_peer >= 0) close(ssh_peer);
+        if (ssh_listener >= 0) close(ssh_listener);
+    }
     if (state_lock >= 0) close(state_lock);
     g_queue_clear_full(&events, g_free);
 #ifndef __APPLE__
-    gtk_widget_destroy(window);
+    if (window) gtk_widget_destroy(window);
     g_free(shell_uri);
     if (preview_retry) g_source_remove(preview_retry);
     g_free(preview_address);
@@ -1061,6 +1079,7 @@ void bw_quit(void) { closed = true; }
 /* The rebuilt interface draws its own title bar and sends what happens on it. */
 #ifndef __APPLE__
 void bw_window(const char *action, size_t length) {
+    if (ssh_backend) return;
     if (closed || !window) return;
     g_autofree char *name = copy_text(action, length);
     GtkWindow *top = GTK_WINDOW(window);
@@ -1081,6 +1100,7 @@ void bw_window(const char *action, size_t length) {
 }
 
 void bw_copy(const char *text, size_t length) {
+    if (ssh_backend) return;
     if (closed) return;
     g_autofree char *value = g_utf8_make_valid(text ? text : "", length);
     GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);

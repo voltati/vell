@@ -316,3 +316,96 @@ function showReview(source, review) {
       send("mergeTree", { chat: idOf(home), source, base, tip });
   }}));
 }
+
+// A client window owns exactly one remote workspace for its whole lifetime.
+let sshHost = "";
+function showSSHStatus(state, text) {
+  const box = $("ssh-status");
+  if (state === "connected") {
+    sshHost = text;
+    $("brand").textContent = "SSH · " + text;
+    $("brand").title = text;
+    document.title = "Vell · " + text;
+    if (termOpen() && chat()) focusTerminal();
+    box.close();
+    return;
+  }
+  if (state === "failed") {
+    if (editor?.pending) {
+      editor.pending = $("file-body").readOnly = false;
+      $("file-result").textContent = "Connection lost. Reopen to check the remote copy.";
+      $("file-save").disabled = !dirtyFile();
+    }
+    for (const { term, node } of shells.values()) { term.dispose(); node.remove(); }
+    shells.clear();
+  }
+  $("ssh-message").textContent = state === "connecting" ? "Connecting to " + text + "…" : text;
+  $("ssh-retry").disabled = state === "connecting";
+  if (!box.open) box.showModal();
+}
+$("ssh-status").oncancel = event => event.preventDefault();
+$("ssh-retry").onclick = () => send("sshReconnect");
+$("ssh-close").onclick = () => send("quit");
+
+let editor = null;
+function openWorkspaceFiles() {
+  editor = { key: model.selected, path: "", expected: "", paths: [], pending: false };
+  $("file-path").textContent = chat().root;
+  $("file-filter").value = $("file-body").value = $("file-result").textContent = "";
+  $("file-body").disabled = $("file-save").disabled = true;
+  $("file-list").replaceChildren();
+  $("workspace-files").showModal();
+  $("file-filter").focus();
+  act("files");
+}
+function dirtyFile() {
+  return editor && !$("file-body").disabled && $("file-body").value !== editor.expected.replace(/\r\n?/g, "\n");
+}
+async function leaveFile() {
+  if (editor.pending) return false;
+  return !dirtyFile() || await ask({ title: "Discard unsaved changes?", text: editor.path, action: "Discard", danger: true });
+}
+$("file-close").onclick = async () => {
+  if (await leaveFile()) { $("workspace-files").close(); editor = null; }
+};
+$("workspace-files").oncancel = event => { event.preventDefault(); $("file-close").click(); };
+$("file-filter").oninput = () => drawWorkspaceFiles(editor.paths);
+function drawWorkspaceFiles(paths) {
+  editor.paths = paths;
+  const query = $("file-filter").value.toLowerCase();
+  const matches = paths.filter(path => path.toLowerCase().includes(query));
+  $("file-list").replaceChildren(...matches.map(path => el("button", { textContent: path, onclick: async () => {
+    if (!await leaveFile()) return;
+    editor.path = path;
+    editor.pending = true;
+    $("file-body").disabled = $("file-save").disabled = true;
+    $("file-body").value = "";
+    $("file-path").textContent = path;
+    $("file-result").textContent = "Loading…";
+    send("workspaceRead", { chat: editor.key, path });
+  }})));
+  if (!matches.length) $("file-list").textContent = "No matching files.";
+}
+$("file-body").oninput = () => { $("file-save").disabled = !dirtyFile(); $("file-result").textContent = ""; };
+$("file-save").onclick = () => {
+  if (!dirtyFile() || editor.pending) return;
+  const { key, path, expected } = editor;
+  const value = $("file-body").value;
+  const content = expected.includes("\r\n") ? value.replaceAll("\n", "\r\n") : value;
+  editor.pending = true;
+  $("file-body").readOnly = $("file-save").disabled = true;
+  send("workspaceSave", { chat: key, path, content, expected });
+};
+function receiveFile(message) {
+  if (!editor || editor.key !== message.key || editor.path !== message.tab) return;
+  editor.pending = $("file-body").readOnly = false;
+  if (message.kind === "fileError") {
+    $("file-result").textContent = message.data;
+    $("file-save").disabled = !dirtyFile();
+    return;
+  }
+  editor.expected = $("file-body").value = message.data;
+  $("file-body").disabled = false;
+  $("file-save").disabled = true;
+  $("file-result").textContent = message.kind === "fileSaved" ? "Saved" : "";
+}

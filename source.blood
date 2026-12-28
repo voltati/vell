@@ -628,3 +628,30 @@ priv fn send_code(mut app: App, force: bool) needs { Desktop, std.sys.Fs } {
     app.last_code_text = content.clone()
     emit_terminal("code", TerminalTarget { root: app.saved.selected.clone(), tab: app.code_path.clone() }, content)
 }
+
+// Use the checkpoint writer's no-follow path walk and compare-before-replace.
+// Never route a delayed save through the newly selected chat.
+priv fn workspace_file(mut app: App, index: u64, request: std.json.Cursor, save: bool) needs { Desktop, std.sys.Fs } {
+    let path = property(request, "path")
+    let root = app.saved.projects[index].root.clone()
+    let target = TerminalTarget { root: chat_id(app.saved.projects[index]), tab: path.clone() }
+    if path == ".git" || path.starts_with(".git/") || path.contains("/.git/") {
+        emit_terminal("fileError", target, "Git metadata cannot be edited here.")
+        return
+    }
+    if !save {
+        if read_source(root, path) is .Some(body) {
+            emit_terminal("fileLoaded", target, body)
+        } else { emit_terminal("fileError", target, "Open an existing text file under 384 KB inside this checkout.") }
+        return
+    }
+    let body = property(request, "content")
+    let expected = property(request, "expected")
+    if body.contains("\u{0}") || body.len() > MAX_FILE || property(request, "chat") != target.root ||
+        Desktop.restore(std.bytes.of_str(root), std.bytes.of_str(path), std.bytes.of_str(expected), std.bytes.of_str(body), 1) != 1 {
+        emit_terminal("fileError", target, "Save refused. Check file size, permissions and external changes. Reopen to reload.")
+        return
+    }
+    emit_terminal("fileSaved", target, body)
+    request_git_badge(mut app)
+}

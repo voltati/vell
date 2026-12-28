@@ -832,3 +832,11 @@ svg.logo { fill: currentColor; stroke: none; fill-rule: evenodd; }
 .mac-window #bar { padding-left: var(--window-inset, 88px); padding-right: 10px; gap: var(--s4); grid-template-columns: auto minmax(0, 1fr) auto; }
 .mac-window #bar-start { margin-left: 0; }
 .mac-window #quit { display: none; }
+
+#workspace-files { width: min(58rem, 94vw); }
+#file-list { display: grid; overflow: auto; max-height: 16vh; }
+#file-list button { text-align: left; }
+#file-body { height: 36vh; font: .875rem/1.5 var(--mono); white-space: pre; overflow: auto; }
+#file-path, #ssh-message, #file-result { overflow-wrap: anywhere; }
+#file-result { margin-right: auto; font-size: .8125rem; }
+#brand { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

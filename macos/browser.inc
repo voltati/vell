@@ -30,6 +30,7 @@ static void discard_agent(void) {
 }
 
 void bw_frame(const char *rect, size_t length) {
+    if (ssh_backend) return;
     g_autofree char *value = copy_text(rect,length);
     int x,y,w,h;
     viewport = NSZeroRect;
@@ -41,6 +42,7 @@ void bw_frame(const char *rect, size_t length) {
 static WKContentWorld *isolated(void) { return [WKContentWorld worldWithName:@"vein-agent"]; }
 
 void bw_preview(const char *url, size_t length) {
+    if (ssh_backend) return;
     if (!length) {
         discard_agent();
         [mine stopLoading];

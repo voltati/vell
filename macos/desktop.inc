@@ -154,7 +154,7 @@ int32_t bw_init(const char *directory, size_t length) {
         NSString *base = length ? stringOf(directory,length) :
             [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:(view2 ? @"view2" : @"view")];
         view_directory = g_strdup([resources stringByAppendingPathComponent:@"view"].fileSystemRepresentation);
-        if (view2) serve_agents();
+        if (view2 && !ssh_window) serve_agents();
         page = [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"index.html"]];
         if (![NSFileManager.defaultManager fileExistsAtPath:page.path]) return 0;
         signal(SIGPIPE, SIG_IGN);
@@ -196,7 +196,9 @@ int32_t bw_init(const char *directory, size_t length) {
 }
 
 int64_t bw_next(char *buffer, size_t capacity) {
-    do {
+    if (ssh_backend) {
+        while (!closed && g_queue_is_empty(&events)) g_main_context_iteration(NULL, TRUE);
+    } else do {
         @autoreleasepool {
             for (int i=0; i<16 && g_main_context_iteration(NULL,FALSE); ++i) {}
             for (int i=0; i<32 && !closed; ++i) {
@@ -222,6 +224,7 @@ int64_t bw_next(char *buffer, size_t capacity) {
 }
 
 void bw_display(const char *json, size_t length) {
+    if (ssh_backend) { ssh_display(json, length); return; }
     @autoreleasepool {
         web_broadcast(json,length);
         if (g_strstr_len(json,MIN(length,64),"\"kind\":\"state\"") ||
@@ -238,6 +241,7 @@ void bw_display(const char *json, size_t length) {
     }
 }
 void bw_choose(const char *purpose, size_t length) {
+    if (ssh_backend) return;
     NSString *key = stringOf(purpose,length);
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.canChooseFiles = [@[@"skillFile",@"soulFile"] containsObject:key];
@@ -250,10 +254,12 @@ void bw_choose(const char *purpose, size_t length) {
     }];
 }
 void bw_copy(const char *text, size_t length) {
+    if (ssh_backend) return;
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:stringOf(text,length) forType:NSPasteboardTypeString];
 }
 void bw_window(const char *action, size_t length) {
+    if (ssh_backend) return;
     NSString *command = stringOf(action,length);
     if ([command isEqual:@"size"]) [window zoom:nil];
     if ([command isEqual:@"move"] && dragStart && (NSEvent.pressedMouseButtons & 1)) {

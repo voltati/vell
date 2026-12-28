@@ -1790,6 +1790,10 @@ priv fn forget_terminal(mut run: Connection, tab: str) {
 priv fn start_terminal(project: Project, mut run: Connection, raw_tab: str) needs { Desktop, std.sys.Env } {
     let tab = sanitize_tab_id(raw_tab)
     let key = terminal_key(chat_id(project), tab)
+    if run.active_terminals.contains(tab) {
+        emit_terminal("terminalReady", TerminalTarget { tab: tab.clone(), root: chat_id(project) }, "")
+        return
+    }
     let args: Vec<str> = if project.env_mode == "cloud" && !project.cloud_host.is_empty() {
         ["ssh", "-t", project.cloud_host.clone()]
     } else {

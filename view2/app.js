@@ -775,6 +775,7 @@ $("new-chat").onclick = () => newChat();
 document.addEventListener("contextmenu", event => {
   if (!event.target.closest("input, textarea, #term") && !String(getSelection())) event.preventDefault();
 });
+$("open-ssh").onclick = () => send("sshPicker");
 $("open-folder").onclick = () => send("chooseProject");
 
 /* Agent, model and access */
@@ -820,7 +821,7 @@ $("hello-project").onclick = event => chooseProject(event);
 function chooseProject(event) {
   const here = idOf(homeOf(chat()));
   menu(event.currentTarget, [...sidebarProjects().map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
-    null, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }, { label: "Import from GitHub", run: () => openGithub() }], { name: "Projects" });
+    null, { label: "Open SSH workspace", run: () => send("sshPicker") }, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }, { label: "Import from GitHub", run: () => openGithub() }], { name: "Projects" });
 }
 for (const id of ["agent", "model"]) dropdown($(id));
 dropdown($("access"), { up: true, end: true });
@@ -844,7 +845,7 @@ $("gauge").onclick = () => openUsage("limits");
 function drawUnder(item) {
   drawGauge(item);
   const tree = item.root !== homeOf(item).root;
-  $("env-btn").replaceChildren(svg(tree ? "branch" : "laptop"), tree ? "Worktree" : "Local", svg("down"));
+  $("env-btn").replaceChildren(svg(tree ? "branch" : "laptop"), tree ? "Worktree" : sshHost || "Local", svg("down"));
   const git = gits.get(idOf(item));
   $("branch-btn").hidden = !git?.branch;
   if (git?.branch) {
@@ -855,7 +856,7 @@ function drawUnder(item) {
 $("env-btn").onclick = () => {
   const item = chat(), home = homeOf(item), tree = item.root !== home.root;
   menu($("env-btn"), [
-    { label: "Local checkout", hint: folder(home.root), icon: svg("laptop"), toggle: true, on: !tree, run: () => newChat(idOf(home)) },
+    { label: sshHost ? "SSH checkout" : "Local checkout", hint: folder(home.root), icon: svg("laptop"), toggle: true, on: !tree, run: () => newChat(idOf(home)) },
     { label: "New worktree", hint: "Own folder and branch", icon: svg("branch"), run: async () => {
       const branch = await ask({ title: "Branch for the new worktree", value: "", action: "Create" });
       if (branch) send("newChat", { key: idOf(home), branch });

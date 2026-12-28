@@ -36,6 +36,10 @@ Search works with the sidebar closed. Scroll or use ↑ and ↓ to browse, press
 - **Review a checkpoint** before restoring tracked files. Checkpoints exclude untracked files.
 - **Compare browser snapshots** at the same viewport size to see what changed after an edit.
 
+## SSH workspaces
+
+Choose **Open SSH workspace** in search or the project menu to use a remote folder in a separate Vell window. Install the matching helper on the host first. The [SSH guide](docs/ssh.md) covers setup, file editing, loopback development ports and reconnecting to a running session.
+
 ## Import from GitHub
 
 Choose **Import from GitHub** on the start screen, in the project menu or in search. Vell lists the repositories your `gh` sign-in can see and clones the one you pick into `~/Projects`, then opens it. Connect once in **Settings → GitHub** with a token that has the `repo` and `read:org` scopes, or run `gh auth login`. `gh` keeps the token; Vell does not store it. An existing folder is opened only when it is already a clone of that repository, and is never overwritten.
