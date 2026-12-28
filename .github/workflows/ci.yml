@@ -54,6 +54,9 @@ jobs:
           BLOOD_WORKSPACE_CLANG: clang
         run: ./build.sh
 
+      - name: Overnight automation tests
+        run: python3 -I tests/test_autopilot.py
+
       - name: Smoke test
         env:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"

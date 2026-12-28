@@ -400,7 +400,7 @@ priv fn assistant_poll_now(mut app: App, now: str, epoch: u64, manual: bool) nee
 priv fn maybe_trigger_daily_brief(mut app: App, now: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
     if !app.saved.assistant.enabled || !is_clock(app.saved.assistant.brief_time) { return }
     if schedule_due(app.saved.assistant.brief_time, app.assistant_last_brief_day, 0, now, 0) {
-        app.assistant_last_brief_day = if now.len() >= 10 { now[0..10].clone() } else { "" }
+        app.assistant_last_brief_day = run_day(app.saved.assistant.brief_time, now)
         request_assistant_brief(mut app, "", now)
     }
 }

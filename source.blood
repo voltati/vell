@@ -602,6 +602,17 @@ priv fn git_commit_all(root: str, raw_message: str) -> bool needs { std.sys.Proc
     capture(root, "git", ["commit", "-m", message]).is_some()
 }
 
+// Long enough that typing a name lists the checkout once or twice, short enough to find a file an agent just wrote.
+priv const FILES_FRESH_SECS: u64 = 2
+
+/// Keeps the whole list: callers filter first and cut afterwards.
+priv fn list_files(mut app: App, root: str) needs { std.sys.Process, std.sys.Fs, Desktop } {
+    if app.cached_files_root == root && app.now < app.cached_files_at + FILES_FRESH_SECS { return }
+    app.cached_files = paths_for(root)
+    app.cached_files_root = root.clone()
+    app.cached_files_at = app.now
+}
+
 priv fn filter_files(paths: Vec<str>, raw_query: str, limit: u64) -> Vec<str> {
     let query = raw_query.trim()
     if query.is_empty() {

@@ -349,7 +349,7 @@ $("ssh-close").onclick = () => send("quit");
 
 let editor = null;
 function openWorkspaceFiles(path = "", line = 0) {
-  editor = { key: model.selected, path: "", expected: "", paths: [], pending: false, jump: line };
+  editor = { key: model.selected, path: "", expected: "", pending: false, jump: line };
   $("file-path").textContent = chat().root;
   $("file-filter").value = $("file-body").value = $("file-result").textContent = "";
   $("file-body").disabled = $("file-save").disabled = true;
@@ -375,12 +375,14 @@ $("file-close").onclick = async () => {
   if (await leaveFile()) { $("workspace-files").close(); editor = null; }
 };
 $("workspace-files").oncancel = event => { event.preventDefault(); $("file-close").click(); };
-$("file-filter").oninput = () => drawWorkspaceFiles(editor.paths);
+// The engine filters, because it only sends the first part of a long list.
+$("file-filter").oninput = () => {
+  const query = $("file-filter").value.trim();
+  if (query) act("filterFiles", { data: query });
+  else act("files");
+};
 function drawWorkspaceFiles(paths) {
-  editor.paths = paths;
-  const query = $("file-filter").value.toLowerCase();
-  const matches = paths.filter(path => path.toLowerCase().includes(query));
-  $("file-list").replaceChildren(...matches.map(path => el("button", { textContent: path, onclick: async () => {
+  $("file-list").replaceChildren(...paths.map(path => el("button", { textContent: path, onclick: async () => {
     if (!await leaveFile()) return;
     editor.path = path;
     editor.pending = true;
@@ -390,7 +392,7 @@ function drawWorkspaceFiles(paths) {
     $("file-result").textContent = "Loading…";
     send("workspaceRead", { chat: editor.key, path });
   }})));
-  if (!matches.length) $("file-list").textContent = "No matching files.";
+  if (!paths.length) $("file-list").textContent = "No matching files.";
 }
 $("file-body").oninput = () => { $("file-save").disabled = !dirtyFile(); $("file-result").textContent = ""; };
 $("file-save").onclick = () => {

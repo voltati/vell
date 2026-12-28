@@ -46,17 +46,40 @@ priv fn valid_schedule(schedule: str) -> bool {
     schedule == "manual" || is_clock(schedule) || schedule_interval(schedule) > 0
 }
 
+priv fn day_before(day: str) -> str {
+    let start = try { std.time.parse_rfc3339("${day}T00:00:00Z")? } catch { std.Malformed { .. } => return "" }
+    let date = std.time.utc(std.time.Timestamp { ns: start.ns - 86400000000000 }).date
+    let month = date.month.to_u64()
+    let number = date.day.to_u64()
+    "${date.year}-${if month < 10 { "0" } else { "" }}$month-${if number < 10 { "0" } else { "" }}$number"
+}
+
+/// The day whose clock schedule is due at `now`, or "" outside its 30-minute grace window.
+/// At 00:05 a 23:50 schedule is due for the day before.
+priv fn clock_due_day(schedule: str, now: str) -> str {
+    if now.len() != 16 || !is_clock(now[11..16]) { return "" }
+    let target = clock_minutes(schedule)
+    let current = clock_minutes(now[11..16])
+    if (current + 1440 - target) % 1440 > 30 { return "" }
+    let day = now[0..10].clone()
+    if current < target { return day_before(day) }
+    move day
+}
+
+/// The day a run started at `now` counts for. Saved as `last_day`.
+priv fn run_day(schedule: str, now: str) -> str {
+    let due = if is_clock(schedule) { clock_due_day(schedule, now) } else { "" }
+    if !due.is_empty() || now.len() < 10 { return move due }
+    now[0..10].clone()
+}
+
 /// `now` is "YYYY-MM-DD HH:MM" in local time, `epoch` the same moment in seconds.
 /// Clock schedules allow a 30-minute grace window so brief sleep/tick lag never skips an overnight run.
 priv fn schedule_due(schedule: str, last_day: str, last_epoch: u64, now: str, epoch: u64) -> bool {
     if now.len() != 16 { return false }
     if is_clock(schedule) {
-        let day = now[0..10].clone()
-        let clock = now[11..16].clone()
-        if day == last_day || !is_clock(clock) { return false }
-        let target = clock_minutes(schedule)
-        let current = clock_minutes(clock)
-        return current >= target && (current - target) <= 30
+        let day = clock_due_day(schedule, now)
+        return !day.is_empty() && day != last_day
     }
     let interval = schedule_interval(schedule)
     interval > 0 && epoch >= last_epoch + interval
@@ -106,7 +129,7 @@ priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop,
             if needs_gpu && gpu_claimed { continue }
             if needs_gpu { gpu_claimed = true }
             item.last_epoch = epoch
-            item.last_day = if now.len() >= 10 { now[0..10].clone() } else { "" }
+            item.last_day = run_day(item.schedule, now)
             due.push(item.id.clone())
             changed = true
         }

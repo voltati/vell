@@ -403,6 +403,19 @@ async function smoke() {
   await wait(() => $("diff-files").textContent.includes("No changes here."), "Commit left changes behind");
   press(document.body, "d", { ctrlKey: true });
   check($("diff").hidden, "Ctrl+D did not close the changes");
+  // The list of files was first read before the agent added this one.
+  type("Read @adde");
+  await wait(() => suggestions.some(s => s.file === "added.txt"), "@ did not find a file the agent added");
+  type("");
+  openWorkspaceFiles();
+  $("file-filter").value = "ADDE";
+  $("file-filter").dispatchEvent(new Event("input"));
+  await wait(() => $("file-list").textContent === "added.txt", "The file filter shows " + $("file-list").textContent);
+  $("file-filter").value = "";
+  $("file-filter").dispatchEvent(new Event("input"));
+  await wait(() => $("file-list").children.length > 1, "Clearing the file filter did not bring the list back");
+  $("file-close").click();
+  await wait(() => !$("workspace-files").open, "The files did not close");
 
   // Skills can be hidden and brought back
   $("open-skills").click();

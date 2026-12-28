@@ -625,6 +625,48 @@ test "automation schedules fire when due" {
     assert !schedule_due("manual", "", 0, "2026-12-26 09:00", 99999)
 }
 
+test "a clock schedule keeps its grace window across midnight and still runs the next night" {
+    assert schedule_due("23:50", "2026-12-25", 0, "2026-12-27 00:05", 100)
+    assert !schedule_due("23:50", "2026-12-25", 0, "2026-12-27 00:21", 100)
+    // The late run belongs to the 26th, so it neither repeats nor uses up the 27th.
+    assert run_day("23:50", "2026-12-27 00:05") == "2026-12-26"
+    assert !schedule_due("23:50", "2026-12-26", 0, "2026-12-27 00:06", 100)
+    assert schedule_due("23:50", "2026-12-26", 0, "2026-12-27 23:50", 100)
+    assert run_day("23:50", "2027-01-01 00:05") == "2026-12-31"
+    assert run_day("23:50", "2028-03-01 00:05") == "2028-02-29"
+    assert run_day("09:00", "2026-12-26 09:15") == "2026-12-26"
+    assert run_day("hourly", "2026-12-27 00:05") == "2026-12-27"
+}
+
+test "quitting ends only the automations this window started" {
+    let app = App { saved: Saved { automations: [
+        Automation { id: "mine", name: "m", provider: "codex", prompt: "x", last_status: "running" },
+        Automation { id: "headless", name: "h", provider: "codex", prompt: "x", last_status: "running" },
+        Automation { id: "ended", name: "e", provider: "codex", prompt: "x", last_status: "done" }
+    ] }, connections: [], state_file: "", state_root: "", started_automations: ["mine", "ended"] }
+    end_automations(mut app)
+    assert app.saved.automations[0].last_status == "failed"
+    assert app.saved.automations[1].last_status == "running"
+    assert app.saved.automations[2].last_status == "done"
+}
+
+test "file pickers see new files and files past the first 1200" {
+    provide { Desktop, std.sys.Host } {
+        let root = temp_dir("/tmp")
+        assert !root.is_empty()
+        for i in 1000..2300 { std.sys.write_text(std.path.join(root, "f$i.txt"), "x")? }
+        assert capture(root, "git", ["init", "-q"]).is_some()
+        let app = App { saved: Saved {}, connections: [], state_file: "", state_root: "", now: 100 }
+        list_files(mut app, root)
+        assert filter_files(app.cached_files, "f2299", 12).len() == 1
+        std.sys.write_text(std.path.join(root, "made-by-agent.txt"), "x")?
+        app.now += FILES_FRESH_SECS
+        list_files(mut app, root)
+        assert filter_files(app.cached_files, "made-by", 12).len() == 1
+        clean_stage(root)
+    }
+}
+
 test "task lists from the agents replace and update each other" {
     let project = Project { root: "/p" }
     let raw = "[{\"step\":\"look\",\"status\":\"completed\"},{\"title\":\"fix\",\"status\":\"inProgress\"}]"

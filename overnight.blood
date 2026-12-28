@@ -611,6 +611,29 @@ priv fn persist_saved_headless(file: str, saved: Saved) needs { std.sys.Fs, std.
     }
 }
 
+/// Writes how one automation went into the state file as it is now. A pass can take hours and the app may
+/// have saved chats or edited automations since, so nothing else read at the start is written back.
+priv fn save_run(file: str, run: Automation) needs { std.sys.Fs, std.sys.Stdio } {
+    let content = std.sys.Fs.read_text(file) ?? ""
+    let saved = try { std.json.decode<Saved>(content)? } catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("Could not read Bloodline state: $file")
+            return
+        }
+    }
+    for item in mut saved.automations {
+        if item.id != run.id { continue }
+        item.last_epoch = run.last_epoch
+        item.last_day = run.last_day.clone()
+        item.last_status = run.last_status.clone()
+        item.last_report_path = run.last_report_path.clone()
+        item.last_branch = run.last_branch.clone()
+        item.last_output = run.last_output.clone()
+        persist_saved_headless(file, saved)
+        return
+    }
+}
+
 /// Runs a single automation by ID in headless mode (also invoked by the GUI for local/worktree runs).
 priv fn run_automation_cli(id: str, custom_state_dir: str) -> u8 needs {
     Desktop, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
@@ -645,21 +668,20 @@ priv fn run_overnight_cli(custom_state_dir: str) -> u8 needs {
     let clock = read_headless_clock(dir)
     let ran: u64 = 0
     let failed: u64 = 0
-    let changed = false
 
     for i in 0..saved.automations.len() {
         let item = saved.automations[i].clone()
         if !item.enabled || item.last_status == "running" { continue }
         if item.last_epoch == 0 && schedule_interval(item.schedule) > 0 {
             saved.automations[i].last_epoch = clock.epoch
-            changed = true
+            save_run(file, saved.automations[i])
             continue
         }
         if !schedule_due(item.schedule, item.last_day, item.last_epoch, clock.now, clock.epoch) { continue }
         saved.automations[i].last_epoch = clock.epoch
-        saved.automations[i].last_day = clock.day.clone()
+        saved.automations[i].last_day = run_day(item.schedule, clock.now)
         saved.automations[i].last_status = "running"
-        persist_saved_headless(file, saved)
+        save_run(file, saved.automations[i])
 
         log_line("=== Overnight automation: ${item.name} (${item.id}) ===")
         let report = execute_automation_headless(saved, item, clock)
@@ -667,12 +689,10 @@ priv fn run_overnight_cli(custom_state_dir: str) -> u8 needs {
         saved.automations[i].last_report_path = report.report_path.clone()
         saved.automations[i].last_branch = report.branch.clone()
         saved.automations[i].last_output = excerpt("${report.summary}\n\nReport: ${report.report_path}", 16000)
-        persist_saved_headless(file, saved)
-        changed = false
+        save_run(file, saved.automations[i])
         ran += 1
         if report.status != "done" { failed += 1 }
     }
-    if changed { persist_saved_headless(file, saved) }
     log_line("Overnight pass complete: $ran ran, $failed failed.")
     if failed > 0 { 1 } else { 0 }
 }

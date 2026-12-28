@@ -146,5 +146,50 @@ class AutopilotTest(unittest.TestCase):
         self.assertIn("done.txt", files)
 
 
+class OvernightPassTest(unittest.TestCase):
+    """`--run-overnight` with a clock and an agent that are scripts on PATH."""
+
+    def run_pass(self, now, automations, agent="exit 0"):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        for folder in ("bin", "state", "project"):
+            (root / folder).mkdir()
+        state = root / "state" / "workspace.json"
+        day, clock = now.split()
+        scripts = {"date": f"echo '{day}-{clock}|{now}|{day}|1000'", "codex": f"STATE='{state}'\n{agent}"}
+        for name, body in scripts.items():
+            (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+            (root / "bin" / name).chmod(0o755)
+        defaults = {"provider": "codex", "prompt": "x", "enabled": True, "project_root": str(root / "project")}
+        state.write_text(json.dumps({"projects": [], "automations": [
+            {**defaults, "id": f"a{i}", "name": f"a{i}", **item} for i, item in enumerate(automations)]}))
+        run = subprocess.run([str(BINARY), "--run-overnight", str(state.parent)], cwd=root, capture_output=True, text=True,
+                             env={"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": str(root)}, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return run.stdout, json.loads(state.read_text())
+
+    def test_a_schedule_just_before_midnight_runs_in_the_next_pass(self):
+        out, state = self.run_pass("2026-12-27 00:02", [{"schedule": "23:55", "last_day": "2026-12-25"}])
+        self.assertIn("1 ran", out)
+        self.assertEqual(state["automations"][0]["last_day"], "2026-12-26")
+
+    def test_what_the_app_saved_during_a_pass_is_kept(self):
+        edit = """python3 - "$STATE" <<'EOF'
+import json, sys
+state = json.load(open(sys.argv[1]))
+state["projects"].append({"root": "/made-meanwhile", "provider": "codex"})
+state["automations"][0]["prompt"] = "edited"
+del state["automations"][1]
+json.dump(state, open(sys.argv[1], "w"))
+EOF"""
+        _, state = self.run_pass("2026-12-26 09:05", [{"schedule": "09:00"}, {"schedule": "manual"}], edit)
+        self.assertEqual([p["root"] for p in state["projects"]], ["/made-meanwhile"])
+        self.assertEqual([a["id"] for a in state["automations"]], ["a0"])
+        self.assertEqual(state["automations"][0]["prompt"], "edited")
+        self.assertEqual(state["automations"][0]["last_status"], "done")
+        self.assertEqual(state["automations"][0]["last_day"], "2026-12-26")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -77,6 +77,7 @@ pub fn main() -> u8 {
                 else { notice("Operation unavailable over SSH.") }
             } else { dispatch(mut app, request) }
         }
+        end_automations(mut app)
         persist(app)
         Desktop.shutdown()
         clean_stage(app.import_dir)
@@ -811,29 +812,18 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "files" => {
-            let files = paths_for(selected_dir(app))
-            let capped = files.slice(0, std.num.min(files.len(), 1200))
-            app.cached_files_root = selected_dir(app)
-            app.cached_files = capped.clone()
-            emit("files", app.saved.selected, std.json.encode(capped))
+            list_files(mut app, selected_dir(app))
+            emit("files", app.saved.selected, std.json.encode(filter_files(app.cached_files, "", 1200)))
             return
         }
         "filterFiles" => {
-            if app.cached_files_root != selected_dir(app) {
-                let files = paths_for(selected_dir(app))
-                app.cached_files_root = selected_dir(app)
-                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
-            }
+            list_files(mut app, selected_dir(app))
             let filtered = filter_files(app.cached_files, data, 200)
             emit("filesFiltered", app.saved.selected, std.json.encode(filtered))
             return
         }
         "mentionFiles" => {
-            if app.cached_files_root != selected_dir(app) {
-                let files = paths_for(selected_dir(app))
-                app.cached_files_root = selected_dir(app)
-                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
-            }
+            list_files(mut app, selected_dir(app))
             let filtered = filter_files(app.cached_files, data, 12)
             emit("mentionResults", app.saved.selected, std.json.encode(filtered))
             return
@@ -887,12 +877,8 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "searchCode" => {
-            if app.cached_files_root != selected_dir(app) {
-                let files = paths_for(selected_dir(app))
-                app.cached_files_root = selected_dir(app)
-                app.cached_files = files.slice(0, std.num.min(files.len(), 1200))
-            }
-            let hits = search_project(selected_dir(app), app.cached_files, data, 150)
+            list_files(mut app, selected_dir(app))
+            let hits = search_project(selected_dir(app), filter_files(app.cached_files, "", 1200), data, 150)
             emit("searchResults", app.saved.selected, std.json.encode(hits))
             return
         }

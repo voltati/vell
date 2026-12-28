@@ -504,6 +504,8 @@ priv struct App {
     skill_probe_root: str = ""
     cached_files_root: str = ""
     cached_files: Vec<str> = []
+    cached_files_at: u64 = 0
+    started_automations: Vec<str> = []
     catalogs: Vec<ProviderModels> = []
     agy_probe_log: str = ""
     opencode_probe_log: str = ""
@@ -1549,6 +1551,14 @@ priv fn delete_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     notice("Automation deleted.")
 }
 
+/// Closing the window stops the automations it started. Left as "running" they would never start again.
+/// One it did not start belongs to a headless pass, which goes on.
+priv fn end_automations(mut app: App) {
+    for item in mut app.saved.automations {
+        if item.last_status == "running" && app.started_automations.contains(item.id) { item.last_status = "failed" }
+    }
+}
+
 priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
     let found: Option<u64> = .None
     for i in 0..app.saved.automations.len() {
@@ -1600,6 +1610,7 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Env, std.
     }
     // The prompt is an argument; an open stdin would make the CLI wait for more.
     Desktop.end_input(std.bytes.of_str(key))
+    if !app.started_automations.contains(id) { app.started_automations.push(id.clone()) }
     app.saved.automations[idx].last_status = "running"
     app.saved.automations[idx].last_output = ""
     persist(app)
