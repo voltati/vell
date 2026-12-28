@@ -110,6 +110,9 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "alertDelete" => delete_assistant_alert(mut app, key, data == "all")
         "agentStatus" => check_agents(mut app)
         "githubRepos" => list_repos(mut app)
+        "githubStatus" => check_github(mut app)
+        "githubConnect" => connect_github(mut app, data)
+        "githubDisconnect" => disconnect_github(mut app)
         "githubClone" => clone_repo(mut app, data)
         "saveBinding" => save_binding(mut app, request)
         "deleteBinding" => delete_binding(mut app, key)
@@ -960,6 +963,10 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     let kind = parts.before
     let path = parts.after
     if kind == "notify" { return }
+    if kind == "ghauth" {
+        auth_event(mut app, path, op, data)
+        return
+    }
     if kind == "repos" {
         repos_event(mut app, path, op, data)
         return

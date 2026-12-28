@@ -411,6 +411,12 @@ dialog::backdrop { background: var(--veil); }
 #issue-list summary::before { flex: none; margin: 0; } #issue-list summary .label { flex: 1; }
 .number { color: var(--faint); font-variant-numeric: tabular-nums; font-size: .8125rem; }
 #github > .rows { height: 60vh; }
+#github-form { display: grid; gap: var(--s4); margin: var(--s6) 0; }
+#github-form .row, #github-actions { display: flex; gap: var(--s4); }
+#github-actions[hidden] { display: none; }
+#github-state { margin-top: var(--s6); }
+#github-token { flex: 1; min-width: 0; }
+#github-form small { color: var(--muted); }
 #repo-find { flex: none; width: 100%; }
 #repo-note:empty { display: none; }
 .repo { display: flex; align-items: center; gap: var(--s5); min-height: 2.5rem; padding: 0 var(--s5); }

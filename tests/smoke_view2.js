@@ -630,6 +630,10 @@ async function smoke() {
   check($("settings").open, "Settings did not open");
   showTab("providers");
   check($("builtins").querySelectorAll(".binding").length === 3, "Built-in agents missing from Providers");
+  showTab("github");
+  await wait(() => $("github-state").textContent.includes("fixture-octo"), "GitHub status did not show: " + $("github-state").textContent);
+  check($("github-token").type === "password" && !$("github-actions").hidden && !$("github-connect").disabled, "GitHub page is not ready");
+  showTab("providers");
   const bindingForm = $("binding");
   check(logoFor("https://api.groq.com/openai/v1") === "groq" && !logoFor("https://notgroq.com/v1"), "Wrong provider logo");
   bindingForm.querySelector('[data-preset="anthropic"]').click();

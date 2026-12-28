@@ -59,6 +59,46 @@ function cloned(name, error) {
   if (!error) $("github").close(); else drawRepos();
 }
 $("open-github").onclick = openGithub;
+
+/* Settings → GitHub. The token is sent once, cleared from the field and never kept here. */
+let githubAccount = null; // null while the engine is asking
+function drawGithub() {
+  const login = githubAccount?.login || "";
+  const [state, text, hint] = !githubAccount ? ["", "Checking…", "Asking the gh tool"]
+    : login ? ["ok", "Connected", githubAccount.error || `Signed in as ${login}`]
+    : githubAccount.error ? ["bad", "Problem", githubAccount.error]
+    : ["", "Not connected", "Paste a token below to sign in"];
+  $("github-state").replaceChildren(el("div", { className: "binding" },
+    el("i", { ariaHidden: "true" }, svg("branch")),
+    el("span", { className: "about" }, el("b", { textContent: "GitHub" }), el("small", { textContent: hint })),
+    el("small", { className: `chip ${state}`.trim(), textContent: text })));
+  $("github-connect").disabled = !githubAccount;
+  $("github-connect").textContent = githubAccount ? "Connect" : "Checking…";
+  $("github-actions").hidden = !login;
+}
+function checkGithub() {
+  githubAccount = null;
+  drawGithub();
+  send("githubStatus");
+}
+$("github-form").onsubmit = event => {
+  event.preventDefault();
+  const token = $("github-token").value.trim();
+  if (!token || !githubAccount) return;
+  $("github-token").value = "";
+  githubAccount = null;
+  drawGithub();
+  send("githubConnect", { data: token });
+};
+$("github-link").onclick = () => { send("copy", { data: "https://github.com/settings/tokens" }); notice("Link copied."); };
+$("github-import").onclick = () => { $("settings").close(); openGithub(); };
+$("github-disconnect").onclick = async () => {
+  if (await ask({ title: "Disconnect GitHub?", text: "This signs the gh tool out on this computer, in your terminal too.", action: "Disconnect", danger: true })) {
+    githubAccount = null;
+    drawGithub();
+    send("githubDisconnect");
+  }
+};
 $("repo-refresh").onclick = loadRepos;
 $("repo-find").oninput = drawRepos;
 
@@ -254,6 +294,7 @@ function showTab(next) {
   for (const button of $("tabs").children) { button.setAttribute("aria-selected", String(button.dataset.tab === next)); button.tabIndex = button.dataset.tab === next ? 0 : -1; if (button.dataset.tab === next) $("page-name").textContent = button.textContent; }
   for (const page of $("settings").querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== next;
   if (next === "providers") checkAgents();
+  if (next === "github") checkGithub();
   const doc = Boolean(hints[next]);
   $("tab-doc").hidden = !doc;
   $("designs").hidden = next !== "design";
@@ -560,7 +601,7 @@ function drawChapters() {
 }
 
 /* Search goes to the live setting instead of making a second copy of its control. */
-const settingsIcons = { general: "settings", appearance: "palette", chat: "chat", providers: "cpu", context: "notes", design: "edit", soul: "heart", keys: "keys" };
+const settingsIcons = { general: "settings", appearance: "palette", chat: "chat", providers: "cpu", github: "branch", context: "notes", design: "edit", soul: "heart", keys: "keys" };
 for (const button of $("tabs").children) button.prepend(svg(settingsIcons[button.dataset.tab]));
 $("settings-skills").prepend(svg("skills"));
 $("settings-words").prepend(svg("words"));

@@ -479,6 +479,9 @@ priv struct App {
     notes_run: u64 = 0
     notes_busy: bool = false
     repo_buffer: str = ""
+    github_login: str = ""
+    auth_step: str = ""
+    auth_log: str = ""
     repo_run: u64 = 0
     cloning: str = ""
     clone_log: str = ""

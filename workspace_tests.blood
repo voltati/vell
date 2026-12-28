@@ -1367,6 +1367,17 @@ test "only owner/name becomes a clone folder" {
 test "GitHub's repository list becomes rows and its failures become advice" {
     let page = repo_page("[{\"full_name\":\"octo/atlas\",\"private\":true,\"description\":null},{\"full_name\":\"bad name\"}]", "0")
     assert page.rows.len() == 1 && page.rows[0].name == "octo/atlas" && page.rows[0].private && page.rows[0].description == ""
-    assert repo_page("To get started, run: gh auth login", "4").error.contains("gh auth login")
+    assert repo_page("To get started, run: gh auth login", "4").error.contains("Connect GitHub first")
     assert repo_page("", "127").error.contains("not installed")
+}
+
+test "only a GitHub token reaches gh, and a signed-out answer is not an error" {
+    assert is_github_token("ghp_abcdefghijklmnopqrstuvwxyz012345")
+    for bad in ["", "ghp_short", "ghp_abcdefghij klmnopqrstuv", "ghp_abcdefghijklmnopqr\nstuv"] {
+        assert !is_github_token(bad)
+    }
+    assert github_status_of("{\"login\":\"octo\"}", "0").login == "octo"
+    let out = github_status_of("To get started, run: gh auth login", "4")
+    assert out.login == "" && out.error == ""
+    assert github_status_of("", "127").error.contains("not installed")
 }

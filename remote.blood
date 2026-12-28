@@ -239,7 +239,7 @@ priv fn gh_trouble(output: str, status: str) -> str {
     let text = output.trim()
     if status == "127" { return "GitHub's command line tool gh is not installed." }
     if status == "124" { return "GitHub took too long to answer." }
-    if text.contains("auth login") { return "Sign in to GitHub first: run gh auth login in the terminal." }
+    if text.contains("auth login") { return "Connect GitHub first, in Settings under GitHub." }
     if text.is_empty() { "GitHub did not answer." } else { excerpt(text, 300) }
 }
 
@@ -343,4 +343,93 @@ priv fn clone_event(mut app: App, repo: str, op: str, data: str) needs { Desktop
     emit("githubClone", repo, "")
     open_project(mut app, std.path.join(std.path.join(std.sys.Env.var("HOME").unwrap_or("/tmp"), "Projects"), name))
     notice("Cloned $repo.")
+}
+
+// Connecting GitHub. gh keeps the token; Vell only passes it on and never stores it.
+
+@derive(std.Json)
+priv struct GitHubStatus {
+    login: str = ""
+    error: str = ""
+}
+
+/// Who gh is signed in as. Being signed out is a normal state, not an error.
+priv fn github_status_of(output: str, status: str) -> GitHubStatus {
+    if status == "0" {
+        let login = property(std.json.Cursor.new(std.bytes.of_str(output)), "login")
+        if !login.is_empty() { return GitHubStatus { login: login } }
+    }
+    if output.contains("auth login") { return GitHubStatus {} }
+    GitHubStatus { error: gh_trouble(output, status) }
+}
+
+/// GitHub tokens are letters, digits and underscores, so nothing else is passed on.
+priv fn is_github_token(token: str) -> bool {
+    if token.len() < 20 || token.len() > 255 { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95) { return false }
+    }
+    true
+}
+
+priv fn emit_github(login: str, error: str) needs { Desktop } {
+    emit("githubStatus", "", std.json.encode(GitHubStatus { login: login.clone(), error: error.clone() }))
+}
+
+/// One gh sign-in command at a time; its answer arrives at `auth_event`.
+priv fn run_auth(mut app: App, step: str, move args: Vec<str>) -> bool needs { Desktop } {
+    if !app.auth_step.is_empty() { return false }
+    let key = "ghauth:$step"
+    if !spawn(key, app.state_root, "log", move args) {
+        emit_github("", gh_trouble("", "127"))
+        return false
+    }
+    app.auth_step = step.clone()
+    app.auth_log = ""
+    true
+}
+
+priv fn check_github(mut app: App) needs { Desktop } {
+    if run_auth(mut app, "status", ["timeout", "20s", "gh", "api", "user"]) {
+        Desktop.end_input(std.bytes.of_str("ghauth:status"))
+    }
+}
+
+priv fn connect_github(mut app: App, token: str) needs { Desktop } {
+    let clean = token.trim()
+    if !is_github_token(clean) {
+        emit_github("", "That does not look like a GitHub token.")
+        return
+    }
+    // The token goes in on standard input, never as an argument other processes could read.
+    if run_auth(mut app, "login", ["timeout", "30s", "gh", "auth", "login", "--hostname", "github.com", "--with-token"]) {
+        send_line("ghauth:login", clean)
+        Desktop.end_input(std.bytes.of_str("ghauth:login"))
+    }
+}
+
+priv fn disconnect_github(mut app: App) needs { Desktop } {
+    if app.github_login.is_empty() { return }
+    if run_auth(mut app, "logout", ["timeout", "20s", "gh", "auth", "logout", "--hostname", "github.com", "--user", app.github_login.clone()]) {
+        Desktop.end_input(std.bytes.of_str("ghauth:logout"))
+    }
+}
+
+priv fn auth_event(mut app: App, step: str, op: str, data: str) needs { Desktop } {
+    if step != app.auth_step { return }
+    if op != "childExit" {
+        if app.auth_log.len() < 100000 { app.auth_log.push(data) }
+        return
+    }
+    let output = app.auth_log.clone()
+    app.auth_log = ""
+    app.auth_step = ""
+    if step == "status" {
+        let status = github_status_of(output, data)
+        app.github_login = status.login.clone()
+        emit_github(status.login, status.error)
+    } else if data == "0" {
+        check_github(mut app)
+    } else { emit_github(app.github_login, gh_trouble(output, data)) }
 }

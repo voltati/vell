@@ -603,6 +603,7 @@ window.receive = message => {
     case "usage": drawUsage(data()); break;
     case "agentStatus": agentStates.set(message.key, message.data); drawBuiltins(); break;
     case "githubRepos": repoPage = data(); drawRepos(); break;
+    case "githubStatus": githubAccount = data(); drawGithub(); break;
     case "githubClone": cloned(message.key, message.data); break;
     case "meter": meters.set(message.key, data()); break;
     case "words": drawWords(data()); break;
