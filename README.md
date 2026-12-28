@@ -65,7 +65,7 @@ Costs are estimates, not bills. Vell ships no price list and excludes subscripti
 
 ## macOS
 
-Vell uses AppKit and WKWebView on Apple Silicon. You’ll need Xcode Command Line Tools, Homebrew, access to this private repository and [Blood 0.0.23 for macOS arm64](https://github.com/anomalyco/blood/releases/tag/v0.0.23). Extract the compiler outside the checkout and put its executable on your PATH.
+Vell uses AppKit and WKWebView on Apple Silicon. You’ll need Xcode Command Line Tools, Homebrew and [Blood 0.0.23 for macOS arm64](https://github.com/anomalyco/blood/releases/tag/v0.0.23). Extract the compiler outside the checkout and put its executable on your PATH.
 
 ```sh
 git clone https://github.com/xyzleonn/vell.git
