@@ -22,7 +22,7 @@ jobs:
           mkdir -p ~/.blood/toolchains/v0.0.23 ~/.blood/bin
           curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz \
             | tar xz -C ~/.blood/toolchains/v0.0.23
-          ln -sfn ../toolchains/v0.0.23 ~/.blood/default
+          ln -sfn toolchains/v0.0.23 ~/.blood/default
           ln -sfn ../default/blood ~/.blood/bin/blood
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
