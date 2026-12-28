@@ -6,7 +6,11 @@ const { openUsage, drawUsage } = (() => {
   const names = ["New input", "Cached input", "Output"];
   const colors = ["var(--accent)", "var(--violet)", "var(--green)"];
   // Prices are kept by the engine. Typed counts only last until the app closes.
-  const rates = new Map(), typed = new Map(), saving = new Map();
+  const rates = new Map(), listed = new Map(), typed = new Map(), saving = new Map();
+  // A typed price wins; with all three blank the list price applies again.
+  const rateOf = id => (rates.get(id)?.some(Boolean) ? rates.get(id) : listed.get(id)) || ["","",""];
+  // As billed: cache writes add their surcharge to new input.
+  const billed = row => counts(row).map((n, i) => i ? n : n + (row.extra || 0));
   let drawCosts = () => {};
   let active = "overview", period = 7, lastPage, selectedModel = "";
   const number = n => n.toLocaleString("en-US");
@@ -54,7 +58,7 @@ const { openUsage, drawUsage } = (() => {
     $("period").hidden = id === "limits";
     $("usage-export").hidden = id === "limits";
     $("usage-source").textContent = id === "limits" ? "Current provider reports. You are warned when a window drops under 10%."
-      : id === "costs" ? "Estimates only, not bills. Your prices are saved on this computer."
+      : id === "costs" ? "Estimates at API list prices, not your bill. Prices you change are saved on this computer."
       : "Local Claude Code and Codex logs · All projects · Includes today";
   }
   for (const [id,label] of Object.entries(tabs)) {
@@ -154,25 +158,39 @@ const { openUsage, drawUsage } = (() => {
     saving.set(id, setTimeout(() => send("usageRate", { model: id, input: values[0], cached: values[1], output: values[2] }), 400));
   }
 
-  function dailyCost(bars) {
+  const costOf = row => sum(price(billed(row), rateOf(key(row))));
+
+  function estimate(bars) {
     let unpriced = 0, priced = 0;
+    const models = new Map();
     const costs = bars.map(bar => sum(bar.rows.map(row => {
-      const amount = sum(price(counts(row), rates.get(key(row))));
-      if (!Number.isFinite(amount)) { unpriced += row.input + row.output; return 0; }
-      priced += row.input + row.output;
+      const amount = costOf(row), tokens = row.input + row.output;
+      const model = models.get(key(row)) || { row, tokens: 0, cost: 0 };
+      models.set(key(row), model);
+      model.tokens += tokens;
+      model.cost += amount;
+      if (!Number.isFinite(amount)) { unpriced += tokens; return 0; }
+      priced += tokens;
       return amount;
     })));
-    if (!priced) return [title("Daily cost"), note("Enter prices for a model above to chart what each day cost.")];
-    const peak = Math.max(...costs);
+    if (!priced) return [title("Estimated cost"), note("No price is known for these models. Enter one below.")];
+    const total = sum(costs), peak = Math.max(...costs);
+    const known = [...models].sort((a,b) => (b[1].cost || 0) - (a[1].cost || 0));
     const days = bars.map((bar, i) => {
       const text = bar.label + " · " + money(costs[i]);
       const column = el("i", { className: "cost" });
       column.style.height = (peak ? 100 * costs[i] / peak : 0) + "%";
       return el("div", { className: "day", role: "listitem", tabIndex: 0, ariaLabel: text, title: text }, column);
     });
-    return [el("h3", {}, "Daily cost", el("small", { textContent: money(sum(costs)) + " in " + period + " days" })),
+    return [title("Estimated cost"),
+      stats([[period + " days", money(total)], ["Daily average", money(total / period)], ["Today", money(costs.at(-1))]]),
+      title("Daily cost"),
       el("div", { className: "days", role: "list", ariaLabel: "Cost per day" }, ...days),
       el("p", { className: "axis" }, bars[0].label, el("span", { textContent: "Peak · " + money(peak) }), "Today"),
+      table(["Model", "Tokens", "In / cached / out per 1M", "Cost"], known.map(([id, m]) => [
+        agentName(m.row.agent) + " · " + modelName(m.row), number(m.tokens),
+        Number.isFinite(m.cost) ? rateOf(id).map(v => v ? "$" + v : "—").join(" / ") : "No price",
+        Number.isFinite(m.cost) ? money(m.cost) : "—"])),
       ...(unpriced ? [note(number(unpriced) + " tokens from models without prices are not included.")] : [])];
   }
 
@@ -187,12 +205,12 @@ const { openUsage, drawUsage } = (() => {
     const chart = el("div", { id: "cost-days" });
     const picker = el("div", {}, select);
     dropdown(select);
-    drawCosts = () => chart.replaceChildren(...(bars.length ? dailyCost(bars) : []));
+    drawCosts = () => chart.replaceChildren(...(bars.length ? estimate(bars) : []));
     function populate() {
       selectedModel = select.value;
       const model = models.find(m => key(m) === selectedModel);
-      const values = model?.values || [0,0,0];
-      const saved = rates.get(selectedModel) || ["","",""];
+      const values = model ? model.values.map((n,i) => i ? n : n + model.extra) : [0,0,0];
+      const saved = rateOf(selectedModel);
       const field = (label,value,step,oninput) => el("input", { type:"number", min:"0", step, value:String(value),
         ariaLabel:label, placeholder:"—", oninput });
       const tokens = names.map((name,i) => field(name + " tokens",typed.get(selectedModel)?.[i] ?? values[i],"1",
@@ -217,9 +235,9 @@ const { openUsage, drawUsage } = (() => {
         onclick:() => { typed.delete(selectedModel); tokens.forEach((t,i) => { t.value = String(values[i]); }); calculate(); } });
       form.replaceChildren(...["Category","Tokens","USD / 1M","Estimate"].map(textContent => el("small",{textContent})),
         ...names.flatMap((name,i) => [el("span",{},dot(colors[i]),name),tokens[i],prices[i],parts[i]]));
-      $("costs").replaceChildren(title("Cost calculator"),picker,
-        note("Enter your model’s prices per million tokens. Edit counts to try a scenario. Cache writes count as new input. Subscription fees are excluded."),
-        form,reset,result,chart);
+      $("costs").replaceChildren(chart,title("Change a price or try a scenario"),picker,
+        note("Prices are per million tokens. New input includes the surcharge for cache writes. Long-context and fast-mode rates, and subscription fees, are not counted."),
+        form,reset,result);
       calculate();
     }
     select.onchange = populate;
@@ -249,6 +267,7 @@ const { openUsage, drawUsage } = (() => {
   }
 
   function drawUsage(page) {
+    for (const p of page.prices || []) listed.set(key(p), [p.input, p.cached, p.output]);
     for (const rate of page.rates || []) if (!rates.has(rate.key)) rates.set(rate.key, [rate.input, rate.cached, rate.output]);
     if (page.days !== period) return;
     limits(page.accounts);
@@ -264,6 +283,7 @@ const { openUsage, drawUsage } = (() => {
       const id = key(row);
       if (!groups.has(id)) groups.set(id,{agent:row.agent,model:row.model,values:[0,0,0]});
       counts(row).forEach((n,i) => { groups.get(id).values[i] += n; });
+      groups.get(id).extra = (groups.get(id).extra || 0) + (row.extra || 0);
     }
     const models = [...groups.values()].sort((a,b) => sum(b.values) - sum(a.values));
     if (page.failed || !rows.length) {

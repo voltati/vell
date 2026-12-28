@@ -13,6 +13,35 @@ priv struct UsageRow {
     output: u64 = 0
     cached: u64 = 0
     project: str = ""
+    extra: u64 = 0
+}
+
+/// What a model costs per million tokens at the provider's own API.
+@derive(std.Json)
+priv struct ListPrice {
+    agent: str
+    model: str
+    input: str
+    cached: str
+    output: str
+}
+
+/// Standard short-context list prices in USD, read on 2026-12-28 from
+/// platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing.
+/// A model that is not here has no estimate until a price is typed.
+priv fn list_price(agent: str, model: str) -> Option<ListPrice> {
+    // Logs may add a release date to the name.
+    let at = try { model.find("-20")? } catch { std.NotFound { .. } => model.len() }
+    let name = model[0..at].clone()
+    let (input, cached, output) = match name {
+        "claude-opus-5-6" | "claude-opus-5-5" => ("4", "0.2", "20")
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => ("2", "0.1", "10")
+        "claude-haiku-5-5" => ("0.1", "0.01", "0.5")
+        "gpt-6.2-sol" => ("2", "0.1", "10")
+        "gpt-6.3-astra" => ("8", "0.4", "40")
+        _ => return .None
+    }
+    .Some(ListPrice { agent: agent.clone(), model: model.clone(), input: input, cached: cached, output: output })
 }
 
 /// The prices one model was given in the cost calculator, as typed, per million tokens.
@@ -72,6 +101,7 @@ priv struct UsagePage {
     bars: Vec<UsageBar> = []
     agents: Vec<UsageShare> = []
     rates: Vec<ModelRate> = []
+    prices: Vec<ListPrice> = []
 }
 
 /// What the sidebar and the conversation say about a chat's work.
@@ -201,10 +231,11 @@ priv fn add_usage(mut rows: Vec<UsageRow>, day: i64, agent: str, model: str, pro
             row.input += used.input
             row.output += used.output
             row.cached += used.cached
+            row.extra += used.extra
             return
         }
     }
-    rows.push(UsageRow { day: day, agent: agent.clone(), model: model.clone(), input: used.input, output: used.output, cached: used.cached, project: project.clone() })
+    rows.push(UsageRow { day: day, agent: agent.clone(), model: model.clone(), input: used.input, output: used.output, cached: used.cached, project: project.clone(), extra: used.extra })
 }
 
 priv fn local_day(epoch: u64, offset: i64) -> i64 { (epoch.to_i64() + offset) / 86400 }
@@ -356,6 +387,11 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
         UsageFigure { label: "Output", value: token_text(sum.output) }
     ]
     page.agents = shares_of(mut agents, whole)
+    let priced: Set<str> = Set.new()
+    for row in rows {
+        if !priced.insert("${row.agent} ${row.model}") { continue }
+        if list_price(row.agent, row.model) is .Some(price) { page.prices.push(price) }
+    }
 }
 
 priv fn antigravity_account(app: App) -> UsageAccount {

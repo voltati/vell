@@ -201,10 +201,14 @@ priv fn codex_turn_usage(usage: std.json.Cursor) -> TurnUsage {
 priv fn anthropic_turn_usage(usage: std.json.Cursor) -> Option<TurnUsage> {
     if (usage.get_field("input_tokens") ?? .None) is .None { return .None }
     let cached = json_u64_num(usage, "cache_read_input_tokens")
+    let written = json_u64_num(usage, "cache_creation_input_tokens")
+    // A 5-minute write costs 1.25x input, a 1-hour write 2x.
+    let hour = std.num.min(json_u64_num(field(usage, "cache_creation"), "ephemeral_1h_input_tokens"), written)
     .Some(TurnUsage {
-        input: json_u64_num(usage, "input_tokens") + cached + json_u64_num(usage, "cache_creation_input_tokens"),
+        input: json_u64_num(usage, "input_tokens") + cached + written,
         output: json_u64_num(usage, "output_tokens"),
-        cached: cached
+        cached: cached,
+        extra: hour + (written - hour) / 4
     })
 }
 

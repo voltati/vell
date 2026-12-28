@@ -120,6 +120,8 @@ priv struct TurnUsage {
     input: u64 = 0
     output: u64 = 0
     cached: u64 = 0
+    /// Cache writes cost more than input: the surcharge, counted as further input tokens.
+    extra: u64 = 0
 }
 
 priv fn added_usage(before: TurnUsage, after: TurnUsage) -> TurnUsage {

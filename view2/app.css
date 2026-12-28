@@ -491,6 +491,7 @@ dialog::backdrop { background: var(--veil); }
 #usage .bar i { display: block; height: 100%; border-radius: inherit; background: var(--text); }
 #usage .bar.low i { background: var(--red); }
 #usage .days i.cost { background: var(--accent); }
+#cost-days table { margin: .9rem 0 1.25rem; }
 #usage .bar.u-stack { display: flex; }
 #usage .bar.u-stack i { border-radius: 0; }
 #cost-days h3 { margin-top: 1.25rem; }

@@ -1286,6 +1286,21 @@ test "a working step is said in plain words, never as a command or its output" {
     assert project.messages[0].step == "Running a command" && project.messages[1].step.is_empty()
 }
 
+test "estimates know list prices and what cache writes cost extra" {
+    let raw = "{\"input_tokens\":10,\"output_tokens\":5,\"cache_creation_input_tokens\":500,\"cache_creation\":{\"ephemeral_1h_input_tokens\":100}}"
+    let used = anthropic_turn_usage(std.json.Cursor.new(std.bytes.of_str(raw))) ?? TurnUsage {}
+    assert used.input == 510 && used.extra == 200
+    assert (list_price("claude", "claude-opus-5-6") ?? ListPrice { agent: "", model: "", input: "", cached: "", output: "" }).output == "20"
+    assert list_price("claude", "claude-haiku-5-5-20260101").is_some()
+    assert list_price("claude", "claude-opus-9").is_none()
+    let rows: Vec<UsageRow> = []
+    add_usage(mut rows, 10, "codex", "gpt-6.2-sol", "/w", used)
+    add_usage(mut rows, 10, "codex", "gpt-6.2-sol", "/w", used)
+    let page = UsagePage { days: 7 }
+    usage_tokens(mut page, rows, 10)
+    assert rows[0].extra == 400 && page.prices.len() == 1 && page.prices[0].input == "2"
+}
+
 test "the usage gauge shows the tightest limit and explains all of them" {
     let account = UsageAccount { agent: "codex" }
     assert usage_gauge(account).left == -1
