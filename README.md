@@ -89,6 +89,8 @@ export BLOOD="$(command -v blood)"
 open "$HOME/Applications/Vell.app"
 ```
 
+To update an installed Vell, choose **Settings → General → Check for updates**, or run `./macos/update.sh` in the checkout. Both pull the latest commits, rebuild and replace the app; the old one goes to the Trash. Keep the checkout where it is.
+
 The build creates a locally signed app and leaves Homebrew libraries in place. To run it on a Mac without Homebrew, build with `BUNDLE_LIBS=1 ./macos/build.sh view2`, which copies the libraries into the app. That app needs the macOS version the libraries were built for (the build prints it), because Homebrew builds them for the Mac you are on. It is not notarized, so another Mac asks before opening it. It stops if the destination already exists. To test an update alongside the installed bundle, build into a temporary directory with `DESTDIR="$(mktemp -d)" ./macos/build.sh view2`. Quit the running copy before opening another against the same workspace.
 
 <details>

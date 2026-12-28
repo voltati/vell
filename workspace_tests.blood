@@ -1432,6 +1432,18 @@ test "only a GitHub token reaches gh, and a signed-out answer is not an error" {
     assert github_status_of("", "127").error.contains("not installed")
 }
 
+test "the updater reads the build stamp and says what a check found" {
+    let commit = "0123456789abcdef0123456789abcdef01234567"
+    assert update_source("$commit\n/Users/me/vell\n").is_some()
+    for bad in ["", commit, "abc\n/Users/me/vell", "$commit\nrelative/path"] {
+        assert update_source(bad).is_none()
+    }
+    assert update_checked("", "0").state == "current"
+    assert update_checked("fix: one thing\n", "0").text == "1 new change. Latest: fix: one thing"
+    assert update_checked("b\na\n", "0").text == "2 new changes. Latest: b"
+    assert update_checked("fatal: no network", "128").text.contains("no network")
+}
+
 test "clone output separates progress from what explains a failure" {
     let (progress, said) = clone_output("Cloning into 'atlas'...\rReceiving objects:  10%\rReceiving objects:  42%\nfatal: early EOF\n")
     assert progress == "Receiving objects:  42%"

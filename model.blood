@@ -493,6 +493,8 @@ priv struct App {
     cloning: str = ""
     clone_log: str = ""
     clone_cancelled: bool = false
+    update_step: str = ""
+    update_log: str = ""
     issue_buffer: str = ""
     issue_run: u64 = 0
     pull_buffer: str = ""

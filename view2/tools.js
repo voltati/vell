@@ -106,6 +106,19 @@ $("github-disconnect").onclick = async () => {
     send("githubDisconnect");
   }
 };
+/* Settings → General → Updates. Only an app built from a checkout offers it. */
+let update = { state: "none" };
+function drawUpdate(next) {
+  update = next;
+  $("update-row").hidden = update.state === "none";
+  $("update-text").textContent = update.text;
+  $("update-button").textContent = { checking: "Checking…", available: "Update", installing: "Updating…", done: "Quit Vell" }[update.state] || "Check for updates";
+  $("update-button").disabled = update.state === "checking" || update.state === "installing";
+}
+$("update-button").onclick = () => {
+  if (update.state === "done") $("quit").click();
+  else send(update.state === "available" ? "updateInstall" : "updateCheck");
+};
 $("repo-refresh").onclick = loadRepos;
 $("repo-find").oninput = drawRepos;
 
@@ -303,6 +316,7 @@ function showTab(next) {
   for (const page of $("settings").querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== next;
   if (next === "providers") checkAgents();
   if (next === "github") checkGithub();
+  if (next === "general") send("updateState");
   const doc = Boolean(hints[next]);
   $("tab-doc").hidden = !doc;
   $("designs").hidden = next !== "design";

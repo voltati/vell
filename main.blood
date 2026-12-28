@@ -147,6 +147,9 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "alertRead" => mark_alert_read(mut app, key, data == "all")
         "alertDelete" => delete_assistant_alert(mut app, key, data == "all")
         "agentStatus" => check_agents(mut app)
+        "updateState" => show_update(app)
+        "updateCheck" => check_update(mut app)
+        "updateInstall" => install_update(mut app)
         "githubRepos" => list_repos(mut app)
         "githubStatus" => check_github(mut app)
         "githubConnect" => connect_github(mut app, data)
@@ -1034,6 +1037,10 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     if kind == "notify" { return }
     if kind == "ghauth" {
         auth_event(mut app, path, op, data)
+        return
+    }
+    if kind == "update" {
+        update_event(mut app, path, op, data)
         return
     }
     if kind == "repos" {

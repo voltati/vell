@@ -611,6 +611,7 @@ window.receive = message => {
     case "work": setWorks(data()); break;
     case "usage": drawUsage(data()); break;
     case "agentStatus": agentStates.set(message.key, message.data); drawBuiltins(); break;
+    case "update": drawUpdate(data()); break;
     case "githubRepos": repoPage = data(); drawRepos(); break;
     case "githubStatus": githubAccount = data(); drawGithub(); break;
     case "githubClone": cloned(message.key, message.data); break;
