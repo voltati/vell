@@ -407,15 +407,34 @@ async function smoke() {
   type("Read @adde");
   await wait(() => suggestions.some(s => s.file === "added.txt"), "@ did not find a file the agent added");
   type("");
-  openWorkspaceFiles();
+  const remoteImage = inline(el("p"), "![External](https://example.org/test.png)");
+  check(!remoteImage.querySelector("img, button"), "External image became active");
+  const sample = inline(el("p"), "![Preview](preview.png)");
+  sample.querySelector("button").click();
+  await wait(() => $("file-image").querySelector("img")?.naturalWidth, "Project image did not load");
+  check($("file-save").disabled && $("file-body").hidden, "Image was editable");
+  const previewUrl = $("file-image").querySelector("img").src;
+  $("file-image").querySelector("button").click();
+  check(document.querySelector(".image-viewer[open]"), "Image viewer did not open");
+  document.querySelector(".image-viewer button").click();
   $("file-filter").value = "ADDE";
   $("file-filter").dispatchEvent(new Event("input"));
   await wait(() => $("file-list").textContent === "added.txt", "The file filter shows " + $("file-list").textContent);
+  $("file-list").firstChild.click();
+  await wait(() => !$("file-body").disabled && !$("file-body").hidden && $("file-image").hidden, "Text editor did not return");
   $("file-filter").value = "";
   $("file-filter").dispatchEvent(new Event("input"));
   await wait(() => $("file-list").children.length > 1, "Clearing the file filter did not bring the list back");
   $("file-close").click();
   await wait(() => !$("workspace-files").open, "The files did not close");
+  files.set(model.selected, [{ name: "preview.png", image: { data_url: previewUrl } }]);
+  drawChips();
+  await wait(() => $("chips").querySelector("img")?.naturalWidth, "Missing attachment thumbnail");
+  $("chips").querySelector(".image-preview").click();
+  check(document.querySelector(".image-viewer[open]") && files.get(model.selected).length === 1, "Preview removed attachment");
+  document.querySelector(".image-viewer[open] button").click();
+  $("chips").querySelector("button:not(.image-preview)").click();
+  check($("chips").hidden, "Attachment was not removed");
 
   // Skills can be hidden and brought back
   $("open-skills").click();
@@ -781,6 +800,9 @@ async function smoke() {
     {chat:a, agent:"codex", model:"demo", input:1000000, cached:0, output:0, running:true},
     {chat:a, agent:"codex", model:"unknown", input:123, cached:0, output:0, running:false}
   ]});
+  for (const cell of $("live-costs").querySelectorAll("tr > :nth-last-child(-n+3)")) {
+    check(getComputedStyle(cell).whiteSpace === "nowrap", "Live values can wrap");
+  }
   check($("live-costs").textContent.includes("$1.00") && $("live-costs").textContent.includes("Unpriced tokens123"), "Live pricing failed");
   $("usage-close").click();
   const priorAgent = chat().provider, priorRoot = chat().root;

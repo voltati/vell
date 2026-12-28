@@ -583,11 +583,28 @@ function saveDraft() {
   drafts.set(shown, $("input").value);
   send("chatView", { key: shown, draft: $("input").value });
 }
+function imageButton(src, name) {
+  const button = el("button", { type: "button", className: "image-preview", ariaLabel: "Enlarge " + name },
+    el("img", { alt: name, src }));
+  button.onclick = () => {
+    const viewer = el("dialog", { className: "image-viewer", ariaLabel: name },
+      el("button", { className: "only", ariaLabel: "Close image", onclick: () => viewer.close() }, svg("close")),
+      el("img", { alt: name, src }));
+    viewer.onclose = () => viewer.remove();
+    viewer.onclick = event => { if (event.target === viewer) viewer.close(); };
+    document.body.append(viewer);
+    viewer.showModal();
+  };
+  return button;
+}
 function drawChips() {
   const list = files.get(model.selected) || [];
   $("chips").hidden = !list.length;
-  $("chips").replaceChildren(...list.map(file => el("button", { type: "button", textContent: file.name, ariaLabel: `Remove ${file.name}`,
-    onclick: () => { files.set(model.selected, list.filter(other => other !== file)); drawChips(); $("input").focus(); } }, svg("close"))));
+  $("chips").replaceChildren(...list.map(file => {
+    const remove = el("button", { type: "button", textContent: file.name, ariaLabel: `Remove ${file.name}`,
+    onclick: () => { files.set(model.selected, list.filter(other => other !== file)); drawChips(); $("input").focus(); } }, svg("close"));
+    return file.image ? el("span", {}, imageButton(file.image.data_url, file.name), remove) : remove;
+  }));
 }
 const readUrl = blob => new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = fail; r.readAsDataURL(blob); });
 async function shrink(file) {

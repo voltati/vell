@@ -658,7 +658,7 @@ window.receive = message => {
     case "notes": drawNotes(message.key, data()); break;
     case "sshStatus": showSSHStatus(message.key, message.data); break;
     case "files": case "filesFiltered": if (here && $("workspace-files").open) drawWorkspaceFiles(data()); break;
-    case "fileLoaded": case "fileSaved": case "fileError": receiveFile(message); break;
+    case "fileImage": case "fileLoaded": case "fileSaved": case "fileError": receiveFile(message); break;
     case "state": takeState(fillState(data(), message.tab)); break;
     case "prefs":
       model.prefs = data();

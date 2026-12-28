@@ -348,7 +348,13 @@ $("ssh-retry").onclick = () => send("sshReconnect");
 $("ssh-close").onclick = () => send("quit");
 
 let editor = null;
+function clearFileImage() {
+  $("file-image").replaceChildren();
+  $("file-image").hidden = true;
+  $("file-body").hidden = false;
+}
 function openWorkspaceFiles(path = "", line = 0) {
+  clearFileImage();
   editor = { key: model.selected, path: "", expected: "", pending: false, jump: line };
   $("file-path").textContent = chat().root;
   $("file-filter").value = $("file-body").value = $("file-result").textContent = "";
@@ -361,7 +367,7 @@ function openWorkspaceFiles(path = "", line = 0) {
     editor.path = path;
     editor.pending = true;
     $("file-path").textContent = path;
-    act("workspaceRead", { path });
+    act("workspaceRead", { path, preview: true });
   }
 }
 function dirtyFile() {
@@ -372,7 +378,7 @@ async function leaveFile() {
   return !dirtyFile() || await ask({ title: "Discard unsaved changes?", text: editor.path, action: "Discard", danger: true });
 }
 $("file-close").onclick = async () => {
-  if (await leaveFile()) { $("workspace-files").close(); editor = null; }
+  if (await leaveFile()) { $("workspace-files").close(); clearFileImage(); editor = null; }
 };
 $("workspace-files").oncancel = event => { event.preventDefault(); $("file-close").click(); };
 // The engine filters, because it only sends the first part of a long list.
@@ -384,13 +390,14 @@ $("file-filter").oninput = () => {
 function drawWorkspaceFiles(paths) {
   $("file-list").replaceChildren(...paths.map(path => el("button", { textContent: path, onclick: async () => {
     if (!await leaveFile()) return;
+    clearFileImage();
     editor.path = path;
     editor.pending = true;
     $("file-body").disabled = $("file-save").disabled = true;
     $("file-body").value = "";
     $("file-path").textContent = path;
     $("file-result").textContent = "Loading…";
-    send("workspaceRead", { chat: editor.key, path });
+    send("workspaceRead", { chat: editor.key, path, preview: true });
   }})));
   if (!paths.length) $("file-list").textContent = "No matching files.";
 }
@@ -410,6 +417,21 @@ function receiveFile(message) {
   if (message.kind === "fileError") {
     $("file-result").textContent = message.data;
     $("file-save").disabled = !dirtyFile();
+    return;
+  }
+  if (message.kind === "fileImage") {
+    $("file-body").hidden = true;
+    $("file-image").hidden = false;
+    $("file-result").textContent = "";
+    const preview = imageButton(message.data, message.tab);
+    const img = preview.firstChild;
+    img.onload = () => {
+      if (img.isConnected) $("file-result").textContent = img.naturalWidth + " × " + img.naturalHeight + " px";
+    };
+    img.onerror = () => {
+      if (img.isConnected) $("file-image").textContent = "Cannot decode this image.";
+    };
+    $("file-image").replaceChildren(preview);
     return;
   }
   editor.expected = $("file-body").value = message.data;

@@ -53,6 +53,7 @@ for project in a b; do
     folder="$scratch/$project"
     printf 'Original behavior.\n' > "$folder/main.txt"
     printf 'Old file that will be removed.\n' > "$folder/removed.txt"
+    cp "$root/view/icon-180.png" "$folder/preview.png"
     git -C "$folder" init -q
     git -C "$folder" config user.name Fixture
     git -C "$folder" config user.email fixture@example.invalid

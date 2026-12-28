@@ -466,10 +466,10 @@ dialog::backdrop { background: var(--veil); }
 #period { border-radius: var(--radius); background: var(--hover); padding: 2px; }
 #period button { height: 1.65rem; font-size: .8125rem; color: var(--muted); }
 #period button[aria-pressed=true] { background: var(--on); color: var(--text); }
-#usage-nav { padding: 0 1rem; overflow-x: auto; flex: none; border-bottom: 1px solid var(--line); gap: .55rem; }
-#usage-nav button { height: 2.45rem; color: var(--muted); padding: 0 .35rem; border-radius: 0; border-bottom: 2px solid transparent; }
-#usage-nav button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; border-radius: .25rem; }
-#usage-nav button[aria-selected=true] { color: var(--text); border-color: currentColor; }
+#usage-nav { padding: .25rem 1rem .5rem; overflow-x: auto; flex: none; border-bottom: 1px solid var(--line); gap: .25rem; }
+#usage-nav button { height: 2rem; color: var(--muted); padding: 0 .6rem; scale: none; }
+#usage-nav button:hover { color: var(--text); background: transparent; }
+#usage-nav button[aria-selected=true] { color: var(--text); background: var(--on); }
 #tokens { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 1.25rem 1.35rem; }
 #usage dl { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .65rem; margin: 0; }
 #usage dl > div { background: var(--hover); border: var(--frame-width) solid var(--line); border-radius: var(--radius); padding: .7rem; }
@@ -488,6 +488,9 @@ dialog::backdrop { background: var(--veil); }
 #usage .dot { display: inline-block; width: .56rem; height: .56rem; border-radius: 3px; margin-right: .4rem; }
 #usage table { width: 100%; border-collapse: collapse; }
 #usage :is(th,td) { padding: .48rem .2rem; border-bottom: 1px solid var(--line); text-align: right; overflow-wrap: anywhere; }
+#live-costs { overflow-x: auto; }
+#live-costs table { min-width: 39rem; }
+#usage #live-costs :is(th,td):nth-last-child(-n+3) { white-space: nowrap; width: 1%; padding-inline: .5rem; }
 #usage th { font-weight: 500; color: var(--muted); }
 #usage :is(th,td):first-child { text-align: left; }
 #tokens h3:not(:first-child) { margin-top: 1.25rem; }
@@ -555,7 +558,11 @@ body.no-side #main, #side[hidden] + #main { border-left: 0; }
 :root { --pop-in: .16s cubic-bezier(.2, .9, .25, 1.15); }
 .menu, dialog[open] { animation: drop var(--pop-in); }
 .menu.over, #picker, #effort-pop, #meter-more, #suggest, #approval, #limit { animation: rise var(--pop-in); }
+/* Keep modal surfaces stationary during WebKit hover repaints. */
 dialog[open]::backdrop { animation: fade .16s ease-out; }
+#usage[open], #usage[open]::backdrop { animation: none; }
+#usage { box-shadow: none; }
+#usage button:active { scale: none; }
 #side { animation: from-left var(--pop-in); }
 #rpanel { animation: from-right var(--pop-in); }
 #notice { animation: drop var(--pop-in); }
@@ -852,6 +859,13 @@ svg.logo { fill: currentColor; stroke: none; fill-rule: evenodd; }
 #workspace-files { width: min(58rem, 94vw); }
 #file-list { display: grid; overflow: auto; max-height: 16vh; }
 #file-list button { text-align: left; }
+#chips > span { display: flex; align-items: center; gap: var(--s2); max-width: 100%; }
+#chips .image-preview, #file-image .image-preview { padding: 0; overflow: hidden; cursor: zoom-in; }
+#chips .image-preview { width: 3rem; height: 3rem; flex: none; }
+.image-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+#file-image .image-preview { width: 100%; height: 36vh; }
+.image-viewer img { display: block; width: 90vw; height: 86vh; object-fit: contain; }
+.image-viewer button { position: absolute; top: var(--s4); right: var(--s4); background: var(--pop); }
 #file-body { height: 36vh; font: .9375rem/1.5 var(--mono); white-space: pre; overflow: auto; }
 #file-path, #ssh-message, #file-result { overflow-wrap: anywhere; }
 #file-result { margin-right: auto; font-size: .875rem; }

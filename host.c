@@ -1003,6 +1003,40 @@ void bw_stop(const char *key, size_t length) {
     }
 }
 
+// Walk the resolved project path without following links if a directory changes.
+int64_t bw_image_data(const char *path, size_t length, char *out, size_t capacity) {
+    g_autofree char *full = copy_text(path, length);
+    if (*full != '/' || strlen(full) != length) return -1;
+    g_auto(GStrv) parts = g_strsplit(full + 1, "/", -1);
+    int fd = open("/", O_DIRECTORY | O_CLOEXEC);
+    for (size_t i = 0; fd >= 0 && parts[i]; i++) {
+        const char *name = parts[i];
+        if (!*name || !strcmp(name, "..") || !strcmp(name, ".git")) { close(fd); return -1; }
+        int next = openat(fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC |
+                          (parts[i+1] ? O_DIRECTORY : 0));
+        close(fd);
+        fd = next;
+    }
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size > 8 * 1024 * 1024 || 4 * (((size_t)st.st_size + 2) / 3) + 1 > capacity) {
+        close(fd);
+        return -1;
+    }
+    g_autofree guchar *bytes = g_malloc(st.st_size);
+    size_t used = 0;
+    while (used < (size_t)st.st_size) {
+        ssize_t n = read(fd, bytes + used, st.st_size - used);
+        if (n <= 0) { close(fd); return -1; }
+        used += n;
+    }
+    close(fd);
+    int state = 0, save = 0;
+    size_t written = g_base64_encode_step(bytes, used, FALSE, out, &state, &save);
+    return written + g_base64_encode_close(FALSE, out + written, &state, &save);
+}
+
 int64_t bw_resolve(const char *path, size_t length, char *out, size_t capacity) {
     g_autofree char *name = copy_text(path, length);
     if (strlen(name) != length) return -1;

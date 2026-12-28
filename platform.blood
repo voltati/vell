@@ -11,6 +11,7 @@ priv extern service Desktop {
     fn write(key: [u8], data: [u8]) -> i32 = "bw_write"
     fn resize(key: [u8], rows: i32, cols: i32) = "bw_resize"
     fn stop(key: [u8]) = "bw_stop"
+    fn image_data(path: [u8], mut output: [u8]) -> i64 = "bw_image_data"
     fn resolve(path: [u8], mut output: [u8]) -> i64 = "bw_resolve"
     fn restore(root: [u8], path: [u8], expected: [u8], original: [u8], mode: i32) -> i32 = "bw_restore"
     fn kind(path: [u8]) -> i32 = "bw_kind"

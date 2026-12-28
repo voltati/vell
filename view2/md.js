@@ -7,14 +7,23 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const inlineRe = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+const inlineRe = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|!?\[([^\]\n]*)\]\(([^)\s]+)\)/g;
 function inline(parent, text) {
   let last = 0;
   for (const m of text.matchAll(inlineRe)) {
     parent.append(text.slice(last, m.index));
     if (m[1] !== undefined) parent.append(el("code", { textContent: m[1] }));
     else if (m[2] !== undefined) parent.append(inline(el("strong"), m[2]));
-    else parent.append(inline(el("span", { className: "link", title: m[4] }), m[3]));
+    else {
+      let path = m[4];
+      try { path = decodeURIComponent(path); } catch {}
+      const root = chat()?.root + "/";
+      if (path.startsWith(root)) path = path.slice(root.length);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(path) && !/^(?:\/|[a-z]+:)/i.test(path) && !path.split("/").includes("..")) {
+        parent.append(el("button", { type: "button", className: "link", title: path,
+          textContent: m[3] || path, onclick: () => openWorkspaceFiles(path.replace(/^\.\//, "")) }));
+      } else parent.append(inline(el("span", { className: "link", title: m[4] }), m[3] || m[4]));
+    }
     last = m.index + m[0].length;
   }
   parent.append(text.slice(last));
