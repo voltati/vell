@@ -613,7 +613,7 @@ async function smoke() {
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   check(!root.hasAttribute("data-keys"), "A click did not turn the focus ring off");
   $("period").lastElementChild.click();
-  await wait(() => $("tokens").querySelectorAll(".day").length === 30, "Thirty days did not show");
+  await wait(() => $("overview").querySelectorAll(".day").length === 30, "Thirty days did not show: " + $("overview").textContent);
   $("usage-close").click();
 
   // Settings
