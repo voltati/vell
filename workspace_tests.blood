@@ -1146,6 +1146,7 @@ test "usage counts every reply once and groups it by local day" {
     usage_tokens(mut page, rows, today)
     assert page.bars.len() == 7
     assert page.bars[6].label == "Dec 27" && page.bars[5].parts[0].share == 100
+    assert page.bars[5].rows[0].input == 250 && page.bars[5].rows[0].cached == 50
     assert page.figures[0].value == "405"
     assert page.agents[0].agent == "codex" && page.agents[0].share == 74
     let quiet = UsagePage { days: 7 }

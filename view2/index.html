@@ -13,6 +13,7 @@
   <script defer src="icons.js"></script>
   <script defer src="menu.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="usage.js"></script>
   <script defer src="panels.js"></script>
   <script defer src="workflows.js"></script>
   <script defer src="tools.js"></script>
@@ -205,11 +206,21 @@
     <div id="palette-list" role="listbox" aria-label="Results"></div>
   </dialog>
   <dialog id="usage" aria-labelledby="usage-title">
-    <header><h2 id="usage-title">Usage</h2><button type="button" id="usage-close" class="only" data-icon="close" aria-label="Close usage" title="Close usage"></button></header>
-    <div id="limits"></div>
-    <div class="line"><h3>Tokens</h3><div id="period" role="group" aria-label="Period"><button type="button" data-days="7">7 days</button><button type="button" data-days="30">30 days</button></div></div>
-    <div id="tokens"></div>
-    <p class="foot">Read from the logs Claude Code and Codex keep on this computer.</p>
+    <header>
+      <h2 id="usage-title">Usage</h2>
+      <div id="period" role="group" aria-label="Period"><button type="button" data-days="7">7 days</button><button type="button" data-days="30">30 days</button></div>
+      <button type="button" class="only" id="usage-refresh" data-icon="refresh" aria-label="Refresh usage" title="Refresh usage"></button>
+      <button type="button" id="usage-close" class="only" data-icon="close" aria-label="Close usage" title="Close usage"></button>
+    </header>
+    <div id="usage-nav" role="tablist" aria-label="Usage reports"></div>
+    <div id="tokens">
+      <section id="overview"></section>
+      <section id="activity" hidden></section>
+      <section id="model-usage" hidden></section>
+      <section id="costs" hidden></section>
+      <section id="limits" hidden></section>
+    </div>
+    <p id="usage-source" class="foot"></p>
   </dialog>
   <dialog id="issues" class="sheet" aria-labelledby="issues-title">
     <header><h2 id="issues-title">Issues</h2><button type="button" id="issues-new" class="outline">New issue</button><button type="button" class="only" data-icon="close" data-close aria-label="Close issues"></button></header>

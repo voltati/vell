@@ -409,45 +409,6 @@ function outside(node, event) {
   return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
 }
 
-/* Usage: usage.blood counts and words everything, this only draws. After T3 Code's usage page (MIT, vendor/t3code-LICENSE). */
-let period = 7;
-const askUsage = (more = {}) => send("usagePage", { days: period, ...more });
-function openUsage() { if (!$("usage").open) $("usage").showModal(); askUsage(); }
-const dot = agent => el("i", { className: "dot " + agent });
-function drawUsage(page) {
-  period = page.days;
-  for (const button of $("period").children) button.setAttribute("aria-pressed", String(Number(button.dataset.days) === period));
-  $("limits").replaceChildren(...page.accounts.map(account => el("section", {},
-    el("h3", {}, agentName(account.agent), el("small", { textContent: [account.plan, account.note].filter(Boolean).join(", ") })),
-    ...account.limits.map(limit => {
-      const bar = el("div", { className: limit.left <= 10 ? "bar low" : "bar" }, el("i"));
-      bar.firstChild.style.width = limit.left + "%";
-      if (limit.time_left >= 0) { const tick = el("b"); tick.style.left = limit.time_left + "%"; bar.append(tick); }
-      const pace = limit.time_left < 0 ? "" : `The line marks even use: ${limit.time_left}% of the time is left.${limit.fast ? " You are ahead of it." : ""}`;
-      return el("div", { className: "limit", title: pace }, el("span", { textContent: limit.label }), bar, el("span", { textContent: `${limit.left}% left` }), el("small", { textContent: limit.resets }));
-    }))));
-  const note = page.loading && !page.bars.length ? "Reading the logs" : page.failed ? "The logs could not be read." : !page.bars.length ? "Nothing used in this period." : "";
-  if (note) { $("tokens").replaceChildren(el("p", { textContent: note })); return; }
-  const say = (day, bar) => `${day}: ${bar.total}${bar.parts.length > 1 ? ` (${bar.parts.map(p => `${agentName(p.agent)} ${p.tokens}`).join(", ")})` : ""}`;
-  $("tokens").replaceChildren(
-    el("dl", {}, ...page.figures.map(f => el("div", {}, el("dt", { textContent: f.label }), el("dd", { textContent: f.value })))),
-    el("div", { className: "days", role: "list", ariaLabel: "Tokens per day" }, ...page.bars.map(bar => {
-      const day = el("div", { className: "day", role: "listitem", tabIndex: 0, ariaLabel: say(bar.label, bar) }, ...bar.parts.map(part => {
-        const node = el("i", { className: part.agent });
-        node.style.height = part.share + "%";
-        return node;
-      }).reverse());
-      day.onmouseenter = day.onfocus = () => { $("tokens").querySelector(".said").textContent = say(bar.label, bar); };
-      return day;
-    })),
-    el("p", { className: "axis" }, el("span", { textContent: page.bars[0].label }), el("span", { className: "said" }), el("span", { textContent: "Today" })),
-    el("ul", { className: "legend" }, ...page.agents.map(row => el("li", {}, dot(row.agent), agentName(row.agent), el("small", { textContent: `${row.tokens}, ${row.share}%` })))),
-    el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Model" }), el("th", { textContent: "Tokens" }), el("th", { textContent: "Share" }))),
-      el("tbody", {}, ...page.models.map(row => el("tr", {}, el("td", {}, dot(row.agent), row.label || "Unknown"), el("td", { textContent: row.tokens }), el("td", { textContent: row.share ? row.share + "%" : "under 1%" }))))));
-}
-for (const button of $("period").children) button.onclick = () => { period = Number(button.dataset.days); askUsage(); };
-$("usage-close").onclick = () => $("usage").close();
-
 function shortcutHint(hint) {
   return document.documentElement.classList.contains("mac-window") && hint === "Ctrl N" ? "⌘ N" : hint;
 }

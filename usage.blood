@@ -45,6 +45,7 @@ priv struct UsageBar {
     label: str
     total: str
     parts: Vec<UsageShare> = []
+    rows: Vec<UsageRow> = []
 }
 
 @derive(std.Json)
@@ -297,6 +298,7 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
     for day in first..today + 1 {
         let total: u64 = 0
         let bar = UsageBar { label: day_label(day), total: "" }
+        for row in rows { if row.day == day { bar.rows.push(row.clone()) } }
         // Fixed order, so an agent keeps its place in every bar.
         for agent in ["claude", "codex"] {
             let tokens: u64 = 0

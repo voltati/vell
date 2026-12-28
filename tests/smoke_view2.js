@@ -587,6 +587,23 @@ async function smoke() {
   await wait(() => $("tokens").querySelectorAll(".day").length === 7, "Seven days did not show: " + $("tokens").textContent);
   check($("tokens").querySelector("dd").textContent === "1.5K" && $("tokens").querySelector("tbody").textContent.includes("fixture-opus"), "Wrong totals: " + $("tokens").textContent);
   await wait(() => $("limits").querySelectorAll(".limit").length > 0 && !$("limits").textContent.includes("checking"), "No limits: " + $("limits").textContent);
+  const closeBox = $("usage-close").getBoundingClientRect();
+  const closeGlyph = $("usage-close").querySelector("svg").getBoundingClientRect();
+  check(Math.abs(closeBox.y + closeBox.height / 2 - closeGlyph.y - closeGlyph.height / 2) < 1, "Usage close icon is off center");
+  $("tab-activity").click();
+  check($("activity").innerText.includes("800"), "Missing cache reads");
+  $("tab-model-usage").click();
+  check($("model-usage").innerText.includes("fixture-opus"), "Model breakdown missing");
+  $("tab-costs").click();
+  const fields = $("costs").querySelectorAll("input");
+  for (const [i, price] of [[1, 2], [3, 0.5], [5, 10]]) {
+    fields[i].value = price;
+    fields[i].dispatchEvent(new Event("input"));
+  }
+  check($("costs").querySelector("dd")?.textContent === "$0.0058", "Incorrect cost estimate");
+  $("tab-limits").click();
+  check(!$("limits").hidden && !$("limits").querySelector(".bar b"), "Limits panel or meter failed");
+  $("tab-overview").click();
   $("period").lastElementChild.click();
   await wait(() => $("tokens").querySelectorAll(".day").length === 30, "Thirty days did not show");
   $("usage-close").click();
