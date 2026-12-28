@@ -478,6 +478,10 @@ priv struct App {
     notes_dir: str = ""
     notes_run: u64 = 0
     notes_busy: bool = false
+    repo_buffer: str = ""
+    repo_run: u64 = 0
+    cloning: str = ""
+    clone_log: str = ""
     issue_buffer: str = ""
     issue_run: u64 = 0
     pull_buffer: str = ""

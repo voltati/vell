@@ -818,7 +818,7 @@ $("hello-project").onclick = event => chooseProject(event);
 function chooseProject(event) {
   const here = idOf(homeOf(chat()));
   menu(event.currentTarget, [...sidebarProjects().map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
-    null, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }], { name: "Projects" });
+    null, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }, { label: "Import from GitHub", run: () => openGithub() }], { name: "Projects" });
 }
 for (const id of ["agent", "model"]) dropdown($(id));
 dropdown($("access"), { up: true, end: true });

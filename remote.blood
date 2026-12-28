@@ -218,3 +218,129 @@ priv fn remote_action(mut app: App, index: u64, op: str, data: str, request: std
         _ => {}
     }
 }
+
+// Importing work from GitHub: list the signed-in account's repositories and clone one.
+
+@derive(std.Json)
+priv struct RepoRow {
+    name: str
+    description: str = ""
+    private: bool = false
+}
+
+@derive(std.Json)
+priv struct RepoPage {
+    error: str = ""
+    rows: Vec<RepoRow> = []
+}
+
+/// Why gh failed, in words a person can act on.
+priv fn gh_trouble(output: str, status: str) -> str {
+    let text = output.trim()
+    if status == "127" { return "GitHub's command line tool gh is not installed." }
+    if status == "124" { return "GitHub took too long to answer." }
+    if text.contains("auth login") { return "Sign in to GitHub first: run gh auth login in the terminal." }
+    if text.is_empty() { "GitHub did not answer." } else { excerpt(text, 300) }
+}
+
+priv fn repo_page(output: str, status: str) -> RepoPage {
+    if status != "0" { return RepoPage { error: gh_trouble(output, status) } }
+    let page = RepoPage {}
+    let list = std.json.Cursor.new(std.bytes.of_str(output))
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let row = RepoRow { name: property(item, "full_name"), description: excerpt(property(item, "description"), 200), private: raw_json(field(item, "private")) == "true" }
+        if repo_folder(row.name).is_some() { page.rows.push(move row) }
+    }
+    move page
+}
+
+/// The folder a clone of "owner/name" goes in. None for anything else, so a name
+/// can never be read as a path or an option.
+priv fn repo_folder(repo: str) -> Option<str> {
+    let parts = try { std.text.split_once(repo, "/")? } catch { std.NotFound { .. } => return .None }
+    let owner = parts.before
+    let name = parts.after
+    if owner.is_empty() || owner.starts_with("-") || owner.contains(".") || name.is_empty() || name == "." || name == ".." || name.starts_with("-") { return .None }
+    for part in [owner.clone(), name.clone()] {
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46) { return .None }
+        }
+    }
+    .Some(name.clone())
+}
+
+/// Whether a folder already holds a clone of this repository.
+priv fn clones(path: str, repo: str) -> bool needs { std.sys.Process } {
+    let .Some(out) = capture(path, "git", ["remote", "get-url", "origin"]) else { return false }
+    let url = out.stdout.trim().lower()
+    let wanted = repo.lower()
+    url.ends_with("/$wanted") || url.ends_with(":$wanted") || url.ends_with("/$wanted.git") || url.ends_with(":$wanted.git")
+}
+
+priv fn list_repos(mut app: App) needs { Desktop } {
+    app.repo_buffer = ""
+    app.history_seq += 1
+    app.repo_run = app.history_seq
+    let key = "repos:${app.repo_run}"
+    if spawn(key, app.state_root, "log", ["timeout", "30s", "gh", "api", "user/repos?per_page=100&sort=pushed"]) {
+        Desktop.end_input(std.bytes.of_str(key))
+    } else { emit("githubRepos", "", std.json.encode(repo_page("", "127"))) }
+}
+
+priv fn repos_event(mut app: App, run: str, op: str, data: str) needs { Desktop } {
+    // Asked again meanwhile: only the newest answer counts.
+    if run != "${app.repo_run}" { return }
+    if op != "childExit" {
+        if app.repo_buffer.len() < 4000000 { app.repo_buffer.push(data) }
+        return
+    }
+    emit("githubRepos", "", std.json.encode(repo_page(app.repo_buffer, data)))
+    app.repo_buffer = ""
+}
+
+priv fn clone_repo(mut app: App, repo: str) needs { Desktop, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(name) = repo_folder(repo) else { return }
+    if !app.cloning.is_empty() {
+        notice("Still cloning ${app.cloning}.")
+        return
+    }
+    let parent = std.path.join(std.sys.Env.var("HOME").unwrap_or("/tmp"), "Projects")
+    try { std.sys.Fs.make_dir_all(parent)? } catch {
+        std.sys.IoError { .. } => {
+            emit("githubClone", repo, "Could not create $parent.")
+            return
+        }
+    }
+    let target = std.path.join(parent, name)
+    if kind(target) != 0 {
+        if kind(target) == 1 && clones(target, repo) {
+            emit("githubClone", repo, "")
+            open_project(mut app, target)
+        } else { emit("githubClone", repo, "$target already exists and is something else. Nothing was changed.") }
+        return
+    }
+    let key = "clone:$repo"
+    if spawn(key, parent, "log", ["env", "GIT_TERMINAL_PROMPT=0", "timeout", "600s", "gh", "repo", "clone", repo.clone(), target]) {
+        app.cloning = repo.clone()
+        app.clone_log = ""
+        Desktop.end_input(std.bytes.of_str(key))
+    } else { emit("githubClone", repo, gh_trouble("", "127")) }
+}
+
+priv fn clone_event(mut app: App, repo: str, op: str, data: str) needs { Desktop, std.sys.Fs, std.sys.Env } {
+    if repo != app.cloning { return }
+    if op != "childExit" {
+        app.clone_log = excerpt(data, 300)
+        return
+    }
+    app.cloning = ""
+    if data != "0" {
+        emit("githubClone", repo, gh_trouble(app.clone_log, data))
+        return
+    }
+    let .Some(name) = repo_folder(repo) else { return }
+    emit("githubClone", repo, "")
+    open_project(mut app, std.path.join(std.path.join(std.sys.Env.var("HOME").unwrap_or("/tmp"), "Projects"), name))
+    notice("Cloned $repo.")
+}

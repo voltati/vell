@@ -28,6 +28,10 @@ if [ "$1" = pr ]; then
     printf '[{"number":12,"title":"Keep drafts","body":"","headRefName":"drafts","isDraft":true,"url":"https://example.invalid/12"}]'
     exit 0
 fi
+if [ "$1" = api ] && [ "${2%%\?*}" = user/repos ]; then
+    printf '[{"full_name":"fixture/atlas","description":"Maps","private":true}]'
+    exit 0
+fi
 printf '[{"number":7,"title":"Drafts vanish","body":"Steps **here**","labels":[{"name":"bug"}],"url":"https://example.invalid/7"}]'
 GH
 chmod +x "$scratch/bin/gh"

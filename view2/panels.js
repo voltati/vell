@@ -354,6 +354,7 @@ function actions() {
     add("Close project", () => closeChat(home, true), projectName(home));
   }
   add("Open folder", () => send("chooseProject"), "Ctrl O");
+  add("Import from GitHub", openGithub);
   add("Hide or show sidebar", toggleSide, "Ctrl B");
   add("Side panel", () => $("toggle-panel").click(), "Ctrl Shift B");
   add("Pull requests on GitHub", openPulls);
@@ -428,7 +429,7 @@ function drawSettings() {
 const builtins = [
   { id: "codex", name: "Codex", mark: "openai", signIn: "codex login" },
   { id: "claude", name: "Claude Code", mark: "anthropic", signIn: "claude auth login" },
-  { id: "antigravity", name: "Antigravity", mark: "", signIn: "agy" }
+  { id: "antigravity", name: "Antigravity", mark: "antigravity", signIn: "agy" }
 ];
 const agentStates = new Map();
 function drawBuiltins() {
@@ -601,6 +602,8 @@ window.receive = message => {
     case "work": setWorks(data()); break;
     case "usage": drawUsage(data()); break;
     case "agentStatus": agentStates.set(message.key, message.data); drawBuiltins(); break;
+    case "githubRepos": repoPage = data(); drawRepos(); break;
+    case "githubClone": cloned(message.key, message.data); break;
     case "meter": meters.set(message.key, data()); break;
     case "words": drawWords(data()); break;
     case "wordsSeen": if (here) drawCaught(data()); break;

@@ -36,6 +36,10 @@ Search works with the sidebar closed. Scroll or use ↑ and ↓ to browse, press
 - **Review a checkpoint** before restoring tracked files. Checkpoints exclude untracked files.
 - **Compare browser snapshots** at the same viewport size to see what changed after an edit.
 
+## Import from GitHub
+
+Choose **Import from GitHub** on the start screen, in the project menu or in search. Vell lists the repositories your `gh` sign-in can see and clones the one you pick into `~/Projects`, then opens it. Sign in once with `gh auth login`. An existing folder is opened only when it is already a clone of that repository, and is never overwritten.
+
 ## Usage
 
 <img src="assets/vell-usage.svg" width="100%" alt="Usage: tokens, models, projects, costs and limits">

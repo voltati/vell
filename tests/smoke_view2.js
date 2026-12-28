@@ -581,6 +581,15 @@ async function smoke() {
   press(document.body, "`", { ctrlKey: true, code: "Backquote" });
   check($("term").hidden, "The terminal did not close");
 
+  // GitHub import: listing only, so the two projects stay the only ones
+  openGithub();
+  await wait(() => $("repo-list").querySelector(".repo"), "No repositories: " + $("repo-list").textContent);
+  check($("repo-list").textContent.includes("fixture/atlas") && $("repo-list").querySelector(".tag")?.textContent === "Private", "Repository row is wrong");
+  $("repo-find").value = "nothing like it";
+  $("repo-find").dispatchEvent(new Event("input"));
+  check(!$("repo-list").querySelector(".repo"), "Repository filter kept a row");
+  $("github").querySelector("[data-close]").click();
+
   // Usage
   command("usage");
   check($("usage").open, "Usage did not open");

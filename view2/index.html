@@ -107,7 +107,7 @@
       <section id="empty">
         <h1>Open a project</h1>
         <p>Choose a folder to start a chat.</p>
-        <button type="button" id="open-folder" class="primary">Open folder</button>
+        <div class="row"><button type="button" id="open-folder" class="primary">Open folder</button><button type="button" id="open-github" class="outline">Import from GitHub</button></div>
       </section>
       <div id="diff-split" class="split" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize panel" aria-valuemin="25" aria-valuemax="75" aria-valuenow="45" hidden></div>
       <aside id="rpanel" aria-label="Side panel" hidden>
@@ -227,6 +227,12 @@
     <header><h2 id="issues-title">Issues</h2><button type="button" id="issues-new" class="outline">New issue</button><button type="button" class="only" data-icon="close" data-close aria-label="Close issues"></button></header>
     <form id="issue-form" hidden><input name="title" aria-label="Title" placeholder="Title" maxlength="200" required autocomplete="off"><textarea name="body" aria-label="Description" placeholder="What is wrong, or what should be there?" rows="4" maxlength="20000"></textarea><div class="row"><button type="button" id="issue-cancel">Cancel</button><button type="submit" class="primary">Create on GitHub</button></div></form>
     <div id="issue-list" class="rows"></div>
+  </dialog>
+  <dialog id="github" class="sheet" aria-labelledby="github-title">
+    <header><h2 id="github-title">Import from GitHub</h2><button type="button" id="repo-refresh" class="outline">Refresh</button><button type="button" class="only" data-icon="close" data-close aria-label="Close GitHub import"></button></header>
+    <input id="repo-find" type="search" aria-label="Find a repository" placeholder="Find a repository" autocomplete="off">
+    <p id="repo-note" class="none" aria-live="polite"></p>
+    <div id="repo-list" class="rows"></div>
   </dialog>
   <dialog id="pulls" class="sheet" aria-labelledby="pulls-title">
     <header><h2 id="pulls-title">Pull requests</h2><button type="button" id="pull-new" class="outline">Open one from this branch</button><button type="button" class="only" data-icon="close" data-close aria-label="Close pull requests"></button></header>

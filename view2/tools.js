@@ -23,6 +23,45 @@ for (const [id, icon, run] of [["open-issues", "issue", () => openIssues()], ["o
 for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close();
 const say = text => el("p", { className: "none", textContent: text });
 
+/* Import from GitHub: the engine lists the account's repositories and clones into ~/Projects. */
+let repoPage = null, cloningRepo = "";
+function openGithub() {
+  if (!$("github").open) { $("repo-find").value = ""; $("github").showModal(); }
+  loadRepos();
+}
+function loadRepos() {
+  repoPage = null;
+  $("repo-note").textContent = cloningRepo ? `Cloning ${cloningRepo}…` : "";
+  drawRepos();
+  send("githubRepos");
+}
+function drawRepos() {
+  if (!repoPage) { $("repo-list").replaceChildren(say("Asking GitHub")); return; }
+  if (repoPage.error) { $("repo-list").replaceChildren(say(repoPage.error)); return; }
+  const wanted = $("repo-find").value.trim().toLowerCase();
+  const rows = repoPage.rows.filter(repo => `${repo.name} ${repo.description}`.toLowerCase().includes(wanted));
+  $("repo-list").replaceChildren(...(rows.length ? rows.map(repo => el("div", { className: "repo" },
+    el("span", { className: "label", textContent: repo.name, title: repo.name }),
+    ...(repo.private ? [el("span", { className: "tag", textContent: "Private" })] : []),
+    el("small", { textContent: repo.description, title: repo.description }),
+    el("button", { type: "button", className: "outline", textContent: repo.name === cloningRepo ? "Cloning…" : "Clone", ariaLabel: `Clone ${repo.name}`, disabled: Boolean(cloningRepo), onclick: () => cloneRepo(repo.name) })))
+    : [say(wanted ? "No repository matches." : "This account has no repositories.")]));
+}
+function cloneRepo(name) {
+  cloningRepo = name;
+  $("repo-note").textContent = `Cloning ${name}…`;
+  drawRepos();
+  send("githubClone", { data: name });
+}
+function cloned(name, error) {
+  if (name === cloningRepo) cloningRepo = "";
+  $("repo-note").textContent = error;
+  if (!error) $("github").close(); else drawRepos();
+}
+$("open-github").onclick = openGithub;
+$("repo-refresh").onclick = loadRepos;
+$("repo-find").oninput = drawRepos;
+
 /* Issues */
 function openIssues() {
   $("issue-form").hidden = true;

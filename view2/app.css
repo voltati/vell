@@ -410,6 +410,12 @@ dialog::backdrop { background: var(--veil); }
 #issue-list summary { display: flex; align-items: center; gap: var(--s5); min-height: 2.125rem; padding: 0 var(--s5); }
 #issue-list summary::before { flex: none; margin: 0; } #issue-list summary .label { flex: 1; }
 .number { color: var(--faint); font-variant-numeric: tabular-nums; font-size: .8125rem; }
+#github > .rows { height: 60vh; }
+#repo-find { flex: none; width: 100%; }
+#repo-note:empty { display: none; }
+.repo { display: flex; align-items: center; gap: var(--s5); min-height: 2.5rem; padding: 0 var(--s5); }
+.repo .label { max-width: 55%; }
+.repo small:empty { visibility: hidden; }
 .tag { flex: none; max-width: 8rem; overflow: hidden; text-overflow: ellipsis; padding: 0 var(--s4); border: 1px solid var(--line); border-radius: var(--radius); font-size: .6875rem; color: var(--muted); }
 #issue-list .agent { padding: var(--s2) var(--s7) var(--s4) var(--s13); font-size: .8125rem; } #issue-list .row { padding: 0 var(--s5) var(--s5); }
 #look { width: min(25rem, 92vw); } #look form { display: grid; gap: var(--s8); } #look header { margin-bottom: calc(-1 * var(--s2)); }

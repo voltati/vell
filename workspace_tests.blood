@@ -1356,3 +1356,17 @@ test "restart keeps interrupted work available and pauses queued messages" {
     restore_chat(mut chat)
     assert chat.recovery == "Review files"
 }
+
+test "only owner/name becomes a clone folder" {
+    assert repo_folder("octo/atlas.js").unwrap_or("") == "atlas.js"
+    for bad in ["atlas", "-x/atlas", "octo/-x", "octo/..", "octo/a/b", "octo/a b", "../atlas", "octo/"] {
+        assert repo_folder(bad).is_none()
+    }
+}
+
+test "GitHub's repository list becomes rows and its failures become advice" {
+    let page = repo_page("[{\"full_name\":\"octo/atlas\",\"private\":true,\"description\":null},{\"full_name\":\"bad name\"}]", "0")
+    assert page.rows.len() == 1 && page.rows[0].name == "octo/atlas" && page.rows[0].private && page.rows[0].description == ""
+    assert repo_page("To get started, run: gh auth login", "4").error.contains("gh auth login")
+    assert repo_page("", "127").error.contains("not installed")
+}
