@@ -151,17 +151,54 @@ priv fn limit_warning(mine: UsageAccount, other: UsageAccount) -> LimitWarning {
     }
 }
 
-priv fn check_limits(mut app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
-    if app.now >= app.guard_at + 600 {
-        app.guard_at = app.now
-        request_codex_quota(mut app, true)
+/// What is left of an account's tightest limit, for the row under the message box.
+/// `left` is -1 when the provider reported nothing.
+@derive(std.Json)
+priv struct UsageGauge {
+    left: i64 = -1
+    level: str = ""
+    text: str = ""
+    detail: str = ""
+}
+
+priv fn usage_gauge(account: UsageAccount) -> UsageGauge {
+    let .Some(at) = tightest(account) else { return UsageGauge {} }
+    let left = account.limits[at].left
+    let detail = ""
+    for limit in account.limits {
+        if !detail.is_empty() { detail.push("\n") }
+        detail.push("${limit.label}: ${limit.left}% left")
+        if !limit.resets.is_empty() { detail.push(", ${limit.resets}") }
     }
+    if !account.note.is_empty() { detail.push("\n${account.note}") }
+    UsageGauge {
+        left: left,
+        level: if left <= 10 { "full" } else if left <= 25 { "high" } else { "" },
+        text: "$left% left",
+        detail: move detail
+    }
+}
+
+/// Limits belong to the account, so the gauge is keyed by agent and every chat of it shares one.
+priv fn emit_gauge(account: UsageAccount) needs { Desktop } {
+    emit("gauge", account.agent, std.json.encode(usage_gauge(account)))
+}
+
+priv fn check_limits(mut app: App, index: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let due = app.now >= app.guard_at + 600
+    if due { app.guard_at = app.now }
+    request_codex_quota(mut app, due)
+    if app.saved.projects[index].provider == "antigravity" { request_antigravity_quota(mut app, due) }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     let claude = claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
     claude.agent = "claude"
     let codex = usage_account(app.codex_usage, app.now)
     codex.agent = "codex"
     let provider = app.saved.projects[index].provider.clone()
+    // A running check answers by itself; until then the last reading stays.
+    if provider == "claude" { emit_gauge(claude) }
+    else if provider == "codex" && !app.codex_usage_pending { emit_gauge(codex) }
+    else if provider == "antigravity" && !app.agy_usage_pending { emit_gauge(antigravity_account(app)) }
     let warning = if provider == "claude" { limit_warning(claude, codex) }
         else if provider == "codex" { limit_warning(codex, claude) }
         else { LimitWarning {} }

@@ -631,6 +631,7 @@ window.receive = message => {
     case "pulls": if (here) drawPulls(data()); break;
     case "found": drawFound(data()); break;
     case "checkpointPlan": if (here) undoResult(data()); break;
+    case "gauge": gauges.set(message.key, data()); if (chat()) drawGauge(chat()); break;
     case "limit": if (here) drawLimit(data()); break;
     case "docs": drawDoc(data()); break;
     case "recap": drawRecap(data()); break;

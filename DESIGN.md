@@ -29,7 +29,7 @@ Every SVG banner, divider, diagram, and preview in `assets/` is procedurally gen
 None of the Blood look above applies here. Colors, sizes, menus, dialogs, the usage page and the working status follow [T3 Code](https://github.com/pingdotgg/t3code), ported from its MIT-licensed source. The notice is in `view2/vendor/t3code-LICENSE`. This is an unofficial adaptation; the T3 name, logos and app icons are not covered by that license and are not used.
 
 - One thin title bar: sidebar button, project / chat, side panel, close. It moves the window.
-- Branch, checkout and access sit in one quiet row under the message box.
+- Branch, checkout, what is left of the agent's usage limit and access sit in one quiet row under the message box.
 - Everything that opens beside the conversation is a tab of the one side panel. The browser is a separate view without the script bridge, laid over its slot; it hides whenever a dialog or menu is open.
 - Settings is one dialog with its list on the left and one row per choice.
 - The lower end of the sidebar holds Issues, Pull requests, Notes, Skills, Usage and Settings. Everything else stays in the search.

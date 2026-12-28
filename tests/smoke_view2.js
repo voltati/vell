@@ -468,6 +468,25 @@ async function smoke() {
   $("limit-close").click();
   check($("limit").hidden, "The warning stayed");
 
+  // The working row names the step and never prints tool output
+  check(doing({ role: "tool", text: "Read", step: "Reading app.js" }) === "Reading app.js", "The step is not named");
+  check(doing({ role: "tool", text: "827:function drawUnder(item) {", step: "" }) === "Thinking", "Tool output reached the working row");
+
+  // What is left of the limit is always in sight
+  const agent = chat().provider, reading = gauges.get(agent);
+  gauges.set(agent, { left: 9, level: "full", text: "9% left", detail: "Weekly: 9% left" });
+  drawGauge(chat());
+  check($("gauge").getClientRects().length && $("gauge").innerText.trim() === "9% left" && $("gauge").className === "full", "No usage gauge");
+  $("gauge").click();
+  check($("usage").open && !$("limits").hidden, "The gauge did not open the limits");
+  $("tab-overview").click();
+  $("usage-close").click();
+  gauges.set(agent, { left: -1 });
+  drawGauge(chat());
+  check($("gauge").hidden, "The gauge shows a limit nobody reported");
+  if (reading) gauges.set(agent, reading); else gauges.delete(agent);
+  drawGauge(chat());
+
   // Sidebar: folding it away is remembered, search opens independently
   $("toggle-side").click();
   await wait(() => model.prefs.sidebar_collapsed && !$("side").offsetWidth, "The sidebar did not fold away");

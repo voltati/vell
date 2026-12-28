@@ -109,6 +109,25 @@ priv fn chat_work(project: Project, now: u64) -> ChatWork {
     work
 }
 
+/// A tool call in plain words, from its name in Claude Code or the local agent, or its ACP kind.
+/// Commands and output never appear: they are for the log.
+priv fn step_label(tool: str, path: str) -> str {
+    let file = if path.is_empty() { "files" } else { excerpt(std.path.file_name(path) ?? "files", 60) }
+    match tool {
+        "Bash" | "run_command" | "execute" => "Running a command"
+        "Read" | "NotebookRead" | "read_file" | "read" => "Reading $file"
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit_file" | "write_file" | "edit" | "delete" | "move" => "Editing $file"
+        "Grep" | "Glob" | "LS" | "search_code" | "list_files" | "search" => "Searching files"
+        "WebSearch" => "Searching the web"
+        "WebFetch" | "fetch" => "Reading a web page"
+        "Task" | "Agent" | "invoke_subagent" | "delegate_agent" => "Starting a subagent"
+        "TodoWrite" | "TaskCreate" | "TaskUpdate" | "update_steps" => "Planning"
+        "Skill" | "load_context" => "Loading context"
+        "think" => "Thinking"
+        _ => "Using a tool"
+    }
+}
+
 priv fn short_duration(secs: u64) -> str {
     let options = humanize.DurationOptions { style: .Short }
     humanize.duration_with(std.time.seconds(secs.to_i64()), options)
@@ -339,6 +358,10 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
     page.agents = shares_of(mut agents, whole)
 }
 
+priv fn antigravity_account(app: App) -> UsageAccount {
+    usage_account(ProviderLiveUsage { provider: "antigravity", quotas: app.agy_usage.clone() }, app.now)
+}
+
 priv fn limit_accounts(app: App) -> Vec<UsageAccount> needs { std.sys.Env, std.sys.Fs } {
     let accounts: Vec<UsageAccount> = []
     let home = std.sys.Env.var("HOME").unwrap_or("")
@@ -347,7 +370,7 @@ priv fn limit_accounts(app: App) -> Vec<UsageAccount> needs { std.sys.Env, std.s
     let codex = usage_account(app.codex_usage, app.now)
     if app.codex_usage_pending { codex.note = "checking" }
     if !codex.limits.is_empty() || app.codex_usage_pending { accounts.push(move codex) }
-    let agy = usage_account(ProviderLiveUsage { provider: "antigravity", quotas: app.agy_usage.clone() }, app.now)
+    let agy = antigravity_account(app)
     if app.agy_usage_pending { agy.note = "checking" }
     if !agy.limits.is_empty() || app.agy_usage_pending { accounts.push(move agy) }
     accounts

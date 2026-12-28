@@ -342,6 +342,8 @@ $("habit-yes").onclick = async () => {
   if (name) answerHabit("habitYes", { name });
 };
 
+/* A tool call carries its words from usage.blood. Tool output has none: the agent is reading it. */
+const doing = message => message.role === "tool" && message.step || "Thinking";
 /* While the agent works, the row above the message box says what it is at. Afterwards the log ends with "Worked for 1m 12s". */
 function drawWork(item, working) {
   const work = works.get(idOf(item)), last = groups.at(-1), step = last?.kind === "work" && last.items.at(-1);
@@ -349,7 +351,7 @@ function drawWork(item, working) {
   $("think").hidden = !working;
   $("think").dataset.chat = idOf(item);
   if (working) {
-    const now = step ? (step.role === "tool" ? line(step.text) : "Thinking") : last?.kind === "agent" ? "Writing" : "Thinking";
+    const now = step ? doing(step) : last?.kind === "agent" ? "Writing" : "Thinking";
     let text = work?.state === "working" && work.label !== "Working" ? work.label : now;
     if (text === "Thinking" && model.prefs.fun) text = verbs[Math.floor(Date.now() / 4000) % verbs.length];
     if ($("think-text").textContent !== text) $("think-text").textContent = text;
@@ -824,7 +826,23 @@ for (const id of ["agent", "model"]) dropdown($(id));
 dropdown($("access"), { up: true, end: true });
 
 /* Under the box: where the agent works, on which branch, and what it may do. */
+/* What is left of the agent's usage limit, worded in extras.blood. Kept by agent, so another chat shows it at once. */
+const gauges = new Map();
+let gaugeAgent = "";
+function drawGauge(item) {
+  if (gaugeAgent !== item.provider) { gaugeAgent = item.provider; checkLimits(true); }
+  const gauge = gauges.get(item.provider);
+  $("gauge").hidden = !(gauge?.left >= 0);
+  if ($("gauge").hidden) return;
+  $("gauge").className = gauge.level;
+  $("gauge").querySelector(".track i").style.width = gauge.left + "%";
+  $("gauge-text").textContent = gauge.text;
+  $("gauge").title = `${agentName(item.provider)} usage\n${gauge.detail}`;
+  $("gauge").ariaLabel = `${agentName(item.provider)} usage, ${gauge.detail.replaceAll("\n", ". ")}`;
+}
+$("gauge").onclick = () => openUsage("limits");
 function drawUnder(item) {
+  drawGauge(item);
   const tree = item.root !== homeOf(item).root;
   $("env-btn").replaceChildren(svg(tree ? "branch" : "laptop"), tree ? "Worktree" : "Local", svg("down"));
   const git = gits.get(idOf(item));
@@ -908,6 +926,7 @@ function drawState(next) {
     commands = [];
     act("commands");
     $("limit").hidden = true;
+    gaugeAgent = item.provider;
     checkLimits(true);
   }
   $("title").textContent = nameOf(item);

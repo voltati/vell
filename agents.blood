@@ -938,7 +938,7 @@ priv fn codex_tool(mut project: Project, mut run: Connection, item: std.json.Cur
         "commandExecution" => {
             let command = property(item, "command")
             if !complete {
-                append_message(mut project, "tool", command)
+                append_step(mut project, command, step_label("execute", ""))
             } else {
                 let exit = item.i64_or("exitCode", -1) ?? -1
                 let output = property(item, "aggregatedOutput")
@@ -1038,7 +1038,9 @@ priv fn on_claude(mut project: Project, mut run: Connection, mut catalogs: Vec<P
                     let command = property(input, "command")
                     claude_task_use(mut project, name, input)
                     let label = if command.is_empty() { name.clone() } else { "$name: $command" }
-                    append_message(mut project, "tool", label)
+                    let path = property(input, "file_path")
+                    if path.is_empty() { path = property(input, "notebook_path") }
+                    append_step(mut project, label, step_label(name, path))
                     let id = property(item, "id")
                     if name == "Task" || name == "Agent" || name == "invoke_subagent" {
                         let role = property(input, "description")
@@ -1193,7 +1195,7 @@ priv fn on_acp(mut project: Project, mut run: Connection, mut catalogs: Vec<Prov
                     "tool_call" => {
                         if property(update, "name") == "update_steps" { set_tasks(mut project, field(field(update, "args"), "steps")) }
                         let title = property(update, "title")
-                        append_message(mut project, "tool", title)
+                        append_step(mut project, title, step_label(property(update, "kind"), ""))
                         let id = property(update, "toolCallId")
                         if title.contains("subagent") || title.contains("Subagent") || title.contains("Task") {
                             record_subagent(mut project, SubAgentUpdate {

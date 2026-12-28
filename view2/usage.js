@@ -83,8 +83,8 @@ const { openUsage, drawUsage } = (() => {
   $("usage-close").onclick = () => $("usage").close();
   $("usage-refresh").onclick = () => request(true);
   $("usage-export").onclick = () => send("usageExport");
-  function openUsage() {
-    show(active);
+  function openUsage(page) {
+    show(Object.hasOwn(tabs, page) ? page : active);
     if (!$("usage").open) $("usage").showModal();
     $("tab-" + active).focus({preventScroll:true});
     request();

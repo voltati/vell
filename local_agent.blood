@@ -506,7 +506,7 @@ priv fn spawn_local_delegate_tool(
     app.delegate_seq += 1
     let did = "del-${app.delegate_seq}"
     let key = "delegate:$did"
-    append_message(mut app.saved.projects[index], "tool", "delegate_agent -> ${target_prof.name} ($provider): ${excerpt(task, 200)}")
+    append_step(mut app.saved.projects[index], "delegate_agent -> ${target_prof.name} ($provider): ${excerpt(task, 200)}", step_label("delegate_agent", ""))
 
     let req_dir = ""
     if is_api {
@@ -911,7 +911,7 @@ Reason: $reason", options: [
             continue
         }
 
-        append_message(mut app.saved.projects[index], "tool", "${tc.name}: ${excerpt(tc.arguments, 240)}")
+        append_step(mut app.saved.projects[index], "${tc.name}: ${excerpt(tc.arguments, 240)}", step_label(tc.name, property(args, "path")))
         let proj_root = app.saved.projects[index].root.clone()
         let plan_mode = app.saved.projects[index].plan_mode
         let agent_slug = app.saved.projects[index].agent_profile.clone()
@@ -941,7 +941,7 @@ Reason: $reason", options: [
 }
 
 priv fn spawn_local_shell_tool(mut project: Project, mut run: Connection, tc: LocalToolCall, cmd: str) needs { Desktop } {
-    append_message(mut project, "tool", "run_command: $cmd")
+    append_step(mut project, "run_command: $cmd", step_label("run_command", ""))
     run.local_tool_buf = ""
     let key = "localtool:${chat_id(project)}"
     if !spawn(key, project.root, "log", ["timeout", "120s", "/bin/sh", "-lc", cmd.clone()]) {

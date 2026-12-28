@@ -641,6 +641,9 @@ button:active:not(:disabled) { scale: .96; }
 #under button, #under .select { display: inline-flex; align-items: center; gap: var(--s3); height: 1.75rem; min-width: 0; padding: 0 var(--s4); border: 0; background: none; color: var(--muted); font-size: .75rem; }
 #under button:hover:not(:disabled), #under .select[data-open] { background: var(--hover); color: var(--text); }
 #under svg { width: .8125rem; height: .8125rem; }
+#gauge { flex: none; font-variant-numeric: tabular-nums; }
+#gauge .track { flex: none; width: 2.5rem; }
+#gauge.high { color: var(--yellow); } #gauge.full { color: var(--red); }
 #branch-btn .label { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
 #under small { color: var(--yellow); font-size: .75rem; }
 .fresh #dock { padding-bottom: 10vh; }

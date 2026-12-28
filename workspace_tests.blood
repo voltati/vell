@@ -1274,6 +1274,32 @@ test "the limit guard speaks only when a limit runs out" {
     assert limit_warning(mine, other).other.is_empty()
 }
 
+test "a working step is said in plain words, never as a command or its output" {
+    assert step_label("Read", "/w/view2/app.js") == "Reading app.js"
+    assert step_label("edit", "") == "Editing files"
+    assert step_label("mcp__x__y", "") == "Using a tool"
+    let project = Project { root: "/w" }
+    append_step(mut project, "", "Reading files")
+    assert project.messages.is_empty()
+    append_step(mut project, "Bash: grep -n drawUnder app.js", step_label("Bash", ""))
+    append_message(mut project, "tool", "827:function drawUnder(item) {")
+    assert project.messages[0].step == "Running a command" && project.messages[1].step.is_empty()
+}
+
+test "the usage gauge shows the tightest limit and explains all of them" {
+    let account = UsageAccount { agent: "codex" }
+    assert usage_gauge(account).left == -1
+    account.limits.push(UsageLimit { label: "5-hour", left: 62, resets: "resets in 2h" })
+    assert usage_gauge(account).level.is_empty()
+    account.limits.push(UsageLimit { label: "Weekly", left: 25 })
+    account.note = "as of 5m ago"
+    let gauge = usage_gauge(account)
+    assert gauge.left == 25 && gauge.level == "high" && gauge.text == "25% left"
+    assert gauge.detail == "5-hour: 62% left, resets in 2h\nWeekly: 25% left\nas of 5m ago"
+    account.limits[1].left = 10
+    assert usage_gauge(account).level == "full"
+}
+
 test "the recap lists recent and waiting chats, newest first" {
     let projects: Vec<Project> = []
     projects.push(Project { root: "/w/app", id: "a", finished_at: 1000, phase: "finished" })

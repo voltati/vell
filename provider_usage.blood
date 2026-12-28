@@ -70,6 +70,7 @@ priv fn antigravity_quota_event(mut app: App, op: str, data: str) needs {
         app.agy_usage = if data == "0" { parse_antigravity_quota(app.agy_usage_log) } else { [] }
         app.agy_usage_log = ""
         app.agy_usage_pending = false
+        emit_gauge(antigravity_account(app))
         // Only the older interface asked for these, and answering reads its logs.
         if app.cached_live_usage_loaded {
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
@@ -118,6 +119,7 @@ priv fn codex_quota_event(mut app: App, op: str, data: str) needs { Desktop, std
         }
     } else if op == "childExit" {
         app.codex_usage_pending = false
+        emit_gauge(usage_account(app.codex_usage, app.now))
         if app.cached_live_usage_loaded {
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
         }

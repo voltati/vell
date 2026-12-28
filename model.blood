@@ -10,6 +10,8 @@ priv struct Message {
     text: str
     agent: str = ""
     model: str = ""
+    /// What a tool call does, in plain words. Empty on tool output, which has the same role.
+    step: str = ""
 }
 
 @derive(std.Json)
@@ -805,6 +807,14 @@ priv fn append_message(mut project: Project, role: str, data: str) {
         agent: project.provider.clone(),
         model: move used_model
     })
+}
+
+/// A tool call. `step` is what the row above the message box says while it runs.
+priv fn append_step(mut project: Project, data: str, move step: str) {
+    if data.is_empty() { return }
+    append_message(mut project, "tool", data)
+    let last = project.messages.len() - 1
+    project.messages[last].step = move step
 }
 
 priv fn agent_chunk(mut project: Project, text: str) {
