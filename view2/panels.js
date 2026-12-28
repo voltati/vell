@@ -270,7 +270,7 @@ function termTheme() {
 }
 let termKey = "";
 function paintTerminals() {
-  const theme = termTheme(), fontSize = Math.round(13 * (model.prefs.font_scale || 100) / 100);
+  const theme = termTheme(), fontSize = Math.round(14 * (model.prefs.font_scale || 100) / 100);
   const scrollback = model.prefs.terminal_history || 4000, cursorBlink = !model.prefs.reduce_motion;
   const key = JSON.stringify([theme, fontSize, scrollback, cursorBlink]);
   if (key === termKey) return;
@@ -285,7 +285,7 @@ function shell(key) {
   const node = el("div");
   $("term").append(node);
   const term = new Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
-    fontSize: Math.round(13 * (model.prefs.font_scale || 100) / 100), scrollback: model.prefs.terminal_history || 4000,
+    fontSize: Math.round(14 * (model.prefs.font_scale || 100) / 100), scrollback: model.prefs.terminal_history || 4000,
     cursorStyle: "bar", cursorBlink: !document.documentElement.hasAttribute("data-still"), theme: termTheme() });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);

@@ -504,9 +504,11 @@ priv struct App {
     cached_files: Vec<str> = []
     catalogs: Vec<ProviderModels> = []
     agy_probe_log: str = ""
+    opencode_probe_log: str = ""
     codex_probe_active: bool = false
     claude_probe_active: bool = false
     agy_probe_active: bool = false
+    opencode_probe_active: bool = false
     api_probe_logs: Map<str, str> = Map.new()
     api_probes_active: Set<str> = Set.new()
     git_badge_bufs: Map<str, str> = Map.new()

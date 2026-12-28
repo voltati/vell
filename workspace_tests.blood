@@ -1484,3 +1484,18 @@ test "live cost counters exclude earlier turns" {
     assert page.rows.len() == 1 && page.rows[0].running
     assert page.rows[0].input == 80 && page.rows[0].output == 25 && page.rows[0].cached == 50
 }
+
+test "the Antigravity list reads tab-separated names and skips the progress line" {
+    let models = parse_agy_models_output("Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n")
+    assert models.len() == 2
+    assert models[0].id == "gemini-4-neon-high"
+    assert models[0].label == "Gemini Neon (High)"
+}
+
+test "OpenCode models come from the CLI list and keep what a session reported" {
+    let known = ProviderModels { provider: "opencode", source: "live", options: [ModelOption { id: "opencode/big-pickle", label: "Big Pickle", efforts: ["low"], is_default: true }] }
+    let models = parse_opencode_models("opencode/big-pickle\nWarning: see /tmp/x for details\nopencode/iceman-free\n", known)
+    assert models.len() == 2
+    assert models[0].label == "Big Pickle"
+    assert models[1].label == "iceman-free"
+}

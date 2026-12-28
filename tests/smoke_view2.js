@@ -688,7 +688,7 @@ async function smoke() {
   $("s-font_scale").value = "110";
   $("s-font_scale").dispatchEvent(new Event("change"));
   await wait(() => document.documentElement.style.fontSize === "110%", "Text size did not change");
-  check(shells.get(a).term.options.fontSize === 14, "Terminal text size stayed behind");
+  check(shells.get(a).term.options.fontSize === 15, "Terminal text size stayed behind");
   $("theme-gallery").querySelector('[data-theme="forest"]').click();
   await wait(() => shells.get(a).term.options.theme.background === "#101c19", "Forest preview failed");
   for (const [theme, ground] of [["midnight", "#0e1525"], ["plum", "#1d1523"], ["paper", "#faf6ed"], ["light", "#fcfcfc"], ["dark", "#000"]]) {

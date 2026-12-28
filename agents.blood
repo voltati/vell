@@ -340,8 +340,9 @@ priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
         if !options.is_empty() { return move options }
     }
     for raw_line in trimmed.lines() {
-        let line = raw_line.trim()
-        if line.is_empty() || line.starts_with("-") && line.ends_with("-") { continue }
+        // `agy models` separates the ID from its name with a tab and reports progress on stderr.
+        let line = raw_line.replace("\t", " ").trim()
+        if line.is_empty() || line.starts_with("Fetching") || line.starts_with("-") && line.ends_with("-") { continue }
         if line.starts_with("ERROR") || line.starts_with("WARNING") || line.starts_with("Usage") ||
             line.starts_with("Available") || line.starts_with("MODEL") || line.starts_with("Model ") ||
             line.starts_with("I") && line.len() > 5 && line.byte(1) >= 48 && line.byte(1) <= 57 {
@@ -363,7 +364,7 @@ priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
         }
         if !valid_model_token(id) || has_model_option(options, id) { continue }
         let rest = if cleaned.len() > id.len() { cleaned[id.len()..cleaned.len()].clone().trim() } else { "" }
-        let label = if rest.is_empty() { id.clone() } else { "$id — $rest" }
+        let label = if rest.is_empty() { id.clone() } else if raw_line.contains("\t") { rest.clone() } else { "$id — $rest" }
         options.push(ModelOption { id: move id, label: move label, efforts: ["low", "medium", "high", "xhigh", "max"], is_default: is_default })
     }
     move options
@@ -422,7 +423,34 @@ priv fn refresh_models(mut app: App, provider: str) needs { Desktop, std.sys.Env
         if spawn("probe:antigravity", cwd, "log", ["agy", "models"]) {
             app.agy_probe_active = true
         }
+    } else if provider == "opencode" {
+        if app.opencode_probe_active { return }
+        app.opencode_probe_log = ""
+        if spawn("probe:opencode", cwd, "log", ["timeout", "30s", "opencode", "models"]) {
+            app.opencode_probe_active = true
+        }
     }
+}
+
+/// `opencode models` prints one `provider/model` per line. A running session may already have told
+/// us nicer names and effort levels, so those entries are kept.
+priv fn parse_opencode_models(raw: str, known: ProviderModels) -> Vec<ModelOption> {
+    let options: Vec<ModelOption> = []
+    for raw_line in raw.lines() {
+        let id = raw_line.trim()
+        if id.len() > 128 || !id.contains("/") || id.contains(" ") || id.contains("\t") || id.contains(":/") || id.starts_with("/") || has_model_option(options, id) { continue }
+        let at: Option<u64> = .None
+        for i in 0..known.options.len() {
+            if known.options[i].id == id { at = .Some(i) }
+        }
+        if at is .Some(i) {
+            options.push(known.options[i].clone())
+        } else {
+            let label = if id.starts_with("opencode/") { id["opencode/".len()..id.len()].clone() } else { id.clone() }
+            options.push(ModelOption { id: id.clone(), label: move label, efforts: [], is_default: false })
+        }
+    }
+    move options
 }
 
 priv fn probe_event(mut app: App, provider: str, op: str, data: str) needs { Desktop } {
@@ -476,6 +504,21 @@ priv fn probe_event(mut app: App, provider: str, op: str, data: str) needs { Des
                 }
             }
             app.agy_probe_log = ""
+        }
+    } else if provider == "opencode" {
+        if op == "childLog" {
+            if app.opencode_probe_log.len() < 65536 { app.opencode_probe_log.push(data) }
+        } else if op == "childExit" {
+            app.opencode_probe_active = false
+            if data == "0" {
+                let known = if catalog_index(app.catalogs, "opencode") is .Some(index) { app.catalogs[index].clone() } else { preset_models("opencode") }
+                let options = parse_opencode_models(app.opencode_probe_log, known)
+                if !options.is_empty() {
+                    store_catalog(mut app.catalogs, ProviderModels { provider: "opencode", source: "live", options: move options })
+                    emit_models(app.catalogs, "opencode")
+                }
+            }
+            app.opencode_probe_log = ""
         }
     }
 }
