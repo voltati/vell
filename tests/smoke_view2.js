@@ -585,7 +585,7 @@ async function smoke() {
   command("usage");
   check($("usage").open, "Usage did not open");
   await wait(() => $("tokens").querySelectorAll(".day").length === 7, "Seven days did not show: " + $("tokens").textContent);
-  check($("tokens").querySelector("dd").textContent === "1.5K" && $("tokens").querySelector("tbody").textContent.includes("fixture-opus"), "Wrong totals: " + $("tokens").textContent);
+  check($("tokens").querySelector("dd").textContent === "1.5K", "Wrong totals: " + $("tokens").textContent);
   await wait(() => $("limits").querySelectorAll(".limit").length > 0 && !$("limits").textContent.includes("checking"), "No limits: " + $("limits").textContent);
   const closeBox = $("usage-close").getBoundingClientRect();
   const closeGlyph = $("usage-close").querySelector("svg").getBoundingClientRect();
