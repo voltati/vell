@@ -601,37 +601,40 @@ priv fn execute_automation_headless(saved: Saved, auto: Automation, clock: Headl
     move report
 }
 
-priv fn persist_saved_headless(file: str, saved: Saved) needs { std.sys.Fs, std.sys.Stdio } {
+/// Takes the results of a pass into the state, unless the app is open: it does that itself on its next tick.
+/// A pass can take hours and the app may have saved chats or edited automations since, so the state is read anew.
+priv fn settle_pass(dir: str, starting: bool) needs { Desktop, std.sys.Fs, std.sys.Stdio } {
+    let lock = Desktop.lock(std.bytes.of_str(std.path.join(dir, "workspace.lock")))
+    if lock < 0 { return }
+    let file = std.path.join(dir, "workspace.json")
     let stage = "$file.tmp"
     try {
-        std.sys.write_text(stage, std.json.encode(saved))?
-        std.sys.Fs.rename(stage, file)?
+        let saved = std.json.decode<Saved>(std.sys.Fs.read_text(file)?)?
+        let runs = merge_runs(dir, mut saved)
+        let ended = starting && end_lost_runs(mut saved, [])
+        if ended || !runs.is_empty() {
+            std.sys.write_text(stage, std.json.encode(saved))?
+            std.sys.Fs.rename(stage, file)?
+            remove_files(runs)
+        }
     } catch {
-        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not persist Bloodline state: $file")
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not update Bloodline state: $file")
+        _ => std.sys.Stdio.eprintln("Could not read Bloodline state: $file")
     }
+    Desktop.unlock(lock)
 }
 
-/// Writes how one automation went into the state file as it is now. A pass can take hours and the app may
-/// have saved chats or edited automations since, so nothing else read at the start is written back.
-priv fn save_run(file: str, run: Automation) needs { std.sys.Fs, std.sys.Stdio } {
-    let content = std.sys.Fs.read_text(file) ?? ""
-    let saved = try { std.json.decode<Saved>(content)? } catch {
-        std.json.Bad { .. } => {
-            std.sys.Stdio.eprintln("Could not read Bloodline state: $file")
-            return
-        }
+/// `step` numbers what one pass saves, so the names sort in that order and none is written twice.
+priv fn save_run(dir: str, run: Automation, epoch: u64, mut step: u64) needs { Desktop, std.sys.Fs, std.sys.Stdio } {
+    step += 1
+    let file = std.path.join(dir, "run-$epoch-$step.json")
+    try {
+        std.sys.write_text("$file.tmp", std.json.encode(run))?
+        std.sys.Fs.rename("$file.tmp", file)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not save the automation result: $file")
     }
-    for item in mut saved.automations {
-        if item.id != run.id { continue }
-        item.last_epoch = run.last_epoch
-        item.last_day = run.last_day.clone()
-        item.last_status = run.last_status.clone()
-        item.last_report_path = run.last_report_path.clone()
-        item.last_branch = run.last_branch.clone()
-        item.last_output = run.last_output.clone()
-        persist_saved_headless(file, saved)
-        return
-    }
+    settle_pass(dir, false)
 }
 
 /// Runs a single automation by ID in headless mode (also invoked by the GUI for local/worktree runs).
@@ -662,34 +665,43 @@ priv fn run_overnight_cli(custom_state_dir: str) -> u8 needs {
         log_line("Could not open Bloodline state directory: $dir")
         return 2
     }
+    if lock_schedule(dir) < 0 {
+        log_line("The open app or another overnight pass is running the automations.")
+        return 0
+    }
+    settle_pass(dir, true)
     let file = std.path.join(dir, "workspace.json")
-    let content = std.sys.Fs.read_text(file) ?? ""
-    let saved = std.json.decode<Saved>(content) ?? Saved {}
     let clock = read_headless_clock(dir)
+    let step: u64 = 1000
     let ran: u64 = 0
     let failed: u64 = 0
+    let ids = [item.id.clone() for item in (std.json.decode<Saved>(std.sys.Fs.read_text(file) ?? "") ?? Saved {}).automations]
 
-    for i in 0..saved.automations.len() {
-        let item = saved.automations[i].clone()
+    for id in ids {
+        // As it is now: during the runs before this one the app may have changed, removed or started it.
+        let saved = std.json.decode<Saved>(std.sys.Fs.read_text(file) ?? "") ?? Saved {}
+        let found = [item.clone() for item in saved.automations if item.id == id]
+        let item = found.pop() ?? continue
         if !item.enabled || item.last_status == "running" { continue }
+        let run = item.clone()
         if item.last_epoch == 0 && schedule_interval(item.schedule) > 0 {
-            saved.automations[i].last_epoch = clock.epoch
-            save_run(file, saved.automations[i])
+            run.last_epoch = clock.epoch
+            save_run(dir, run, clock.epoch, mut step)
             continue
         }
         if !schedule_due(item.schedule, item.last_day, item.last_epoch, clock.now, clock.epoch) { continue }
-        saved.automations[i].last_epoch = clock.epoch
-        saved.automations[i].last_day = run_day(item.schedule, clock.now)
-        saved.automations[i].last_status = "running"
-        save_run(file, saved.automations[i])
+        run.last_epoch = clock.epoch
+        run.last_day = run_day(item.schedule, clock.now)
+        run.last_status = "running"
+        save_run(dir, run, clock.epoch, mut step)
 
         log_line("=== Overnight automation: ${item.name} (${item.id}) ===")
         let report = execute_automation_headless(saved, item, clock)
-        saved.automations[i].last_status = report.status.clone()
-        saved.automations[i].last_report_path = report.report_path.clone()
-        saved.automations[i].last_branch = report.branch.clone()
-        saved.automations[i].last_output = excerpt("${report.summary}\n\nReport: ${report.report_path}", 16000)
-        save_run(file, saved.automations[i])
+        run.last_status = report.status.clone()
+        run.last_report_path = report.report_path.clone()
+        run.last_branch = report.branch.clone()
+        run.last_output = excerpt("${report.summary}\n\nReport: ${report.report_path}", 16000)
+        save_run(dir, run, clock.epoch, mut step)
         ran += 1
         if report.status != "done" { failed += 1 }
     }

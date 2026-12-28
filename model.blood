@@ -505,7 +505,9 @@ priv struct App {
     cached_files_root: str = ""
     cached_files: Vec<str> = []
     cached_files_at: u64 = 0
+    /// The automations with a process of this window.
     started_automations: Vec<str> = []
+    schedule_lock: i32 = -1
     shown: Shown = Shown {}
     catalogs: Vec<ProviderModels> = []
     agy_probe_log: str = ""
@@ -1570,6 +1572,10 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Env, std.
     }
     let .Some(idx) = found else { return }
     let auto = app.saved.automations[idx].clone()
+    if auto.last_status == "running" {
+        notice("${auto.name} is already running.")
+        return
+    }
     let cwd = if !auto.project_root.is_empty() && kind(auto.project_root) == 1 {
         auto.project_root.clone()
     } else if !app.saved.selected.is_empty() {

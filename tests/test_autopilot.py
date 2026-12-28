@@ -2,6 +2,7 @@
 
     ./build.sh && python3 -I tests/test_autopilot.py
 """
+import fcntl
 import json
 import subprocess
 import tempfile
@@ -149,7 +150,8 @@ class AutopilotTest(unittest.TestCase):
 class OvernightPassTest(unittest.TestCase):
     """`--run-overnight` with a clock and an agent that are scripts on PATH."""
 
-    def run_pass(self, now, automations, agent="exit 0"):
+    def run_pass(self, now, automations, agent="exit 0", held=(), again=False):
+        """`held` are locks another process has during the pass. `again` runs a second pass without them."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -164,10 +166,20 @@ class OvernightPassTest(unittest.TestCase):
         defaults = {"provider": "codex", "prompt": "x", "enabled": True, "project_root": str(root / "project")}
         state.write_text(json.dumps({"projects": [], "automations": [
             {**defaults, "id": f"a{i}", "name": f"a{i}", **item} for i, item in enumerate(automations)]}))
-        run = subprocess.run([str(BINARY), "--run-overnight", str(state.parent)], cwd=root, capture_output=True, text=True,
-                             env={"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": str(root)}, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        return run.stdout, json.loads(state.read_text())
+
+        def once():
+            run = subprocess.run([str(BINARY), "--run-overnight", str(state.parent)], cwd=root, capture_output=True, text=True,
+                                 env={"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": str(root)}, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return run.stdout, json.loads(state.read_text())
+
+        locks = [open(state.parent / name, "w") for name in held]
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        first = once()
+        for lock in locks:
+            lock.close()
+        return (first, once()) if again else first
 
     def test_a_schedule_just_before_midnight_runs_in_the_next_pass(self):
         out, state = self.run_pass("2026-12-27 00:02", [{"schedule": "23:55", "last_day": "2026-12-25"}])
@@ -189,6 +201,39 @@ EOF"""
         self.assertEqual(state["automations"][0]["prompt"], "edited")
         self.assertEqual(state["automations"][0]["last_status"], "done")
         self.assertEqual(state["automations"][0]["last_day"], "2026-12-26")
+
+    def test_a_run_that_a_crash_cut_off_runs_again(self):
+        out, state = self.run_pass("2026-12-26 09:05", [{"schedule": "09:00", "last_status": "running"},
+                                                        {"schedule": "manual", "last_status": "running"}])
+        self.assertIn("1 ran", out)
+        self.assertEqual([a["last_status"] for a in state["automations"]], ["done", "failed"])
+
+    def test_a_pass_leaves_the_schedule_to_the_open_app(self):
+        out, state = self.run_pass("2026-12-26 09:05", [{"schedule": "09:00"}, {"schedule": "manual", "last_status": "running"}],
+                                   held=["automations.lock", "workspace.lock"])
+        self.assertNotIn("=== Overnight automation", out)
+        self.assertNotIn("last_day", state["automations"][0])
+        self.assertEqual(state["automations"][1]["last_status"], "running")
+
+    def test_a_pass_does_not_write_the_state_of_an_app_opened_meanwhile(self):
+        (out, during), (later, after) = self.run_pass("2026-12-26 09:05", [{"schedule": "09:00"}],
+                                                      held=["workspace.lock"], again=True)
+        self.assertIn("1 ran", out)
+        self.assertNotIn("last_day", during["automations"][0])
+        # The result waited next to the state and is in it once the app is gone.
+        self.assertIn("0 ran", later)
+        self.assertEqual(after["automations"][0]["last_status"], "done")
+        self.assertEqual(after["automations"][0]["last_day"], "2026-12-26")
+
+    def test_an_automation_switched_off_during_a_pass_does_not_run(self):
+        edit = """python3 - "$STATE" <<'EOF'
+import json, sys
+state = json.load(open(sys.argv[1]))
+state["automations"][1]["enabled"] = False
+json.dump(state, open(sys.argv[1], "w"))
+EOF"""
+        out, _ = self.run_pass("2026-12-26 09:05", [{"schedule": "09:00"}, {"schedule": "09:00"}], edit)
+        self.assertIn("1 ran", out)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ pub fn main() -> u8 {
             return 2
         }
         let app = open_app(directory)
+        let _changed = settle_automations(mut app)
         if backend {
             let root = std.sys.Env.var("VELL_SSH_ROOT").unwrap_or("")
             if root.is_empty() { return 2 }
@@ -172,7 +173,8 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "focus" => app.focused = data == "1"
         "tick" => {
             let epoch = request.u64_or("epoch", 0) ?? 0
-            run_due_automations(mut app, data, epoch)
+            if settle_automations(mut app) { render(mut app) }
+            if app.schedule_lock >= 0 { run_due_automations(mut app, data, epoch) }
             assistant_poll_now(mut app, data, epoch, false)
         }
         "previewAnimation" => {
@@ -1248,6 +1250,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     if kind == "auto" {
         let target = parse_terminal_rest(path)
+        if op == "childExit" { app.started_automations = [id.clone() for id in app.started_automations if id != target.tab] }
         for item in mut app.saved.automations {
             if item.id == target.tab {
                 if op == "childLog" {

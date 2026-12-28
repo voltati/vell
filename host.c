@@ -1127,11 +1127,29 @@ void bw_copy(const char *text, size_t length) {
 
 
 #endif
+// One holder per file. The kernel ends the lock with its process, also after a crash. -1: someone else has it.
+int32_t bw_lock(const char *path, size_t length) {
+    g_autofree char *file = copy_text(path, length);
+    int lock = open(file, O_NOFOLLOW | O_CLOEXEC | O_CREAT | O_RDWR, 0600);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0) return lock;
+    close(lock);
+    return -1;
+}
+
+void bw_unlock(int32_t lock) {
+    if (lock >= 0) close(lock);
+}
+
 int32_t bw_lock_state(const char *path, size_t length) {
     g_autofree char *folder = copy_text(path, length);
-    g_autofree char *lock = g_build_filename(folder, "workspace.lock", NULL);
-    state_lock = open(lock, O_NOFOLLOW | O_CLOEXEC | O_CREAT | O_RDWR, 0600);
-    return state_lock >= 0 && flock(state_lock, LOCK_EX | LOCK_NB) == 0;
+    g_autofree char *file = g_build_filename(folder, "workspace.lock", NULL);
+    // An overnight pass holds it for the moment it takes to save a result.
+    for (int tries = 0; tries < 20; tries++) {
+        state_lock = bw_lock(file, strlen(file));
+        if (state_lock >= 0) return 1;
+        g_usleep(50000);
+    }
+    return 0;
 }
 
 int64_t bw_read_tail(const char *path, size_t length, char *out, size_t capacity) {

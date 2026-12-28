@@ -18,6 +18,8 @@ priv extern service Desktop {
     fn publish(stage: [u8], target: [u8]) -> i32 = "bw_publish"
     fn end_input(key: [u8]) = "bw_end_input"
     fn lock_state(path: [u8]) -> i32 = "bw_lock_state"
+    fn lock(path: [u8]) -> i32 = "bw_lock"
+    fn unlock(lock: i32) = "bw_unlock"
     fn read_tail(path: [u8], mut output: [u8]) -> i64 = "bw_read_tail"
     fn copy(text: [u8]) = "bw_copy"
     fn window(action: [u8]) = "bw_window"

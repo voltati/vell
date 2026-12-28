@@ -57,6 +57,11 @@ bloodline --run-overnight
 bloodline --run-automation auto-1
 ```
 
+Only one process starts scheduled automations at a time. While the app is open it runs them itself, and a
+headless pass exits without running anything. If you open the app during a pass, the app shows the results as
+they arrive and takes over the schedule when the pass ends. An automation whose run was cut off by a crash or a
+power cut becomes "failed" and runs again when it is next due.
+
 Morning Digest reports (`.md` + `.json`) are saved in `~/.local/share/bloodline/runs/`.
 
 ## 5. One-off tasks: `bloodline-autopilot`

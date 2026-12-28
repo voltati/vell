@@ -2,6 +2,10 @@ namespace workbench
 
 // Automation schedules, checked on a timer while the app is open and by `bloodline --run-overnight`:
 //   manual | hourly | daily | every 30m | every 2h | 09:00
+//
+// Whoever holds `automations.lock` starts the scheduled runs: the app from when it opens, or one headless pass.
+// Only the holder of `workspace.lock` writes `workspace.json`. A pass leaves each result in a `run-*.json` next to
+// it, and whoever holds that lock moves it into the state: the app if it is open, otherwise the pass.
 
 priv fn small_number(text: str) -> u64 {
     if text.is_empty() || text.len() > 4 { return 0 }
@@ -136,4 +140,61 @@ priv fn run_due_automations(mut app: App, now: str, epoch: u64) needs { Desktop,
     }
     if changed { persist(app) }
     for id in due { run_automation(mut app, id) }
+}
+
+priv fn lock_schedule(dir: str) -> i32 needs { Desktop } {
+    Desktop.lock(std.bytes.of_str(std.path.join(dir, "automations.lock")))
+}
+
+/// Moves the results a pass left into `saved`. Returns their files, to be removed once `saved` is written.
+priv fn merge_runs(dir: str, mut saved: Saved) -> Vec<str> needs { std.sys.Fs } {
+    let files = [std.path.join(dir, entry.name) for entry in std.sys.Fs.list(dir) ?? []
+        if entry.name.starts_with("run-") && entry.name.ends_with(".json")]
+    files.sort()
+    for file in files {
+        let run = try { std.json.decode<Automation>(std.sys.Fs.read_text(file) ?? "")? } catch { std.json.Bad { .. } => continue }
+        for item in mut saved.automations {
+            if item.id != run.id { continue }
+            item.last_epoch = run.last_epoch
+            item.last_day = run.last_day.clone()
+            item.last_status = run.last_status.clone()
+            item.last_report_path = run.last_report_path.clone()
+            item.last_branch = run.last_branch.clone()
+            item.last_output = run.last_output.clone()
+        }
+    }
+    move files
+}
+
+priv fn remove_files(files: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+    for file in files {
+        try { std.sys.Fs.remove(file)? } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove the saved automation result: $file")
+        }
+    }
+}
+
+/// A run whose process ended without a result, after a crash or a power cut, would stay "running" and never start again.
+/// Only the holder of both locks can tell: nobody else runs automations, except for those in `alive`.
+priv fn end_lost_runs(mut saved: Saved, alive: Vec<str>) -> bool {
+    let ended = false
+    for item in mut saved.automations {
+        if item.last_status == "running" && !alive.contains(item.id) {
+            item.last_status = "failed"
+            ended = true
+        }
+    }
+    ended
+}
+
+/// Takes over the schedule when no pass is running, and takes in what a pass did. True when that changed the state.
+priv fn settle_automations(mut app: App) -> bool needs { Desktop, std.sys.Fs, std.sys.Stdio } {
+    let taken = app.schedule_lock < 0
+    if taken { app.schedule_lock = lock_schedule(app.state_root) }
+    let files = merge_runs(app.state_root, mut app.saved)
+    let changed = !files.is_empty()
+    if taken && app.schedule_lock >= 0 && end_lost_runs(mut app.saved, app.started_automations) { changed = true }
+    if changed { persist(app) }
+    remove_files(files)
+    changed
 }

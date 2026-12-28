@@ -650,6 +650,47 @@ test "quitting ends only the automations this window started" {
     assert app.saved.automations[2].last_status == "done"
 }
 
+test "an app opened during an overnight pass waits for it and takes in its results" {
+    provide { Desktop, std.sys.Host } {
+        let root = temp_dir("/tmp")
+        assert !root.is_empty()
+        let run = Automation { id: "nightly", name: "n", provider: "codex", prompt: "old", last_status: "running" }
+        let app = App { saved: Saved { automations: [
+            Automation { id: "nightly", name: "n", provider: "codex", prompt: "edited", last_status: "running" },
+            Automation { id: "lost", name: "l", provider: "codex", prompt: "x", last_status: "running" },
+            Automation { id: "mine", name: "m", provider: "codex", prompt: "x", last_status: "running" }
+        ] }, connections: [], state_file: std.path.join(root, "workspace.json"), state_root: root.clone(), started_automations: ["mine"] }
+
+        let pass = lock_schedule(root)
+        assert pass >= 0
+        assert !settle_automations(mut app)
+        assert app.schedule_lock < 0
+        assert app.saved.automations[0].last_status == "running"
+
+        run.last_status = "done"
+        run.last_day = "2026-12-26"
+        std.sys.write_text(std.path.join(root, "run-1000-1001.json"), std.json.encode(run))?
+        assert settle_automations(mut app)
+        assert app.saved.automations[0].last_status == "done"
+        assert app.saved.automations[0].last_day == "2026-12-26"
+        assert app.saved.automations[0].prompt == "edited"
+        assert app.saved.automations[1].last_status == "running"
+        assert !settle_automations(mut app)
+
+        // The pass is over, so nobody is running what it left behind.
+        Desktop.unlock(pass)
+        assert settle_automations(mut app)
+        assert app.schedule_lock >= 0
+        assert app.saved.automations[1].last_status == "failed"
+        assert app.saved.automations[2].last_status == "running"
+        assert lock_schedule(root) < 0
+        let saved = std.json.decode<Saved>(std.sys.Fs.read_text(app.state_file)?)?
+        assert saved.automations[1].last_status == "failed"
+        Desktop.unlock(app.schedule_lock)
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
 test "code search reads the whole project" {
     provide { Desktop, std.sys.Host } {
         let root = temp_dir("/tmp")
