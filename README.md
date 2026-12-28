@@ -44,6 +44,14 @@ Choose **Open SSH workspace** in search or the project menu to use a remote fold
 
 Choose **Import from GitHub** on the start screen, in the project menu or in search. Vell lists the repositories your `gh` sign-in can see and clones the one you pick into `~/Projects`, then opens it. Connect once in **Settings → GitHub** with a token that has the `repo` and `read:org` scopes, or run `gh auth login`. `gh` keeps the token; Vell does not store it. An existing folder is opened only when it is already a clone of that repository, and is never overwritten.
 
+## Search and handoffs
+
+Press **Ctrl+P** or **Cmd+P** to find chats, commands and skills. With two or more characters, Vell also searches the current checkout (up to 400 readable text files), project notes and memory, recent decisions and buffered terminal output. Select a code match to open its line.
+
+Choose **Hand off to another agent** in the same menu after active and queued work finishes. Vell opens a linked chat in the same checkout with an editable brief from recent messages, reviewed files and decisions. Review the draft and send it when ready.
+
+Vell masks recognized credentials in prompts, saved chat drafts, context previews, handoffs and Markdown exports. Detection covers common token prefixes, bearer tokens, private key blocks and credential assignments. It can miss secrets or mask harmless text. Keep credentials out of prompts and files accessible to agents. Agents can read files and run tools independently.
+
 ## Usage
 
 <img src="assets/vell-usage.svg" width="100%" alt="Usage: tokens, models, projects, costs and limits">
@@ -57,6 +65,7 @@ Open **Usage** in the sidebar to see what Claude Code and Codex used over the la
 | Models | Each model’s share and token breakdown |
 | Projects | Tokens per project folder |
 | Costs | A calculator that uses the prices you enter per million tokens, and a chart of daily cost |
+| Live | Active and up to 40 recent turns per open chat, refreshed every three seconds. Estimates use saved or listed rates. Unpriced turns are excluded from the total. |
 | Limits | The limits your providers report and when they reset |
 
 **Export CSV** saves the daily counts of the selected period to your Downloads folder. Vell warns you once when a limit window drops under 10%.

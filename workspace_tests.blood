@@ -1446,3 +1446,32 @@ test "SSH cannot forge local callbacks or open unrelated filesystem paths" {
         assert !ssh_allowed(action)
     }
 }
+
+test "handoff and prompt redaction cover credentials, complete bearer values and clipped keys" {
+    let raw = "Résumé 🧪 ghp_1234567890123456 Bearer abcdef1234.abcdef345.abcdef999"
+    assert redact_export_text(raw, "") == "Résumé 🧪 [REDACTED] [REDACTED]"
+    assert redact_export_text("task-longprojectidentifier", "") == "task-longprojectidentifier"
+    assert !redact_export_text("-----BEGIN RSA PRIVATE KEY-----\nnever-send", "").contains("never-send")
+    let project = Project { root: "/test", provider: "codex" }
+    append_message(mut project, "you", raw)
+    let brief = handoff_brief(project)
+    assert brief.contains("codex") && brief.contains("[REDACTED]") && !brief.contains("ghp_")
+}
+
+test "credential assignments mask quoted values while preserving non-credential fields" {
+    let raw = "POSTGRES_PASSWORD='hello world'\n{\"api_key\":\"secret\",\"city\":\"Zürich\"}"
+    let safe = redact_export_text(raw, "")
+    assert safe == "POSTGRES_PASSWORD='[REDACTED]'\n{\"api_key\":\"[REDACTED]\",\"city\":\"Zürich\"}"
+    assert redact_export_text(safe, "") == safe
+}
+
+test "live cost counters exclude earlier turns" {
+    let project = Project { root: "/p", running: true, active_prompt: "x", provider: "codex",
+        stats: ProjectStats { input_tokens: 100, output_tokens: 30, cached_tokens: 60 } }
+    let app = App { saved: Saved { projects: [project], selected: "/p" },
+        connections: [Connection { usage_before: TurnUsage { input: 20, output: 5, cached: 10 } }],
+        state_file: "", state_root: "" }
+    let page = live_costs(app)
+    assert page.rows.len() == 1 && page.rows[0].running
+    assert page.rows[0].input == 80 && page.rows[0].output == 25 && page.rows[0].cached == 50
+}

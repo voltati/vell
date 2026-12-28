@@ -325,6 +325,8 @@ function actions() {
     if (changedTurn(item)) add("Second opinion on the last changes", () => act("secondOpinion"));
     add("Plan mode: turn " + (item.plan_mode ? "off" : "on"), () => act("planMode", { data: item.plan_mode ? "0" : "1" }));
     for (const action of [pinAction(home, true), pinAction(item)]) add(action.label, action.run);
+    add("Hand off to another agent", openHandoff, "Handoff");
+    add("Live cost dashboard", () => openUsage("live-costs"));
     add("Branch conversation", () => showPanel("timeline"));
     add("Project memory", () => openMemory(home));
     add("Prompt templates", openPrompts);
@@ -636,7 +638,13 @@ window.receive = message => {
     case "habitPrompt": if (here) { setInput(data()); } break;
     case "branches": if (here) showBranches(data()); break;
     case "pulls": if (here) drawPulls(data()); break;
-    case "found": drawFound(data()); break;
+    case "found": if (message.key === $("find").value) drawFound(data()); break;
+    case "unifiedHits": if (here) extraHits(data()); break;
+    case "liveCosts": drawLiveCosts(data()); break;
+    case "handoffDraft":
+      drafts.set(message.key, message.data);
+      if (here) setInput(message.data);
+      break;
     case "checkpointPlan": if (here) undoResult(data()); break;
     case "gauge": gauges.set(message.key, data()); if (chat()) drawGauge(chat()); break;
     case "limit": if (here) drawLimit(data()); break;

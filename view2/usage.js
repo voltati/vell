@@ -1,8 +1,8 @@
 "use strict";
 
 // Usage in View2. Daily counts are unrounded, including cache reads within input.
-const { openUsage, drawUsage } = (() => {
-  const tabs = { overview: "Overview", activity: "Tokens", "model-usage": "Models", "by-project": "Projects", costs: "Costs", limits: "Limits" };
+const { openUsage, drawUsage, drawLiveCosts } = (() => {
+  const tabs = { overview: "Overview", activity: "Tokens", "model-usage": "Models", "by-project": "Projects", costs: "Costs", "live-costs": "Live", limits: "Limits" };
   const names = ["New input", "Cached input", "Output"];
   const colors = ["var(--accent)", "var(--violet)", "var(--green)"];
   // Prices are kept by the engine. Typed counts only last until the app closes.
@@ -46,7 +46,38 @@ const { openUsage, drawUsage } = (() => {
         el("strong", { textContent: format(value) }), el("small", { textContent: percent(value, total) })))));
   }
 
+  let liveTimer;
+  const liveModels = new Map();
+  $("usage").addEventListener("close", () => clearInterval(liveTimer));
+  function drawLiveCosts(page) {
+    if (active !== "live-costs" || !$("usage").open) return;
+    for (const p of page.prices) listed.set(key(p), [p.input, p.cached, p.output]);
+    for (const r of page.rates || []) if (!rates.has(r.key)) rates.set(r.key, [r.input, r.cached, r.output]);
+    const chats = new Map(model.projects.map(item => [idOf(item), item]));
+    let total = 0, missing = 0, running = 0;
+    const rows = page.rows.sort((a,b) => b.running - a.running || b.finished - a.finished).map(row => {
+      const item = chats.get(row.chat);
+      liveModels.set(key(row), { agent: row.agent, model: row.model, values: [0,0,0], extra: 0 });
+      const amount = costOf(row), tokens = row.input + row.output;
+      if (row.running) running++;
+      if (Number.isFinite(amount)) total += amount;
+      else missing += tokens;
+      return [item ? projectName(item) + " · " + nameOf(item) : row.chat,
+        agentName(row.agent) + " · " + modelName(row), row.running ? "Running" : "Finished",
+        (row.estimated ? "≈ " : "") + number(tokens), Number.isFinite(amount) ? money(amount) : "Unpriced"];
+    });
+    $("live-costs").replaceChildren(stats([["Running", String(running)], ["Estimated cost", money(total)], ["Unpriced tokens", number(missing)]]),
+      note("Only priced turns count toward the estimate. Adjust rates in Costs. ≈ indicates estimated tokens."),
+      rows.length ? table(["Project · Chat", "Agent · Model", "State", "Tokens", "Estimate"], rows) : note("No turns yet."));
+  }
   function show(id) {
+    clearInterval(liveTimer);
+    const live = id === "live-costs";
+    if (live) {
+      act("liveCosts");
+      liveTimer = setInterval(() => act("liveCosts"), 3000);
+    }
+    if (id === "costs" && liveModels.size) request();
     active = id;
     for (const tab of $("usage-nav").children) {
       const selected = tab.dataset.pageId === id;
@@ -55,9 +86,9 @@ const { openUsage, drawUsage } = (() => {
       $(tab.dataset.pageId).hidden = !selected;
     }
     $("tokens").scrollTop = 0;
-    $("period").hidden = id === "limits";
-    $("usage-export").hidden = id === "limits";
-    $("usage-source").textContent = id === "limits" ? "Current provider reports. You are warned when a window drops under 10%."
+    $("period").hidden = live || id === "limits";
+    $("usage-export").hidden = live || id === "limits";
+    $("usage-source").textContent = live ? "Open chats · Active and up to 40 recent turns per chat · Updates every 3 seconds" : id === "limits" ? "Current provider reports. You are warned when a window drops under 10%."
       : id === "costs" ? "Estimates at API list prices, not your bill. Prices you change are saved on this computer."
       : "Local Claude Code and Codex logs · All projects · Includes today";
   }
@@ -149,7 +180,7 @@ const { openUsage, drawUsage } = (() => {
   const price = (tokens, rate) => tokens.map((n, i) => {
     if (n === 0) return 0;
     const each = rate?.[i] ? Number(rate[i]) : NaN;
-    return each >= 0 ? n / 1e6 * each : NaN;
+    return Number.isFinite(each) && each >= 0 ? n / 1e6 * each : NaN;
   });
 
   function savePrices(id, values) {
@@ -195,6 +226,8 @@ const { openUsage, drawUsage } = (() => {
   }
 
   function calculator(models, bars) {
+    const ids = new Set(models.map(key));
+    models = models.concat([...liveModels.values()].filter(m => !ids.has(key(m))));
     const select = el("select", { ariaLabel: "Model for cost estimate" });
     for (const m of models) select.add(new Option(agentName(m.agent) + " · " + modelName(m),key(m)));
     select.add(new Option("Custom scenario","custom"));
@@ -274,7 +307,7 @@ const { openUsage, drawUsage } = (() => {
     $("usage-refresh").disabled = page.loading;
     if (page.loading && lastPage?.days === period && lastPage.bars.length) return;
     // Quota updates arrive separately. Keep the calculator intact when only a limit changes.
-    const fingerprint = JSON.stringify([page.days,page.failed,page.loading,page.bars]);
+    const fingerprint = liveModels.size + JSON.stringify([page.days,page.failed,page.loading,page.bars]);
     if (lastPage?.fingerprint === fingerprint) return;
     lastPage = { ...page, fingerprint };
     const rows = page.bars.flatMap(b => b.rows);
@@ -309,5 +342,5 @@ const { openUsage, drawUsage } = (() => {
     if (!busy) calculator(models, page.bars);
   }
   show(active);
-  return { openUsage, drawUsage };
+  return { openUsage, drawUsage, drawLiveCosts };
 })();

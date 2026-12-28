@@ -707,9 +707,11 @@ async function smoke() {
   $("prompt-list").firstChild.click();
   $("prompt-use").click();
   check($("input").value === "Review for regressions", "Template did not insert");
+  type("Review for regressions ghp_1234567890123456");
   showPanel("ctx");
   [...$("ctx").querySelectorAll("button")].find(b => b.textContent === "Preview context").click();
   await wait(() => $("context-preview").textContent.includes("fixture memory") && $("context-preview").textContent.includes("Review for regressions"), "Context preview missing draft or memory");
+  check($("context-preview").textContent.includes("[REDACTED]") && !$("context-preview").textContent.includes("ghp_"), "Credential exposed in preview");
   type("");
   showPanel("timeline");
   check($("timeline").textContent.includes("Decision") && $("timeline").textContent.includes(" in / "), "Timeline missing decisions or tokens");
@@ -747,6 +749,27 @@ async function smoke() {
   document.querySelector(".ask .primary").click();
   await wait(() => $("merge-list").textContent.includes("Merged by fast-forward"), "Merge failed");
   $("panel-close").click();
+
+  findFor("main.txt");
+  await wait(() => finds.some(f => f.kind === "Files"), "Missing unified file result");
+  useFound(finds.findIndex(f => f.kind === "Files"));
+  await wait(() => !$("file-body").disabled, "Search did not open file");
+  $("file-close").click();
+  openUsage("live-costs");
+  await wait(() => $("live-costs").querySelector("table"), "Missing recent turn costs");
+  drawLiveCosts({ prices: [{agent:"codex", model:"demo", input:"1"}], rows: [
+    {chat:a, agent:"codex", model:"demo", input:1000000, cached:0, output:0, running:true},
+    {chat:a, agent:"codex", model:"unknown", input:123, cached:0, output:0, running:false}
+  ]});
+  check($("live-costs").textContent.includes("$1.00") && $("live-costs").textContent.includes("Unpriced tokens123"), "Live pricing failed");
+  $("usage-close").click();
+  const priorAgent = chat().provider, priorRoot = chat().root;
+  openHandoff();
+  $("handoff-targets").querySelector("button").click();
+  await wait(() => shown !== a && $("input").value.includes("Next step:"), "Missing handoff draft");
+  check(!busy(chat()) && !chat().session && chat().provider !== priorAgent && chat().root === priorRoot && chat().branch_source === a, "Wrong handoff target");
+  select(a);
+  await wait(() => shown === a, "Could not return from handoff");
 
   // Markdown stays text
   const box = el("div");

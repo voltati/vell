@@ -249,7 +249,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
             render(app)
         }
         "window" => Desktop.window(std.bytes.of_str(data))
-        "find" => emit("found", "", std.json.encode(find_chats(app.saved.projects, data)))
+        "find" => emit("found", data, std.json.encode(find_chats(app.saved.projects, data)))
         "browserFrame" => Desktop.frame(std.bytes.of_str(data))
         "copy" => Desktop.copy(std.bytes.of_str(excerpt(data, 500000)))
         "hidePreview" => Desktop.preview([])
@@ -546,6 +546,22 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             return
         }
         "secondOpinion" => second_opinion(mut app, index)
+        "handoff" => handoff_chat(mut app, index, data)
+        "unifiedSearch" => {
+            if data.trim().len() < 2 || data.len() > 256 { return }
+            let item = app.saved.projects[index]
+            let root = item.root.clone()
+            let paths = paths_for(root)
+            let hits = search_project(root, paths, data, 12)
+            let files = filter_files(paths, data, 6)
+            let notes = read_text_or_empty(notes_path(app.state_root, owner_id(item)))
+            let rows: Vec<SearchHit> = []
+            search_in_text("Notes", notes, data, 4, mut rows)
+            for hit in mut hits { hit.text = redact_export_text(hit.text, "") }
+            for hit in mut rows { hit.text = redact_export_text(hit.text, "") }
+            emit("unifiedHits", chat_id(item), std.json.encode(UnifiedHits { query: data.clone(), paths: files, files: hits, notes: rows }))
+            return
+        }
         "reviewTree" | "mergeTree" => {
             merge_tree_action(mut app, index, request, op == "mergeTree")
             return
@@ -555,7 +571,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             let system = if provider.starts_with("api:") || (provider != "claude" && !app.saved.projects[index].session.is_empty()) { "" } else { session_context(app, index) }
             let lead = turn_context(app, index, data)
             let prompt = if provider.starts_with("api:") { data.clone() } else { expand_command(app, app.saved.projects[index].root, provider, data) }
-            emit("contextPreview", chat_id(app.saved.projects[index]), "$system$lead$prompt")
+            emit("contextPreview", chat_id(app.saved.projects[index]), redact_export_text("$system$lead$prompt", ""))
             return
         }
         "qaStop" => {
@@ -630,7 +646,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             }
         }
         "prompt" => {
-            let prompt_text = excerpt(data, 60000)
+            let prompt_text = protected_prompt(excerpt(data, 60000))
             if habit_of(app.saved.projects, app.saved.habits, prompt_text) is .Some(habit) {
                 emit("habit", chat_id(app.saved.projects[index]), std.json.encode(habit))
             }
@@ -738,7 +754,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "editQueued" => {
             let at = request.u64_or("at", 0) ?? 0
-            if edit_queued_message(mut app.saved.projects[index], at, property(request, "from"), data) {
+            if edit_queued_message(mut app.saved.projects[index], at, property(request, "from"), protected_prompt(data)) {
                 drain_turns(mut app)
             }
         }
@@ -831,6 +847,10 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             if focus == "codex" || focus == "all" { request_codex_quota(mut app, true) }
             if focus == "antigravity" || focus == "all" { request_antigravity_quota(mut app, true) }
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, true)))
+            return
+        }
+        "liveCosts" => {
+            emit("liveCosts", "", std.json.encode(live_costs(app)))
             return
         }
         "usagePage" => {

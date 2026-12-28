@@ -75,6 +75,14 @@ priv fn pull_page(output: str, status: str) -> PullPage {
 }
 
 @derive(std.Json)
+priv struct UnifiedHits {
+    query: str
+    paths: Vec<str>
+    files: Vec<SearchHit>
+    notes: Vec<SearchHit>
+}
+
+@derive(std.Json)
 priv struct FoundChat {
     id: str
     title: str

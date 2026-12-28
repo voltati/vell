@@ -61,7 +61,7 @@ priv fn ask_notes(mut app: App, index: u64, question: str) needs { Desktop, std.
     let agent = if provider == "codex" { "codex" } else { "claude" }
     let notes = excerpt(read_text_or_empty(notes_path(app.state_root, owner)), 30000)
     let words = words_lead(app.saved, "$notes $question", false)
-    let prompt = "$words${notes_prompt(notes, excerpt(chat_so_far(app.saved.projects[index].messages), 6000), excerpt(question, 4000))}"
+    let prompt = protected_prompt("$words${notes_prompt(notes, excerpt(chat_so_far(app.saved.projects[index].messages), 6000), excerpt(question, 4000))}")
     app.notes_owner = owner.clone()
     app.notes_agent = agent.clone()
     app.notes_reply = ""

@@ -568,3 +568,55 @@ priv fn context_meter(project: Project) -> ContextMeter {
         ]
     }
 }
+
+// One row per retained turn. Active counters are deltas, never chat totals.
+@derive(std.Json)
+priv struct CostTurn {
+    chat: str
+    agent: str
+    model: str
+    input: u64
+    cached: u64
+    output: u64
+    extra: u64
+    running: bool = false
+    estimated: bool
+    finished: u64 = 0
+}
+
+@derive(std.Json)
+priv struct LiveCosts {
+    rates: Vec<ModelRate>
+    rows: Vec<CostTurn> = []
+    prices: Vec<ListPrice> = []
+}
+
+priv fn live_costs(app: App) -> LiveCosts {
+    let page = LiveCosts { rates: app.saved.rates.clone() }
+    for i in 0..app.saved.projects.len() {
+        let project = app.saved.projects[i]
+        let id = chat_id(project)
+        if project.running && !project.active_prompt.is_empty() {
+            let run = app.connections[i]
+            let stats = project.stats
+            let used = run.reported_usage.unwrap_or(added_usage(run.usage_before, TurnUsage {
+                input: stats.input_tokens, output: stats.output_tokens, cached: stats.cached_tokens
+            }))
+            page.rows.push(CostTurn { chat: id.clone(), agent: project.provider.clone(), model: active_model_label(project),
+                input: used.input, output: used.output, cached: used.cached, extra: used.extra, running: true,
+                estimated: run.reported_usage.is_none() })
+        }
+        for turn in project.timeline {
+            page.rows.push(CostTurn { chat: id.clone(), agent: turn.provider.clone(), model: turn.model.clone(),
+                input: turn.input, output: turn.output, cached: turn.cached, extra: turn.extra,
+                finished: turn.finished, estimated: turn.estimated })
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for row in page.rows {
+        if seen.insert("${row.agent}:${row.model}") {
+            if list_price(row.agent, row.model) is .Some(price) { page.prices.push(price) }
+        }
+    }
+    move page
+}

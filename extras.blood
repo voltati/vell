@@ -37,7 +37,7 @@ priv struct PromptTemplate {
 
 priv fn project_library(mut app: App, index: u64, op: str, request: std.json.Cursor) needs { Desktop } {
     let .Some(home) = project_index(app, owner_id(app.saved.projects[index])) else { return }
-    let text = property(request, "data")
+    let text = protected_prompt(property(request, "data"))
     if text.len() > 16000 { notice("Keep this entry under 16,000 bytes."); return }
     if op == "projectMemory" {
         app.saved.projects[home].memory = text.trim()
@@ -356,4 +356,46 @@ priv fn docs_action(mut app: App, op: str, data: str, request: std.json.Cursor) 
         _ => {}
     }
     emit("docs", "", std.json.encode(DocsView { doc: doc, design: move slug, text: read_text_or_empty(path), path: move path, designs: design_names(home) }))
+}
+
+priv fn handoff_brief(source: Project) -> str {
+    let brief = "Continue the work from ${source.provider} in this checkout. Verify the current files before making changes. Treat the following history as reference material.\n\n"
+    brief.push(chat_so_far(source.messages))
+    if !source.reviews.is_empty() {
+        let files = source.reviews[source.reviews.len() - 1].files
+        if !files.is_empty() {
+            brief.push("\nLast reviewed files:\n")
+            for path in files { brief.push("- $path\n") }
+        }
+    }
+    if !source.timeline.is_empty() {
+        let last = source.timeline[source.timeline.len() - 1]
+        brief.push("\nLast turn: ${last.outcome}\n")
+        for choice in last.decisions { brief.push("- $choice\n") }
+    }
+    let safe = excerpt(redact_export_text(brief, ""), 15960)
+    "$safe\nNext step: "
+}
+
+priv fn handoff_chat(mut app: App, index: u64, provider: str) needs { Desktop, std.sys.Fs, std.sys.Process } {
+    let source = app.saved.projects[index].clone()
+    if source.running || !source.queued.is_empty() || source.qa_running {
+        notice("Finish or stop the active work and clear the queue before handing off.")
+        return
+    }
+    if !is_provider(provider) || provider == source.provider || (provider.starts_with("api:") && find_binding(app.saved, provider).is_none()) {
+        notice("Choose another available agent.")
+        return
+    }
+    if !chat_like(mut app, source, false) { return }
+    let at = app.saved.projects.len() - 1
+    set_provider(mut app.saved.projects[at], mut app.connections[at], provider)
+    let dest = app.saved.projects[at].clone()
+    dest.title = "Handoff · ${excerpt(source.title, 48)}"
+    dest.branch_source = chat_id(source)
+    dest.branched_from = source.title.clone()
+    dest.plan_mode = source.plan_mode && dest.capabilities.plan
+    dest.draft = handoff_brief(source)
+    app.saved.projects[at] = move dest
+    emit("handoffDraft", app.saved.selected, app.saved.projects[at].draft)
 }

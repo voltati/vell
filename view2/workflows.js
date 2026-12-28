@@ -348,8 +348,8 @@ $("ssh-retry").onclick = () => send("sshReconnect");
 $("ssh-close").onclick = () => send("quit");
 
 let editor = null;
-function openWorkspaceFiles() {
-  editor = { key: model.selected, path: "", expected: "", paths: [], pending: false };
+function openWorkspaceFiles(path = "", line = 0) {
+  editor = { key: model.selected, path: "", expected: "", paths: [], pending: false, jump: line };
   $("file-path").textContent = chat().root;
   $("file-filter").value = $("file-body").value = $("file-result").textContent = "";
   $("file-body").disabled = $("file-save").disabled = true;
@@ -357,6 +357,12 @@ function openWorkspaceFiles() {
   $("workspace-files").showModal();
   $("file-filter").focus();
   act("files");
+  if (path) {
+    editor.path = path;
+    editor.pending = true;
+    $("file-path").textContent = path;
+    act("workspaceRead", { path });
+  }
 }
 function dirtyFile() {
   return editor && !$("file-body").disabled && $("file-body").value !== editor.expected.replace(/\r\n?/g, "\n");
@@ -406,6 +412,25 @@ function receiveFile(message) {
   }
   editor.expected = $("file-body").value = message.data;
   $("file-body").disabled = false;
+  if (editor.jump) { selectLine($("file-body"), editor.jump); editor.jump = 0; }
   $("file-save").disabled = true;
   $("file-result").textContent = message.kind === "fileSaved" ? "Saved" : "";
+}
+
+function openHandoff() {
+  const item = chat();
+  if (!item) return;
+  if (busy(item) || item.queued.length || item.qa_running) {
+    notice("Finish the turn, checks and queued work before handing off.");
+    return;
+  }
+  $("handoff-from").textContent = agentName(item.provider) + " · " + item.root;
+  const targets = [...Object.entries(agents), ...model.bindings.map(b => ["api:" + b.id, b.label])];
+  $("handoff-targets").replaceChildren(...targets.filter(([id]) => id !== item.provider).map(([id, label]) =>
+    el("button", { className: "outline", textContent: label, onclick: () => {
+      $("handoff").close();
+      saveDraft();
+      send("handoff", { chat: idOf(item), data: id });
+    }})));
+  $("handoff").showModal();
 }

@@ -958,11 +958,12 @@ priv fn record_local_tool_result(mut project: Project, mut run: Connection, tc: 
     } else {
         run.local_consecutive_errors = 0
     }
-    append_message(mut project, "tool", excerpt(result, 4000))
+    let safe = redact_export_text(result, "")
+    append_message(mut project, "tool", excerpt(safe, 4000))
     run.local_messages.push(LocalMessage {
         role: "tool",
         tool_call_id: tc.id.clone(),
-        content: excerpt(result, 12000)
+        content: excerpt(safe, 12000)
     })
 }
 

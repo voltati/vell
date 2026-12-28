@@ -154,7 +154,7 @@ priv fn local_chat_prompt(app: App, index: u64, binding: ApiBinding) -> str need
             prompt.push("\n<blood-resources>\n$resources\n</blood-resources>\n")
         }
     }
-    move prompt
+    protected_prompt(prompt)
 }
 
 priv fn local_folder_path(raw: str) -> str needs { Desktop, std.sys.Env } {

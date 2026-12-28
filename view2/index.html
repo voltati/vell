@@ -194,9 +194,9 @@
     </div>
   </main>
   <div id="notice" role="status" aria-live="polite" hidden></div>
-  <dialog id="found-window" aria-label="Search chats, commands and skills">
+  <dialog id="found-window" aria-label="Search chats, commands, code, notes and more">
     <header data-icon="search">
-      <input id="find" role="combobox" aria-expanded="true" aria-controls="found" aria-autocomplete="list" aria-label="Search chats, commands and skills" placeholder="Search chats, commands and skills" autocomplete="off" spellcheck="false" autofocus>
+      <input id="find" role="combobox" aria-expanded="true" aria-controls="found" aria-autocomplete="list" aria-label="Search chats, commands, code, notes and more" placeholder="Search chats, commands, code, notes and more" autocomplete="off" spellcheck="false" autofocus>
       <button type="button" class="only" data-icon="close" data-close aria-label="Close search"></button>
     </header>
     <div id="found" role="listbox" aria-label="Results"></div>
@@ -233,6 +233,7 @@
       <section id="activity" hidden></section>
       <section id="model-usage" hidden></section>
       <section id="by-project" hidden></section>
+      <section id="live-costs" hidden></section>
       <section id="costs" hidden></section>
       <section id="limits" hidden></section>
     </div>
@@ -296,6 +297,12 @@
     <p class="foot" id="memory-note"></p>
     <textarea id="memory-text" rows="12" aria-label="Project memory" placeholder="Architecture decisions, conventions, known issues…"></textarea>
     <div class="row"><button id="memory-save" class="primary">Save memory</button></div>
+  </dialog>
+  <dialog id="handoff" class="sheet" aria-labelledby="handoff-title">
+    <header><h2 id="handoff-title">Hand off to another agent</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>
+    <p id="handoff-from"></p>
+    <p class="foot">Choose the next agent. Review recent messages, decisions and changed file names in a new draft before sending. Both chats use the same checkout.</p>
+    <div id="handoff-targets"></div>
   </dialog>
   <dialog id="prompts" class="sheet" aria-labelledby="prompts-title">
     <header><h2 id="prompts-title">Prompt templates</h2><button class="only" data-icon="close" data-close aria-label="Close"></button></header>

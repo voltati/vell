@@ -164,6 +164,7 @@ function switchNotes() {
 function drawNotes(owner, page) {
   if (owner !== idOf(homeOf(chat())) && owner !== homeOf(chat())?.root) return;
   if (!notesDirty && $("notes-text").value !== page.text) $("notes-text").value = page.text;
+  if (noteJump) { selectLine($("notes-text"), noteJump); noteJump = 0; }
   notesBusy = page.busy;
   $("notes-state").textContent = page.busy ? `${agentName(page.agent)} is reading` : "";
   $("notes-state").className = page.busy ? "live" : "";
@@ -475,20 +476,81 @@ function focusFind() {
   if (chat()) act("commands");
   askFind();
 }
+let searchTimer, searchChats = [], searchExtras = [];
 function askFind() {
+  clearTimeout(searchTimer);
   findAt = 0;
   $("found").scrollTop = 0;
-  send("find", { data: $("find").value });
+  const query = $("find").value, key = model.selected;
+  searchChats = [];
+  searchExtras = [];
+  send("find", { data: query });
   drawFound([]);
+  if (key && query.trim().length >= 2) {
+    searchTimer = setTimeout(() => {
+      if (!searchDialog.open || model.selected !== key || $("find").value !== query) return;
+      if (notesDirty) saveNotes();
+      act("unifiedSearch", { data: query.trim() });
+    }, 250);
+  }
+}
+function selectLine(input, line) {
+  input.focus();
+  const lines = input.value.split("\n");
+  const start = lines.slice(0, line-1).reduce((n, s) => n + s.length + 1, 0);
+  input.setSelectionRange(start, start + (lines[line-1]?.length || 0));
+  input.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(input).lineHeight));
+}
+let noteJump = 0;
+function extraHits(page) {
+  if (!searchDialog.open || page.query !== $("find").value.trim() || !chat()) return;
+  const rows = [], query = page.query.toLowerCase(), matches = text => text.toLowerCase().includes(query);
+  const memory = homeOf(chat());
+  if (matches(memory.memory)) rows.push({ kind: "Memory", label: projectName(memory), hint: "Project instructions",
+    run: () => { openMemory(memory); selectLine($("memory-text"), memory.memory.split("\n").findIndex(matches)+1); } });
+  for (const hit of page.notes) rows.push({ kind: "Notes", label: "Line " + hit.line, hint: hit.text,
+    run: () => {
+      if (notesOpen()) selectLine($("notes-text"), hit.line);
+      else { noteJump = hit.line; showNotes(true); }
+    } });
+  const item = chat();
+  for (const turn of [...item.timeline].reverse()) {
+    const decision = turn.decisions.find(matches);
+    if (!decision) continue;
+    rows.push({ kind: "Decisions", label: line(turn.title), hint: decision, run: () => {
+      showPanel("timeline");
+      const node = [...$("timeline").children].find(n => n.dataset.turn === turn.id);
+      if (node) { node.open = true; node.querySelector("summary").focus(); node.scrollIntoView({ block: "start" }); }
+    } });
+  }
+  const term = shells.get(model.selected)?.term;
+  if (term) {
+    const buf = term.buffer.active;
+    for (let i=buf.length-1, found=0; i>=0 && found<5; i--) {
+      const text = buf.getLine(i)?.translateToString(true) || "";
+      if (!matches(text)) continue;
+      found++;
+      rows.push({ kind: "Terminal", label: "Line " + (i+1), hint: text, run: () => {
+        showTerminal(true);
+        requestAnimationFrame(() => { term.scrollToLine(i); term.selectLines(i, i); });
+      } });
+    }
+  }
+  for (const path of page.paths) rows.push({ kind: "Files", label: path, run: () => openWorkspaceFiles(path) });
+  for (const hit of page.files) rows.push({ kind: "Code", label: hit.path + " · " + hit.line, hint: hit.text,
+    run: () => openWorkspaceFiles(hit.path, hit.line) });
+  searchExtras = rows;
+  drawFound(searchChats);
 }
 function drawFound(chats) {
   if (!searchDialog.open) return;
+  searchChats = chats;
   const query = $("find").value.trim().toLowerCase(), words = query.split(/\s+/).filter(Boolean);
   const match = text => words.every(word => text.toLowerCase().includes(word));
   const commandsFound = actions().filter(row => match(row.label + " " + row.hint)).map(row => ({ ...row, kind: "Commands" }));
   const skills = query.length > 1 ? commands.filter(c => !c.hidden && match(c.cmd + " " + c.desc)).map(c => ({ kind: "Skills", label: c.cmd.slice(1), hint: c.desc, run: () => setInput(`${c.cmd} ${$("input").value}`) })) : [];
   finds = [...chats.filter(row => !query ? row.id !== model.selected : true).map(row => ({ kind: query ? "Chats" : "Recent", label: row.title || row.project, hint: row.text || row.project, run: () => select(row.id) })),
-    ...commandsFound, ...skills];
+    ...commandsFound, ...skills, ...searchExtras];
   findAt = Math.min(findAt, Math.max(0, finds.length - 1));
   paintFound();
 }

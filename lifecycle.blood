@@ -110,7 +110,10 @@ priv fn restore_chat(mut project: Project) {
 }
 
 priv fn save_chat_view(mut project: Project, request: std.json.Cursor) {
-    if (request.get_field("draft") ?? .None) is .Some(_) { project.draft = excerpt(property(request, "draft"), 60000) }
+    if (request.get_field("draft") ?? .None) is .Some(_) {
+        let draft = property(request, "draft")
+        project.draft = if draft.is_empty() { "" } else { excerpt(redact_export_text(draft, ""), 60000) }
+    }
     if (request.get_field("selected_file") ?? .None) is .Some(_) {
         project.selected_file = excerpt(property(request, "selected_file"), 4096)
     }
@@ -132,6 +135,8 @@ priv struct TurnRecord {
     input: u64
     output: u64
     estimated: bool
+    cached: u64 = 0
+    extra: u64 = 0
     decisions: Vec<str>
     route: str
 }
@@ -187,14 +192,14 @@ priv fn turn_end(mut project: Project, mut run: Connection) {
             project.stats.output_tokens = before.output + usage.output
             project.stats.cached_tokens = before.cached + usage.cached
         }
-        let current = TurnUsage { input: project.stats.input_tokens, output: project.stats.output_tokens }
+        let current = TurnUsage { input: project.stats.input_tokens, output: project.stats.output_tokens, cached: project.stats.cached_tokens }
         let turn = added_usage(before, current)
         if project.timeline.len() >= 40 { let _old = project.timeline.try_remove(0) }
         project.timeline.push(TurnRecord {
             id: project.turn_id.clone(), title: excerpt(project.active_prompt, 140),
             provider: project.provider.clone(), model: active_model_label(project),
             outcome: project.phase.clone(), finished: project.finished_at, seconds: project.worked_secs,
-            input: turn.input, output: turn.output, estimated: run.reported_usage.is_none(),
+            input: turn.input, output: turn.output, cached: turn.cached, extra: run.reported_usage.unwrap_or(TurnUsage {}).extra, estimated: run.reported_usage.is_none(),
             decisions: run.decisions.clone(), route: project.route_reason.clone()
         })
         if turn.input + turn.output > 0 { record_turn_sample(mut project.stats, turn.input + turn.output) }
@@ -274,11 +279,12 @@ priv fn drain_turns(mut app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
             app.saved.turn_seq += 1
             app.saved.projects[index].queue_order = app.saved.turn_seq
         }
-        launch_turn(mut app, index, text)
+        launch_turn(mut app, index, protected_prompt(text))
     }
 }
 
-priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+priv fn submit_prompt(mut app: App, index: u64, raw: str, mode: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let text = protected_prompt(raw)
     if text.trim().is_empty() { return }
     if app.saved.projects[index].draft.trim() == text.trim() { app.saved.projects[index].draft = "" }
     if app.saved.projects[index].queue_paused && !app.saved.projects[index].queued.is_empty() {
@@ -300,7 +306,7 @@ priv fn submit_prompt(mut app: App, index: u64, text: str, mode: str) needs { De
         let images = context_images(app, index)
         let sending: Vec<str> = [image.id.clone() for image in images]
         let imported = context_for_prompt(app, index)
-        steer(mut app.saved.projects[index], mut app.connections[index], "$imported$expanded", images)
+        steer(mut app.saved.projects[index], mut app.connections[index], protected_prompt("$imported$expanded"), images)
         mark_sent(mut app.saved.refs, mut app.connections[index].sent_refs, sending)
         context_consumed(mut app, index)
         return
@@ -351,17 +357,17 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
     app.connections[index].browser = browser_server(app.saved.prefs.agent_browser)
     turn_begin(mut app, index, text)
     let fresh = !app.connections[index].started && app.saved.projects[index].session.is_empty()
-    let lead = turn_context(app, index, text)
+    let lead = protected_prompt(turn_context(app, index, text))
     if provider.starts_with("api:") {
         append_message(mut app.saved.projects[index], "you", text)
         if find_binding(app.saved, provider) is .Some(binding) {
-            start_api_prompt(mut app, index, binding, "$lead$text")
+            start_api_prompt(mut app, index, binding, protected_prompt("$lead$text"))
         } else {
             append_message(mut app.saved.projects[index], "status", "The selected API binding is unavailable. Choose a provider and retry.")
         }
         if app.saved.projects[index].running { context_consumed(mut app, index) }
     } else if is_provider(provider) {
-        let soul_block = session_context(app, index)
+        let soul_block = protected_prompt(session_context(app, index))
         let cli_lead = if provider == "claude" {
             app.connections[index].pending_system_prompt = soul_block
             "$lead"
@@ -372,7 +378,7 @@ priv fn launch_turn(mut app: App, index: u64, text: str) needs { Desktop, std.sy
             app.connections[index].pending_system_prompt = ""
             "$lead"
         }
-        let expanded = expand_command(app, app.saved.projects[index].root, provider, text)
+        let expanded = protected_prompt(expand_command(app, app.saved.projects[index].root, provider, text))
         attach_images(mut app, index)
         let sending: Vec<str> = [image.id.clone() for image in app.connections[index].images]
         start_prompt(mut app.saved.projects[index], mut app.connections[index], expanded, cli_lead)

@@ -544,7 +544,7 @@ priv fn assemble_agent_prompt(
         }
     }
 
-    excerpt(out, 16000)
+    excerpt(redact_export_text(out, ""), 16000)
 }
 
 priv fn build_agents_snapshot(app: App) -> AgentsSnapshot needs { std.sys.Fs } {
