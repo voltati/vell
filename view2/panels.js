@@ -659,7 +659,7 @@ window.receive = message => {
     case "sshStatus": showSSHStatus(message.key, message.data); break;
     case "files": case "filesFiltered": if (here && $("workspace-files").open) drawWorkspaceFiles(data()); break;
     case "fileLoaded": case "fileSaved": case "fileError": receiveFile(message); break;
-    case "state": drawState(data()); if ($("settings").open) drawSettings(); break;
+    case "state": takeState(fillState(data(), message.tab)); break;
     case "prefs":
       model.prefs = data();
       if (!model.prefs.agent_browser && (agentPage || agentUrl)) {

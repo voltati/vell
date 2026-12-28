@@ -132,7 +132,7 @@ priv fn chat_action(mut app: App, op: str, key: str, data: str, request: std.jso
         _ => {}
     }
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 /// Name, icon and color of a project. They belong to its first chat.

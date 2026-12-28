@@ -123,7 +123,7 @@ priv fn save_chat_view(mut project: Project, request: std.json.Cursor) {
     project.scroll_top = request.u64_or("scroll_top", project.scroll_top) ?? project.scroll_top
 }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct TurnRecord {
     id: str
     title: str

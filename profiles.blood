@@ -664,7 +664,7 @@ priv fn save_agent_profile(mut app: App, request: std.json.Cursor) needs { Deskt
         notice("Created agent profile: $name.")
     }
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
 }
 
@@ -687,7 +687,7 @@ priv fn delete_agent_profile(mut app: App, slug: str) needs { Desktop, std.sys.F
         std.sys.IoError { .. } => notice("Removed profile entry (directory cleanup skipped).")
     }
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
     notice("Deleted agent profile: $name.")
 }
@@ -715,7 +715,7 @@ priv fn duplicate_agent_profile(mut app: App, slug: str) needs { Desktop, std.sy
 
     app.saved.agent_profiles.push(move copy)
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
     notice("Cloned profile as $new_slug.")
 }
@@ -814,7 +814,7 @@ priv fn import_agent_from_path(mut app: App, raw_path: str, is_folder: bool) nee
     let imported_name = imported.name.clone()
     app.saved.agent_profiles.push(move imported)
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
     notice("Imported agent profile: $imported_name.")
 }
@@ -1052,7 +1052,7 @@ priv fn bind_chat_agent_profile(mut app: App, index: u64, slug: str) needs { Des
         app.saved.projects[index].agent_profile = ""
         reset_agent(mut app.saved.projects[index], mut app.connections[index])
         persist(app)
-        render(app)
+        render(mut app)
         notice("Cleared chat agent profile.")
         return
     }
@@ -1073,6 +1073,6 @@ priv fn bind_chat_agent_profile(mut app: App, index: u64, slug: str) needs { Des
     reset_agent(mut app.saved.projects[index], mut app.connections[index])
     append_message(mut app.saved.projects[index], "status", "Active agent profile: ${profile.name} (${profile.slug}).")
     persist(app)
-    render(app)
+    render(mut app)
     notice("Chat bound to ${profile.name}.")
 }

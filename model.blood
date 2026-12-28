@@ -2,7 +2,7 @@ namespace workbench
 
 const NEW_SESSION: str = "The next prompt will start a new provider session."
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct Message {
     chapter: str = ""
     turn_id: str = ""
@@ -54,7 +54,7 @@ priv struct UiPrefs {
     fun: bool = true
 }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct ConversationFork {
     id: str
     title: str
@@ -284,7 +284,7 @@ priv struct Automation {
     agent_profile: str = ""
 }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct ReferenceAsset {
     id: str
     name: str
@@ -506,6 +506,7 @@ priv struct App {
     cached_files: Vec<str> = []
     cached_files_at: u64 = 0
     started_automations: Vec<str> = []
+    shown: Shown = Shown {}
     catalogs: Vec<ProviderModels> = []
     agy_probe_log: str = ""
     opencode_probe_log: str = ""
@@ -919,7 +920,7 @@ priv struct InboxEntry {
     question: ApprovalView
 }
 
-priv fn render(app: App) needs { Desktop } {
+priv fn render(mut app: App) needs { Desktop } {
     let inbox: Vec<InboxEntry> = []
     for i in 0..app.saved.projects.len() {
         let queue = app.connections[i].approvals
@@ -933,7 +934,7 @@ priv fn render(app: App) needs { Desktop } {
     if project_index(app, app.saved.selected) is .Some(index) {
         emit("meter", app.saved.selected, std.json.encode(context_meter(app.saved.projects[index])))
     }
-    emit("state", "", std.json.encode(app.saved))
+    emit_event(state_event(mut app.saved, mut app.shown))
     if project_index(app, app.saved.selected) is .Some(index) {
         let queue = app.connections[index].approvals
         if queue.get_view(0) is .Some(approval) {
@@ -1128,7 +1129,7 @@ priv fn fork_conversation(mut app: App, index: u64, raw_title: str) needs { Desk
     reset_agent(mut app.saved.projects[index], mut app.connections[index])
     append_message(mut app.saved.projects[index], "status", "Forked from \"$title\". Next prompt continues in a fresh branch.")
     persist(app)
-    render(app)
+    render(mut app)
     notice("Conversation forked ($title).")
 }
 
@@ -1159,7 +1160,7 @@ priv fn switch_fork(mut app: App, index: u64, fork_id: str) needs { Desktop, std
     app.saved.projects[index].session = target.session
     app.saved.projects[index].messages = target.messages
     persist(app)
-    render(app)
+    render(mut app)
     notice("Switched to branch: ${target.title}.")
 }
 
@@ -1247,7 +1248,7 @@ priv fn select_chat(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
     app.last_code_text = ""
     Desktop.preview([])
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 priv fn drop_chat(mut app: App, index: u64) needs { Desktop, std.sys.Fs } {
@@ -1306,7 +1307,7 @@ priv fn close_project(mut app: App, path: str) needs { Desktop, std.sys.Fs } {
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 priv fn is_provider(name: str) -> bool {
@@ -1429,7 +1430,7 @@ priv fn save_binding(mut app: App, request: std.json.Cursor) needs { Desktop, st
         app.saved.bindings.push(move binding)
     }
     persist(app)
-    render(app)
+    render(mut app)
     notice("API binding saved.")
 }
 
@@ -1444,7 +1445,7 @@ priv fn delete_binding(mut app: App, raw_id: str) needs { Desktop, std.sys.Fs } 
     }
     let _removed = app.saved.bindings.try_remove(index)
     persist(app)
-    render(app)
+    render(mut app)
     notice("API binding removed.")
 }
 
@@ -1517,14 +1518,14 @@ priv fn save_automation(mut app: App, request: std.json.Cursor) needs { Desktop,
             entry.last_branch = app.saved.automations[i].last_branch.clone()
             app.saved.automations[i] = move entry
             persist(app)
-            render(app)
+            render(mut app)
             notice("Automation updated.")
             return
         }
     }
     app.saved.automations.push(move entry)
     persist(app)
-    render(app)
+    render(mut app)
     notice("Automation saved.")
 }
 
@@ -1536,7 +1537,7 @@ priv fn toggle_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 priv fn delete_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
@@ -1547,7 +1548,7 @@ priv fn delete_automation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
     notice("Automation deleted.")
 }
 
@@ -1614,7 +1615,7 @@ priv fn run_automation(mut app: App, id: str) needs { Desktop, std.sys.Env, std.
     app.saved.automations[idx].last_status = "running"
     app.saved.automations[idx].last_output = ""
     persist(app)
-    render(app)
+    render(mut app)
     notice("Running automation: ${auto.name}")
 }
 
@@ -1656,7 +1657,7 @@ priv fn add_reference(mut app: App, request: std.json.Cursor) needs { Desktop, s
         once, attachment_chat: move attachment_chat
     })
     persist(app)
-    render(app)
+    render(mut app)
     notice("Reference image added.")
 }
 
@@ -1681,7 +1682,7 @@ priv fn update_reference_scope(mut app: App, request: std.json.Cursor) needs { D
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 priv fn delete_reference(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
@@ -1692,7 +1693,7 @@ priv fn delete_reference(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
     notice("Reference image removed.")
 }
 
@@ -1728,7 +1729,7 @@ priv fn save_animation(mut app: App, request: std.json.Cursor) needs { Desktop, 
         if app.saved.animations[i].id == spec.id {
             app.saved.animations[i] = spec.clone()
             persist(app)
-            render(app)
+            render(mut app)
             notice("Updated animation ${spec.name}.")
             return
         }
@@ -1736,7 +1737,7 @@ priv fn save_animation(mut app: App, request: std.json.Cursor) needs { Desktop, 
     if app.saved.animations.len() >= 32 { let _old = app.saved.animations.try_remove(0) }
     app.saved.animations.push(spec.clone())
     persist(app)
-    render(app)
+    render(mut app)
     notice("Saved animation ${spec.name}.")
 }
 
@@ -1748,7 +1749,7 @@ priv fn delete_animation(mut app: App, id: str) needs { Desktop, std.sys.Fs } {
         }
     }
     persist(app)
-    render(app)
+    render(mut app)
     notice("Removed saved animation.")
 }
 
@@ -2006,7 +2007,7 @@ priv fn create_new_project(mut app: App, request: std.json.Cursor) needs { Deskt
     if selected(app) is .Some(index) {
         set_project_env(mut app.saved.projects[index], property(request, "env_mode"), property(request, "cloud_host"))
         persist(app)
-        render(app)
+        render(mut app)
     }
     notice("Created and opened $name.")
 }

@@ -42,9 +42,12 @@ priv struct ProcessSpec {
     args: Vec<str>
 }
 
+priv fn emit_event(event: ViewEvent) needs { Desktop } {
+    Desktop.display(std.bytes.of_str(std.json.encode(event)))
+}
+
 priv fn emit(kind: str, key: str, data: str) needs { Desktop } {
-    let json = std.json.encode(ViewEvent { kind: kind.clone(), key: key.clone(), data: data.clone(), tab: "" })
-    Desktop.display(std.bytes.of_str(json))
+    emit_event(ViewEvent { kind: kind.clone(), key: key.clone(), data: data.clone(), tab: "" })
 }
 
 priv fn emit_terminal(kind: str, target: TerminalTarget, data: str) needs { Desktop } {

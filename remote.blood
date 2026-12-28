@@ -213,7 +213,7 @@ priv fn remote_action(mut app: App, index: u64, op: str, data: str, request: std
             } else {
                 toggle_mcp(mut app, index, data, off)
                 persist(app)
-                render(app)
+                render(mut app)
             }
         }
         _ => {}

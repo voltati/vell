@@ -1632,6 +1632,6 @@ priv fn spawn_subagent(mut app: App, index: u64, request: std.json.Cursor) needs
         agent_profile: property(request, "agent_profile")
     })
     persist(app)
-    render(app)
+    render(mut app)
     notice("Sub-agent launched.")
 }

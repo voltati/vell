@@ -22,7 +22,7 @@
     socket = new WebSocket((location.protocol === "http:" ? "ws://" : "wss://") + location.host + "/bridge");
     socket.onopen = () => {
       // After a gap the screen may be stale, so ask for everything again.
-      if (connectedBefore) socket.send('{"op":"ready"}');
+      if (connectedBefore) socket.send('{"op":"ready","fills_gaps":true}');
       connectedBefore = true;
       for (const text of queue.splice(0)) socket.send(text);
     };

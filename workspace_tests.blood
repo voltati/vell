@@ -1553,3 +1553,69 @@ test "OpenCode models come from the CLI list and keep what a session reported" {
     assert models[0].label == "Big Pickle"
     assert models[1].label == "iceman-free"
 }
+
+test "a state update leaves out what the interface already has and changes nothing" {
+    let say = Message { role: "agent", text: "hello" }
+    let saved = Saved { projects: [
+        Project { root: "/a", messages: [say.clone()], diff: "+a" },
+        Project { root: "/b", messages: [say.clone(), say.clone()] }
+    ], refs: [ReferenceAsset { id: "r", name: "shot", data_url: "data:x" }] }
+    let whole = std.json.encode(saved)
+    let shown = Shown {}
+    assert state_event(mut saved, mut shown).data == whole
+
+    saved.projects[1].messages.push(say.clone())
+    let changed = std.json.encode(saved)
+    let event = state_event(mut saved, mut shown)
+    let sent = std.json.decode<Saved>(event.data)?
+    let kept = std.json.decode<Kept>(event.tab)?
+    assert sent.projects[0].messages.is_empty() && sent.projects[0].diff.is_empty() && sent.refs.is_empty()
+    assert kept.refs && kept.chats[0].id == "/a" && kept.chats[0].keep == 1 && kept.chats[0].fields == ["diff"]
+    // The last known message is sent again: the interface may have added streamed text to it.
+    assert sent.projects[1].messages.len() == 2 && kept.chats[1].keep == 1
+    assert std.json.encode(saved) == changed
+
+    // Emptied, closed and reordered chats are not mistaken for known ones.
+    saved.projects[1].messages.clear()
+    saved.projects.reverse()
+    event = state_event(mut saved, mut shown)
+    kept = std.json.decode<Kept>(event.tab)?
+    assert kept.chats[0].id == "/b" && kept.chats[0].keep == 0
+    assert kept.chats[1].keep == 1 && kept.chats[1].fields == ["diff"]
+    let _closed = saved.projects.try_remove(1)
+    event = state_event(mut saved, mut shown)
+    saved.projects.push(Project { root: "/a", messages: [say.clone()], diff: "+a" })
+    event = state_event(mut saved, mut shown)
+    assert std.json.decode<Saved>(event.data)?.projects[1].messages.len() == 1
+
+    // A window that starts or reconnects gets everything; so does every window once an older one has connected.
+    forget_shown(mut shown, true)
+    assert state_event(mut saved, mut shown).data == std.json.encode(saved)
+    forget_shown(mut shown, false)
+    assert state_event(mut saved, mut shown).data == std.json.encode(saved)
+    forget_shown(mut shown, true)
+    event = state_event(mut saved, mut shown)
+    event = state_event(mut saved, mut shown)
+    assert event.tab.is_empty() && event.data == std.json.encode(saved)
+}
+
+test "a long chat is sent by its new messages alone, whatever happens to the old ones" {
+    let saved = Saved { projects: [Project { root: "/a" }] }
+    let shown = Shown {}
+    let view: Vec<Message> = []
+    for step in 0..60u64 {
+        if step == 30 { saved.projects[0].messages[4].text.push(" edited") }
+        else if step == 40 { saved.projects[0].messages.clear() }
+        else if step != 20 { saved.projects[0].messages.push(Message { role: "tool", text: "line ${step / 3}" }) }
+        while saved.projects[0].messages.len() > 10 { let _old = saved.projects[0].messages.try_remove(0) }
+        let event = state_event(mut saved, mut shown)
+        let kept = std.json.decode<Kept>(event.tab)?
+        let sent = std.json.decode<Saved>(event.data)?
+        // What fillState does in the interfaces.
+        view = view.slice(kept.chats[0].drop, kept.chats[0].drop + kept.chats[0].keep)
+        for message in sent.projects[0].messages { view.push(message.clone()) }
+        assert view == saved.projects[0].messages
+        if step == 20 { assert sent.projects[0].messages.is_empty() }
+        if step > 41 { assert sent.projects[0].messages.len() <= 2 }
+    }
+}

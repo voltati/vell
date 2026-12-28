@@ -906,7 +906,23 @@ function applyPrefs() {
   paintTerminals();
 }
 systemLight.onchange = applyPrefs;
-function drawState(next) {
+/* The engine names the parts this window already has instead of sending them again: conversations, reviews, images. */
+function fillState(next, kept) {
+  if (!kept) return next;
+  const { refs, chats } = JSON.parse(kept);
+  if (refs) next.refs = model.refs;
+  const before = new Map(model.projects.map(p => [idOf(p), p]));
+  for (const item of next.projects) {
+    const old = before.get(idOf(item)), known = chats.find(c => c.id === idOf(item));
+    if (!old || !known) continue;
+    if (known.keep) item.messages = old.messages.slice(known.drop, known.drop + known.keep).concat(item.messages);
+    for (const field of known.fields) item[field] = old[field];
+  }
+  return next;
+}
+/* A burst of tool calls sends many states between two frames; only the last one is drawn. */
+let stateFrame = 0;
+function takeState(next) {
   const active = new Set(next.projects.map(idOf));
   for (const project of model.projects) {
     const key = idOf(project);
@@ -916,6 +932,16 @@ function drawState(next) {
     if (baseline && JSON.parse(baseline.key)[0] === key) baseline = null;
   }
   model = next;
+  if (shown !== model.selected || document.hidden) paintState();
+  else stateFrame ||= requestAnimationFrame(paintState);
+}
+function paintState() {
+  cancelAnimationFrame(stateFrame);
+  stateFrame = 0;
+  drawState();
+  if ($("settings").open) drawSettings();
+}
+function drawState() {
   updateChecks();
   applyPrefs();
   const item = chat(), switched = shown !== model.selected;

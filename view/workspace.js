@@ -1125,6 +1125,20 @@ function renderFileTree(rootPath) {
 }
 
 /* State Rendering */
+/* The engine names the parts this window already has instead of sending them again: conversations, reviews, images. */
+function fillState(next, kept) {
+  if (!kept) return next;
+  const { refs, chats } = JSON.parse(kept);
+  if (refs) next.refs = model.refs;
+  const before = new Map(model.projects.map(p => [idOf(p), p]));
+  for (const item of next.projects) {
+    const old = before.get(idOf(item)), known = chats.find(c => c.id === idOf(item));
+    if (!old || !known) continue;
+    if (known.keep) item.messages = old.messages.slice(known.drop, known.drop + known.keep).concat(item.messages);
+    for (const field of known.fields) item[field] = old[field];
+  }
+  return next;
+}
 function renderState(next) {
   const previous = root();
   const changed = previous !== next.selected;
@@ -1389,7 +1403,6 @@ function appendStreamChunk(rootPath, text, usedModel) {
     if (!last.model && usedModel) last.model = usedModel;
   } else {
     last = { role: "agent", text, agent: item.provider, model: usedModel || item.active_model || "" };
-    if (item.messages.length >= 260) item.messages.shift();
     item.messages.push(last);
     created = true;
   }
@@ -1405,7 +1418,7 @@ function appendStreamChunk(rootPath, text, usedModel) {
 /* Host Message Receiver */
 window.receive = message => {
   switch (message.kind) {
-    case "state": renderState(JSON.parse(message.data)); break;
+    case "state": renderState(fillState(JSON.parse(message.data), message.tab)); break;
     case "remote": renderRemote(JSON.parse(message.data)); break;
     case "prefs":
       model.prefs = { ...defaultPrefs, ...JSON.parse(message.data) };
@@ -2659,7 +2672,7 @@ setInterval(() => {
 }, 2500);
 
 applyPrefs();
-send("ready");
+send("ready", { fills_gaps: true });
 
 /* Automations Tab */
 function appendAutomationLog(autoId, chunk) {

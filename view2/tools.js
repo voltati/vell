@@ -613,7 +613,7 @@ $("find").onkeydown = event => {
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); searchDialog.close(); }
 };
 send("window", { data: "bar" });
-send("ready");
+send("ready", { fills_gaps: true });
 
 /* Chapter names live on the prompt, so they follow it as older messages roll off. */
 $("chapters-open").append(svg("chapters"));

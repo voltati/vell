@@ -434,7 +434,7 @@ priv fn remove_git_worktree(root: str, target: str) -> bool needs { std.sys.Proc
     capture(root, "git", ["worktree", "remove", target.clone()]).is_some()
 }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct TurnReview {
     id: str
     label: str

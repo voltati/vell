@@ -1,0 +1,162 @@
+namespace workbench
+
+// Conversations, reviews and images are nearly all of the state, and most updates change none of them. An update names
+// what the interface already has instead of sending it again. Found by comparing, so no caller has to say what it touched.
+
+priv struct ShownChat {
+    id: str
+    messages: Vec<Message> = []
+    forks: Vec<ConversationFork> = []
+    reviews: Vec<TurnReview> = []
+    timeline: Vec<TurnRecord> = []
+    diff: str = ""
+}
+
+/// What every open interface was last sent. `whole` stays on once an older one, which cannot fill gaps, has connected.
+priv struct Shown {
+    known: bool = false
+    whole: bool = false
+    chats: Vec<ShownChat> = []
+    refs: Vec<ReferenceAsset> = []
+}
+
+@derive(std.Json)
+priv struct KeptChat {
+    id: str
+    /// The interface keeps `keep` of its messages after the first `drop`; the ones sent follow them.
+    drop: u64 = 0
+    keep: u64 = 0
+    fields: Vec<str> = []
+}
+
+/// Travels with a state: the parts left out of it.
+@derive(std.Json)
+priv struct Kept {
+    refs: bool = false
+    chats: Vec<KeptChat> = []
+}
+
+/// An interface that starts or reconnects has nothing yet.
+priv fn forget_shown(mut shown: Shown, fills_gaps: bool) {
+    shown.known = false
+    if !fills_gaps { shown.whole = true }
+}
+
+/// Long chats lose their oldest messages, so the known ones may start further in.
+priv fn known_messages(now: Vec<Message>, shown: Vec<Message>, mut kept: KeptChat) {
+    if now.is_empty() || shown.is_empty() { return }
+    let drop: u64 = 0
+    let keep: u64 = 0
+    for start in 0..shown.len() {
+        let same: u64 = 0
+        while same < now.len() && start + same < shown.len() && now[same] == shown[start + same] { same += 1 }
+        if same > keep {
+            drop = start
+            keep = same
+        }
+        // Nothing longer can follow once the overlap reaches the last message, which may have grown.
+        if start + keep + 1 >= shown.len() { break }
+    }
+    // The interface adds streamed text to its last message by itself, so that one is only known when nothing followed.
+    if keep > 0 && drop + keep == shown.len() && keep < now.len() { keep -= 1 }
+    if keep == 0 { return }
+    kept.drop = drop
+    kept.keep = keep
+}
+
+/// Takes the parts of `project` that equal `shown` out of it.
+priv fn take_shown(mut project: Project, shown: ShownChat, mut held: ShownChat) -> KeptChat {
+    let kept = KeptChat { id: shown.id.clone() }
+    known_messages(project.messages, shown.messages, mut kept)
+    if kept.keep > 0 {
+        let fresh: Vec<Message> = []
+        for message in move std.mem.take(mut project.messages) {
+            if held.messages.len() < kept.keep { held.messages.push(message) } else { fresh.push(message) }
+        }
+        project.messages = move fresh
+    }
+    let fields: Vec<str> = []
+    if !shown.forks.is_empty() && project.forks == shown.forks {
+        held.forks = std.mem.take(mut project.forks)
+        fields.push("forks")
+    }
+    if !shown.reviews.is_empty() && project.reviews == shown.reviews {
+        held.reviews = std.mem.take(mut project.reviews)
+        fields.push("reviews")
+    }
+    if !shown.timeline.is_empty() && project.timeline == shown.timeline {
+        held.timeline = std.mem.take(mut project.timeline)
+        fields.push("timeline")
+    }
+    if !shown.diff.is_empty() && project.diff == shown.diff {
+        held.diff = std.mem.take(mut project.diff)
+        fields.push("diff")
+    }
+    kept.fields = move fields
+    move kept
+}
+
+/// Puts back what was taken out and remembers what was sent.
+priv fn settle_shown(mut project: Project, mut shown: ShownChat, move held: ShownChat, kept: KeptChat) {
+    let fields = kept.fields
+    let known: Vec<Message> = []
+    let at: u64 = 0
+    for message in move std.mem.take(mut shown.messages) {
+        if at >= kept.drop && at < kept.drop + kept.keep { known.push(message) }
+        at += 1
+    }
+    for message in project.messages { known.push(message.clone()) }
+    shown.messages = move known
+    let messages = std.mem.take(mut held.messages)
+    for message in move std.mem.take(mut project.messages) { messages.push(message) }
+    project.messages = move messages
+    if fields.contains("forks") { project.forks = std.mem.take(mut held.forks) }
+    else { shown.forks = project.forks.clone() }
+    if fields.contains("reviews") { project.reviews = std.mem.take(mut held.reviews) }
+    else { shown.reviews = project.reviews.clone() }
+    if fields.contains("timeline") { project.timeline = std.mem.take(mut held.timeline) }
+    else { shown.timeline = project.timeline.clone() }
+    if fields.contains("diff") { project.diff = std.mem.take(mut held.diff) }
+    else { shown.diff = project.diff.clone() }
+}
+
+/// The state for the interfaces. `saved` is the same afterwards.
+priv fn state_event(mut saved: Saved, mut shown: Shown) -> ViewEvent {
+    if shown.whole { return ViewEvent { kind: "state", key: "", data: std.json.encode(saved), tab: "" } }
+    if !shown.known {
+        shown.chats.clear()
+        shown.refs.clear()
+    }
+    let kept = Kept {}
+    let held: Vec<ShownChat> = []
+    let held_refs: Vec<ReferenceAsset> = []
+    let chats: Vec<ShownChat> = []
+    for project in mut saved.projects {
+        let id = chat_id(project)
+        let before = ShownChat { id: id.clone() }
+        for j in 0..shown.chats.len() {
+            if shown.chats[j].id == id {
+                before = std.Vec.replace(mut shown.chats, j, ShownChat { id: "" }) ?? ShownChat { id: id.clone() }
+                break
+            }
+        }
+        let out = ShownChat { id: id.clone() }
+        kept.chats.push(take_shown(mut project, before, mut out))
+        chats.push(move before)
+        held.push(move out)
+    }
+    if !shown.refs.is_empty() && saved.refs == shown.refs {
+        held_refs = std.mem.take(mut saved.refs)
+        kept.refs = true
+    }
+    let data = std.json.encode(saved)
+    let at: u64 = 0
+    for out in move held {
+        settle_shown(mut saved.projects[at], mut chats[at], move out, kept.chats[at])
+        at += 1
+    }
+    if kept.refs { saved.refs = move held_refs } else { shown.refs = saved.refs.clone() }
+    shown.chats = move chats
+    shown.known = true
+    ViewEvent { kind: "state", key: "", data: move data, tab: std.json.encode(kept) }
+}

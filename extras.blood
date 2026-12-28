@@ -363,7 +363,7 @@ priv fn docs_action(mut app: App, op: str, data: str, request: std.json.Cursor) 
             }
             for project in mut app.saved.projects { if project.design == slug { project.design = "" } }
             persist(app)
-            render(app)
+            render(mut app)
             slug = ""
             path = design_path(home, "")
         }

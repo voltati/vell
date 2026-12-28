@@ -103,7 +103,8 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
     let data = property(request, "data")
     match op {
         "ready" => {
-            render(app)
+            forget_shown(mut app.shown, request.bool_or("fills_gaps", false) ?? false)
+            render(mut app)
             emit_models(app.catalogs, "codex")
             emit_models(app.catalogs, "claude")
             emit_models(app.catalogs, "antigravity")
@@ -190,7 +191,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
                     app.saved.projects[found].chat_pinned = data == "1"
                 }
                 persist(app)
-                render(app)
+                render(mut app)
             }
         }
         "chatView" => {
@@ -203,7 +204,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
             if project_index(app, key) is .Some(found) {
                 app.saved.projects[found].folded = data == "1"
                 persist(app)
-                render(app)
+                render(mut app)
             }
         }
         "newChat" | "addCategory" | "removeCategory" | "renameChat" | "chatColor" | "moveChat" => chat_action(mut app, op, key, data, request)
@@ -251,7 +252,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "projectLook" => {
             set_project_look(mut app, key, request)
             persist(app)
-            render(app)
+            render(mut app)
         }
         "window" => Desktop.window(std.bytes.of_str(data))
         "find" => emit("found", data, std.json.encode(find_chats(app.saved.projects, data)))
@@ -286,7 +287,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
                 if kept.len() == app.saved.bookmarks.len() { kept.push(data.clone()) }
                 app.saved.bookmarks = move kept
                 persist(app)
-                render(app)
+                render(mut app)
             }
         }
         "webReady" => emit("webReady", app.saved.selected, data)
@@ -373,7 +374,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                     agent_profile: prof.slug.clone()
                 })
                 persist(app)
-                render(app)
+                render(mut app)
                 notice("Launched ${prof.name} sub-agent.")
             } else {
                 notice("Agent profile not found.")
@@ -457,7 +458,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                         }
                     }
                     persist(app)
-                    render(app)
+                    render(mut app)
                     notice("Launched ${squad.label} ($count agents).")
                 } else {
                     notice("Unknown swarm squad.")
@@ -474,7 +475,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                     prompt: prompt
                 })
                 persist(app)
-                render(app)
+                render(mut app)
                 notice("Launched ${tpl.role} sub-agent.")
             } else {
                 notice("Unknown swarm template.")
@@ -966,7 +967,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         _ => return
     }
     persist(app)
-    render(app)
+    render(mut app)
 }
 
 priv fn attach_images(mut app: App, index: u64) {
@@ -1174,7 +1175,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             drain_turns(mut app)
         }
         if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
-        render(app)
+        render(mut app)
         return
     }
     if kind == "agent" {
@@ -1232,7 +1233,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             notify_change(mut app, index, was_busy, waiting)
         }
         if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
-        render(app)
+        render(mut app)
         return
     }
     if kind == "terminal" {
@@ -1266,7 +1267,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
                     item.last_status = if data == "0" { "done" } else { "failed" }
                     drain_turns(mut app)
                     persist(app)
-                    render(app)
+                    render(mut app)
                 }
                 break
             }
@@ -1284,7 +1285,7 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
             if op == "childExit" {
                 subagent_finish(mut app.saved.projects[index], target.tab, if data == "0" { "done" } else { "failed" })
                 persist(app)
-                render(app)
+                render(mut app)
             }
         }
         return
@@ -1406,5 +1407,5 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     update_status(mut app, index, was_busy)
     notify_change(mut app, index, was_busy, waiting)
     if !app.saved.projects[index].running && !app.saved.projects[index].explaining { persist(app) }
-    render(app)
+    render(mut app)
 }

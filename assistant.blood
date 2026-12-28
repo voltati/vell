@@ -161,7 +161,7 @@ priv fn save_assistant_config(mut app: App, request: std.json.Cursor) needs { De
     }
     app.saved.assistant = move cfg
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
     notice("Assistant watcher settings saved.")
 }
@@ -184,7 +184,7 @@ priv fn push_assistant_alert(mut app: App, move alert: AssistantAlert) -> str ne
         let _ok = spawn("notify:${app.notify_seq}", app.state_root, "log", alert_command("Bloodline Assistant", title, excerpt(summary, 220)))
     }
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
     move id
 }
@@ -194,7 +194,7 @@ priv fn mark_alert_read(mut app: App, id: str, all: bool) needs { Desktop, std.s
         if all || alert.id == id { alert.read = true }
     }
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
 }
 
@@ -209,7 +209,7 @@ priv fn delete_assistant_alert(mut app: App, id: str, clear_all: bool) needs { D
         app.saved.alerts = move kept
     }
     persist(app)
-    render(app)
+    render(mut app)
     emit_agents_snapshot(app)
 }
 
@@ -790,7 +790,7 @@ priv fn on_assistant_triage_event(mut app: App, alert_id: str, op: str, data: st
             }
         }
         persist(app)
-        render(app)
+        render(mut app)
     }
     emit_agents_snapshot(app)
 }

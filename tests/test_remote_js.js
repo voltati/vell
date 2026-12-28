@@ -65,7 +65,7 @@ const tests = {
     page.timers[0].run();
     await new Promise(resolve => setImmediate(resolve));
     page.sockets[1].open();
-    assert.deepEqual(page.sockets[1].sent, ['{"op":"ready"}']);
+    assert.deepEqual(page.sockets[1].sent, ['{"op":"ready","fills_gaps":true}']);
   },
   "a message over 4 MiB is refused out loud"() {
     const page = load();

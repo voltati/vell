@@ -111,7 +111,7 @@ priv fn ssh_client(workspace: SshWorkspace) needs { Desktop, std.sys.Env, std.sy
                     connecting_ticks = 0
                     error = ""
                     active = connect_ssh(workspace)
-                } else if connected { send_line("ssh", "{\"op\":\"ready\"}") }
+                } else if connected { send_line("ssh", "{\"op\":\"ready\",\"fills_gaps\":true}") }
             }
             "tick" => {
                 if active && !connected {
@@ -130,7 +130,7 @@ priv fn ssh_client(workspace: SshWorkspace) needs { Desktop, std.sys.Env, std.sy
                 if !connected && name == "sshHello" && property(wire, "data") == "1" {
                     connected = true
                     emit("sshStatus", "connected", workspace.host)
-                    send_line("ssh", "{\"op\":\"ready\"}")
+                    send_line("ssh", "{\"op\":\"ready\",\"fills_gaps\":true}")
                 } else if connected && !name.is_empty() && name != "sshStatus" && name != "remote" {
                     emit_terminal(name, TerminalTarget { root: property(wire, "key"), tab: property(wire, "tab") }, property(wire, "data"))
                 } else if !connected {
