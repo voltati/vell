@@ -75,6 +75,12 @@ async function smoke() {
   // Picker
   await wait(() => catalogs.get("codex")?.options.some(o => o.id === "fixture-codex-deep"), "Models did not load");
   press(document.body, "m", { ctrlKey: true });
+  const choose = async (id, label) => {
+    const find = () => [...$(id + "-choices").children].find(node => node.textContent.startsWith(label) || node.textContent.slice(1).startsWith(label));
+    await wait(() => find() && !find().disabled, `${label} is not offered for ${id}`);
+    find().click();
+    check(!$("picker").hidden, `Choosing in ${id} closed the picker`);
+  };
   const pickIn = async (id, label, inPicker = true) => {
     const button = $(id).previousElementSibling;
     // Right after a menu closed, a click on its own button only means "close".
@@ -85,7 +91,7 @@ async function smoke() {
     await wait(() => !openMenu, `The ${id} menu stayed open`);
     if (inPicker) check(!$("picker").hidden, `Choosing in ${id} closed the picker`);
   };
-  check(!$("picker").hidden && document.activeElement === $("agent").previousElementSibling, "The picker did not open on the agent");
+  check(!$("picker").hidden && document.activeElement === $("agent-choices").querySelector('[aria-checked="true"]'), "The picker did not open on the agent");
   $("model").value = "fixture-codex-deep";
   $("model").dispatchEvent(new Event("change"));
   await wait(() => chat().model === "fixture-codex-deep", "Model was not set");
@@ -97,11 +103,11 @@ async function smoke() {
   };
   await slide(2);
   await wait(() => chat().effort === "high" && $("effort-name").value === "High", "The slider does not show the effort");
-  await pickIn("agent", "Claude Code");
+  await choose("agent", "Claude Code");
   await wait(() => chat().provider === "claude" && $("picker-toggle").textContent.startsWith("Claude Code"), "The agent did not change");
-  await pickIn("agent", "Codex");
+  await choose("agent", "Codex");
   await wait(() => chat().provider === "codex", "The agent did not change back");
-  await pickIn("model", "Other");
+  await choose("model", "Other");
   check(!$("custom-row").hidden && document.activeElement === $("custom"), "Other did not ask for a model");
   $("custom").value = "fixture-codex-deep";
   press($("custom"), "Enter");
@@ -779,6 +785,8 @@ async function smoke() {
   check(parsed.length === 2 && parsed[0].add === 1 && parsed[0].del === 1 && parsed[1].path === "n.txt", "Diff parsing is wrong: " + JSON.stringify(parsed));
 
   check(!faults.length, faults.join("; "));
+  // An unsent draft has to reach the engine; the script reads it back from the saved state.
+  $("input").value = "unsent draft"; saveDraft();
   send("testResult", { data: "VIEW2_OK" });
   send("quit");
 }

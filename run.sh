@@ -11,6 +11,10 @@ for extra_bin in "$HOME/.blood/bin" "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME
 done
 export PATH
 export BLOODLINE_HOME="$root"
+# Started as `vell`, the launcher that ./install.sh view2 links, this is the rebuilt interface.
+if [ "$(basename -- "$0")" = vell ]; then
+    set -- --new "$@"
+fi
 if [ ! -x "$root/build/blood-workspace" ]; then
     "$root/build.sh"
 fi

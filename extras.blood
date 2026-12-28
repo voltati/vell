@@ -123,6 +123,19 @@ priv fn start_tasks(mut app: App, index: u64, request: std.json.Cursor) needs { 
     }
 }
 
+/// Antigravity meters Gemini models and the others apart. Only the chat's own group belongs
+/// under its message box; without a chosen model both stay.
+priv fn model_limits(account: UsageAccount, model: str) -> UsageAccount {
+    if model.is_empty() { return account.clone() }
+    let gemini = model.starts_with("gemini") || model.starts_with("Gemini")
+    let mine = UsageAccount { agent: account.agent.clone(), plan: account.plan.clone(), note: account.note.clone() }
+    for limit in account.limits {
+        if limit.label.starts_with("Gemini") == gemini { mine.limits.push(limit.clone()) }
+    }
+    if mine.limits.is_empty() { return account.clone() }
+    mine
+}
+
 @derive(std.Json)
 priv struct LimitWarning {
     text: str = ""
@@ -188,7 +201,8 @@ priv fn check_limits(mut app: App, index: u64) needs { Desktop, std.sys.Env, std
     let due = app.now >= app.guard_at + 600
     if due { app.guard_at = app.now }
     request_codex_quota(mut app, due)
-    if app.saved.projects[index].provider == "antigravity" { request_antigravity_quota(mut app, due) }
+    if app.saved.projects[index].provider == "claude" { request_claude_quota(mut app) }
+    if app.saved.projects[index].provider == "antigravity" { request_antigravity_quota(mut app, app.now >= app.agy_read_at + 60) }
     let home = std.sys.Env.var("HOME").unwrap_or("")
     let claude = claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
     claude.agent = "claude"
@@ -198,7 +212,7 @@ priv fn check_limits(mut app: App, index: u64) needs { Desktop, std.sys.Env, std
     // A running check answers by itself; until then the last reading stays.
     if provider == "claude" { emit_gauge(claude) }
     else if provider == "codex" && !app.codex_usage_pending { emit_gauge(codex) }
-    else if provider == "antigravity" && !app.agy_usage_pending { emit_gauge(antigravity_account(app)) }
+    else if provider == "antigravity" && !app.agy_usage_pending { emit_gauge(model_limits(antigravity_account(app), active_model_label(app.saved.projects[index]))) }
     let warning = if provider == "claude" { limit_warning(claude, codex) }
         else if provider == "codex" { limit_warning(codex, claude) }
         else { LimitWarning {} }

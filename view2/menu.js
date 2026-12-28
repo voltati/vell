@@ -102,6 +102,38 @@ function dropdown(select, place = {}) {
   return button;
 }
 
+/* A <select> laid open: every option is a button, one click picks it. The select stays the source of truth. */
+function choices(select, mark) {
+  const group = el("div", { className: "choices", id: select.id + "-choices", role: "radiogroup", ariaLabel: select.getAttribute("aria-label") });
+  const value = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const paint = () => {
+    const held = group.contains(document.activeElement);
+    group.replaceChildren(...[...select.options].map(option => {
+      const button = el("button", { type: "button", className: "choice", role: "radio", title: option.textContent, disabled: select.disabled, onclick: () => {
+        if (select.value === option.value) return;
+        select.value = option.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      } }, ...(mark ? [mark(option)] : []), el("span", { textContent: option.textContent }));
+      button.setAttribute("aria-checked", String(option.selected));
+      return button;
+    }));
+    if (held) group.querySelector('[aria-checked="true"]')?.focus();
+  };
+  // Arrows walk the buttons; Enter or Space picks, as a click does.
+  group.onkeydown = event => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const all = [...group.children];
+    all[(all.indexOf(document.activeElement) + step + all.length) % all.length]?.focus();
+  };
+  Object.defineProperty(select, "value", { get() { return value.get.call(select); }, set(next) { value.set.call(select, next); paint(); } });
+  new MutationObserver(paint).observe(select, { attributes: true, attributeFilter: ["disabled"], childList: true });
+  select.hidden = true;
+  select.before(group);
+  paint();
+}
+
 /* A question in the app's own dialog. Resolves to null on cancel, to the typed text or true otherwise. */
 function ask({ title, text = "", value, action = "OK", danger = false }) {
   return new Promise(done => {

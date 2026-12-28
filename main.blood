@@ -71,11 +71,6 @@ pub fn main() -> u8 {
                 if action == "sshEnd" { break }
                 if action == "closeProject" && property(body, "key") == std.sys.Env.var("VELL_SSH_ROOT").unwrap_or("") {
                     notice("Close this window to disconnect, or use End SSH session.")
-                } else if action == "chatView" {
-                    if project_index(app, property(body, "key")) is .Some(chat) {
-                        save_chat_view(mut app.saved.projects[chat], body)
-                        persist(app)
-                    }
                 } else if action == "approvalDecision" && property(body, "id").is_empty() {
                     notice("Select the active approval before responding.")
                 } else if ssh_allowed(action) { dispatch(mut app, body) }
@@ -192,6 +187,12 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
                 }
                 persist(app)
                 render(app)
+            }
+        }
+        "chatView" => {
+            if project_index(app, key) is .Some(found) {
+                save_chat_view(mut app.saved.projects[found], request)
+                persist(app)
             }
         }
         "fold" => {
@@ -1081,6 +1082,10 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     }
     if kind == "probe" {
         probe_event(mut app, path, op, data)
+        return
+    }
+    if kind == "usage" && path == "claude" {
+        claude_quota_event(mut app, op)
         return
     }
     if kind == "usage" && path == "antigravity" {

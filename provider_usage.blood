@@ -58,6 +58,7 @@ priv fn parse_antigravity_quota(raw: str) -> Vec<ProviderQuota> {
 priv fn request_antigravity_quota(mut app: App, refresh: bool) needs { Desktop } {
     if app.agy_usage_pending || (app.agy_usage_checked && !refresh) { return }
     app.agy_usage_checked = true
+    app.agy_read_at = app.now
     app.agy_usage_pending = spawn("usage:antigravity", app.state_root, "log", ["timeout", "15s", "agy", "usage", "--json"])
 }
 
@@ -70,13 +71,31 @@ priv fn antigravity_quota_event(mut app: App, op: str, data: str) needs {
         app.agy_usage = if data == "0" { parse_antigravity_quota(app.agy_usage_log) } else { [] }
         app.agy_usage_log = ""
         app.agy_usage_pending = false
-        emit_gauge(antigravity_account(app))
+        let model = if selected(app) is .Some(index) { active_model_label(app.saved.projects[index]) } else { "" }
+        emit_gauge(model_limits(antigravity_account(app), model))
         // Only the older interface asked for these, and answering reads its logs.
         if app.cached_live_usage_loaded {
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
         }
         emit_usage(mut app)
     }
+}
+
+/// Claude Code only rewrites the limits in ~/.claude.json when asked. `/usage` is answered
+/// by the CLI itself, so this costs no tokens; the flags keep hooks, MCP servers and a saved session out of it.
+priv fn request_claude_quota(mut app: App) needs { Desktop } {
+    if app.claude_usage_pending || app.now < app.claude_read_at + 60 { return }
+    app.claude_read_at = app.now
+    app.claude_usage_pending = spawn("usage:claude", app.state_root, "log", ["timeout", "20s", "claude", "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--setting-sources="])
+}
+
+priv fn claude_quota_event(mut app: App, op: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if op != "childExit" { return }
+    app.claude_usage_pending = false
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    let account = claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
+    emit_gauge(account)
+    emit_usage(mut app)
 }
 
 priv fn parse_codex_account_quota(result: std.json.Cursor) -> ProviderLiveUsage {

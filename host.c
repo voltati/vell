@@ -247,11 +247,26 @@ static gboolean permission(WebKitWebView *view, WebKitPermissionRequest *request
     return TRUE;
 }
 
+static gboolean rebuilt_ui, close_asked;
+
+static gboolean close_timeout(gpointer unused) {
+    (void)unused;
+    closed = true;
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean closing(GtkWidget *widget, GdkEvent *unused, gpointer data) {
     (void)widget;
     (void)unused;
     (void)data;
-    closed = true;
+    if (!rebuilt_ui || !shell_view || webkit_web_view_is_loading(shell_view)) closed = true;
+    else if (!close_asked) {
+        // View2's close button hands unsaved notes and drafts to the engine before it quits.
+        close_asked = TRUE;
+        webkit_web_view_evaluate_javascript(shell_view, "document.getElementById('quit').click()", -1,
+                                            NULL, NULL, NULL, NULL, NULL);
+        g_timeout_add_seconds(2, close_timeout, NULL);
+    }
     return TRUE;
 }
 
@@ -264,19 +279,22 @@ static gboolean close_on_signal(gpointer unused) {
 static void serve_agents(void);
 
 int32_t bw_init(const char *directory, size_t length) {
-    g_set_prgname("bloodline");
+    g_autofree char *base = copy_text(directory, length);
+    g_autofree char *view_name = g_path_get_basename(base);
+    rebuilt_ui = !strcmp(view_name, "view2");
+    // The rebuilt interface is its own app, as in the macOS bundle.
+    g_set_prgname(rebuilt_ui ? "vell" : "bloodline");
     if (!gtk_init_check(NULL, NULL)) return 0;
     signal(SIGPIPE, SIG_IGN);
     g_unix_signal_add(SIGTERM, close_on_signal, NULL);
     g_unix_signal_add(SIGINT, close_on_signal, NULL);
     children = g_hash_table_new(g_str_hash, g_str_equal);
-    g_autofree char *base = copy_text(directory, length);
     g_autofree char *page = g_build_filename(base, "index.html", NULL);
     view_directory = g_strdup(base);
     shell_uri = g_filename_to_uri(page, NULL, NULL);
     if (!shell_uri || !g_file_test(page, G_FILE_TEST_IS_REGULAR)) return 0;
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "Bloodline");
+    gtk_window_set_title(GTK_WINDOW(window), rebuilt_ui ? "Vell" : "Bloodline");
     gtk_window_set_default_size(GTK_WINDOW(window), 1440, 900);
     gtk_widget_set_name(window, "bloodline");
     g_signal_connect(window, "delete-event", G_CALLBACK(closing), NULL);

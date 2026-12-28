@@ -2,10 +2,15 @@
 set -eu
 
 root=$(dirname -- "$(readlink -f -- "$0")")
-launcher="$HOME/.local/bin/bloodline"
+case "${1:-view}" in
+    view) id=bloodline name=Bloodline icon="$root/blood-workspace.svg" ;;
+    view2) id=vell name=Vell icon="$root/macos/vell-tile.svg" ;;
+    *) echo "Usage: $0 [view|view2]" >&2; exit 2 ;;
+esac
+launcher="$HOME/.local/bin/$id"
 legacy_launcher="$HOME/.local/bin/blood-workspace"
 applications="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-desktop="$applications/bloodline.desktop"
+desktop="$applications/$id.desktop"
 legacy_desktop="$applications/blood-workspace.desktop"
 
 if { [ -e "$launcher" ] || [ -L "$launcher" ]; } &&
@@ -26,18 +31,18 @@ mkdir -p -- "$(dirname -- "$launcher")" "$applications"
 
 # Desktop Exec has its own quoting rules. The desktop entry also treats % as a field code.
 quoted_launcher=$(printf '%s' "$launcher" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')
-staged=$(mktemp --suffix=.desktop "$applications/.bloodline.XXXXXX")
+staged=$(mktemp --suffix=.desktop "$applications/.$id.XXXXXX")
 trap 'rm -f -- "$staged"' EXIT HUP INT TERM
 cat > "$staged" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Bloodline
+Name=$name
 Comment=Work with coding agents and a project terminal
 Exec="$quoted_launcher"
 TryExec=$launcher
-Icon=$root/blood-workspace.svg
+Icon=$icon
 Terminal=false
-StartupWMClass=bloodline
+StartupWMClass=$id
 Categories=Development;IDE;
 X-Bloodline-Managed=true
 EOF
@@ -64,4 +69,4 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications" >/dev/null 2>&1 || true
 fi
 
-printf '%s\n' 'Installed bloodline and the Bloodline app launcher.'
+printf 'Installed %s and the %s app launcher.\n' "$id" "$name"

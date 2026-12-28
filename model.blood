@@ -465,6 +465,9 @@ priv struct App {
     agy_usage_log: str = ""
     agy_usage_checked: bool = false
     agy_usage_pending: bool = false
+    agy_read_at: u64 = 0
+    claude_read_at: u64 = 0
+    claude_usage_pending: bool = false
     // Seconds since 1970 when the current event arrived, and the local zone east of UTC.
     now: u64 = 0
     zone: i64 = 0

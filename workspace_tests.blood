@@ -490,6 +490,15 @@ test "Antigravity account usage preserves groups and converts remaining quota" {
     assert quotas[2].resets_iso == "2026-12-27T18:00:00Z"
 }
 
+test "Antigravity gauge shows the limits of the chat's model group" {
+    let account = UsageAccount { agent: "antigravity" }
+    account.limits.push(UsageLimit { label: "Gemini Models · Weekly", left: 1 })
+    account.limits.push(UsageLimit { label: "Claude and GPT models · Weekly", left: 100 })
+    assert usage_gauge(model_limits(account, "claude-sonnet-5-5")).left == 100
+    assert usage_gauge(model_limits(account, "gemini-4-neon-high")).left == 1
+    assert usage_gauge(model_limits(account, "")).left == 1
+}
+
 test "Claude cached usage utilization parser extracts 5h and 7d percentages" {
     let usage = ProviderLiveUsage { provider: "claude" }
     let sample = "{\"cachedUsageUtilization\":{\"utilization\":{\"five_hour\":{\"utilization\":0,\"resets_at\":\"2026-12-26T16:20:00+00:00\"},\"seven_day\":{\"utilization\":85,\"resets_at\":\"2026-12-27T18:00:00+00:00\"}}}}"

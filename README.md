@@ -121,7 +121,7 @@ Install Blood 0.0.23, Git, Clang, pkg-config and the development packages for GT
 ./run.sh --new
 ```
 
-The `--new` flag selects Vell. Plain `./run.sh` opens the original Bloodline interface. The [Linux guide](docs/linux.md) covers project settings, tasks, skills and provider tools.
+The `--new` flag selects Vell. Plain `./run.sh` opens the original Bloodline interface. To add Vell to your app menu with its own icon, run `./install.sh view2`; it installs the `vell` command next to any Bloodline launcher. Keep the checkout where it is, because the entry points into it. The [Linux guide](docs/linux.md) covers project settings, tasks, skills and provider tools.
 
 ## Workspace and access
 

@@ -787,10 +787,14 @@ function togglePicker(open = $("picker").hidden) {
   toggleEffort(false);
   openMeter(false);
   drawPicker(chat());
+  $("picker").style.maxHeight = "";
   const box = $("composer").getBoundingClientRect(), above = box.top - 16, below = innerHeight - box.bottom - 16, tall = $("picker").offsetHeight;
   // An empty chat has its box in the middle; elsewhere there is only room above.
-  $("picker").classList.toggle("down", below >= tall || below > above);
-  $("picker").querySelector("button:not(:disabled)").focus();
+  const down = below >= tall || below > above;
+  $("picker").classList.toggle("down", down);
+  // A short window scrolls the panel instead of cutting it off.
+  $("picker").style.maxHeight = (down ? below : above) + "px";
+  $("picker").querySelector('[aria-checked="true"]:not(:disabled), button:not(:disabled)')?.focus();
 }
 $("picker-toggle").onclick = () => togglePicker();
 $("effort-toggle").onclick = () => toggleEffort();
@@ -823,7 +827,13 @@ function chooseProject(event) {
   menu(event.currentTarget, [...sidebarProjects().map(p => ({ label: projectName(p), icon: lookOf(p), on: idOf(p) === here, toggle: true, run: () => newChat(idOf(p)) })),
     null, { label: "Open SSH workspace", run: () => send("sshPicker") }, { label: "Open folder", hint: "Ctrl O", run: () => send("chooseProject") }, { label: "Import from GitHub", run: () => openGithub() }], { name: "Projects" });
 }
-for (const id of ["agent", "model"]) dropdown($(id));
+const agentMarks = { codex: "openai", claude: "anthropic", gemini: "gemini", antigravity: "antigravity" };
+choices($("agent"), option => {
+  const binding = (model.bindings || []).find(b => "api:" + b.id === option.value);
+  const name = binding ? logoFor(binding.base_url) : agentMarks[option.value];
+  return el("i", { ariaHidden: "true" }, name ? logo(name) : option.textContent.slice(0, 1));
+});
+choices($("model"));
 dropdown($("access"), { up: true, end: true });
 
 /* Under the box: where the agent works, on which branch, and what it may do. */

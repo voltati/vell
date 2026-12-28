@@ -75,6 +75,7 @@ import json, sys
 from pathlib import Path
 path = Path(sys.argv[1])
 state = json.loads(path.read_text())
+assert any(p.get("draft") == "unsent draft" for p in state["projects"]), "the unsent draft was not saved"
 state["projects"][0].update(running=True, active_prompt="resume fixture", queued=["stay paused"], draft="")
 path.write_text(json.dumps(state))
 PYTHON
