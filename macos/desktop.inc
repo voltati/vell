@@ -48,6 +48,11 @@ static void update_header(void) {
 }
 
 @implementation BloodDesktop
+- (void)newChat:(id)sender {
+    if (shell.loading || window.attachedSheet) return;
+    [shell evaluateJavaScript:@"if (!document.querySelector('dialog[open]')) document.getElementById('new-chat')?.click()"
+            completionHandler:nil];
+}
 - (void)windowDidEnterFullScreen:(NSNotification *)note { update_header(); }
 - (void)windowDidExitFullScreen:(NSNotification *)note { update_header(); }
 - (BOOL)windowShouldClose:(NSWindow *)sender { close_workspace(); return NO; }
@@ -128,12 +133,18 @@ int32_t bw_init(const char *directory, size_t length) {
         desktop = [BloodDesktop new];
         NSApp.delegate = desktop;
         NSApp.mainMenu = [NSMenu new];
-        menu(@"Bloodline", @[@[@"Hide Bloodline",@"hide:",@"h"], @[@"Quit Bloodline",@"terminate:",@"q"]]);
+        BOOL view2 = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodlineView"] isEqual:@"view2"];
+        NSString *name = view2 ? @"Vell" : @"Bloodline";
+        menu(name, @[@[[@"Hide " stringByAppendingString:name],@"hide:",@"h"],
+                     @[[@"Quit " stringByAppendingString:name],@"terminate:",@"q"]]);
+        if (view2) {
+            menu(@"File", @[@[@"New Chat",@"newChat:",@"n"]]);
+            [NSApp.mainMenu itemWithTitle:@"File"].submenu.itemArray.firstObject.target = desktop;
+        }
         menu(@"Edit", @[@[@"Undo",@"undo:",@"z"], @[@"Redo",@"redo:",@"Z"], @[@"Cut",@"cut:",@"x"],
             @[@"Copy",@"copy:",@"c"], @[@"Paste",@"paste:",@"v"], @[@"Select All",@"selectAll:",@"a"]]);
         menu(@"Window", @[@[@"Close",@"performClose:",@"w"], @[@"Minimize",@"performMiniaturize:",@"m"]]);
         [NSApp finishLaunching];
-        BOOL view2 = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodlineView"] isEqual:@"view2"];
         if (view2 && !getenv("BLOOD_WORKSPACE_STATE")) {
             NSString *parent = NSProcessInfo.processInfo.environment[@"XDG_STATE_HOME"];
             if (!parent.length) parent = [NSHomeDirectory() stringByAppendingPathComponent:@".local/state"];
@@ -153,7 +164,7 @@ int32_t bw_init(const char *directory, size_t length) {
         window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled |
             NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
-        window.title = view2 ? @"Bloodline View2" : @"Bloodline";
+        window.title = name;
         window.delegate = desktop;
         window.releasedWhenClosed = NO;
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];

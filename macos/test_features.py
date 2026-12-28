@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
 """)
     state = root / 'state'
     env = dict(os.environ, HOME=tmp, BLOOD_WORKSPACE_STATE=str(state), SHELL='/bin/sh')
-    with subprocess.Popen([app / 'MacOS/Bloodline', view, project], env=env) as proc:
+    with subprocess.Popen([app / 'MacOS/Vell', view, project], env=env) as proc:
         try:
             for _ in range(100):
                 if (state / 'remote-password').exists(): break

@@ -34,7 +34,17 @@ setTimeout(() => {
     controls = controls && !document.querySelector("#quit").getClientRects().length
       && document.querySelector("#toggle-side").getBoundingClientRect().left >= 82
       && document.querySelector("#bar").getBoundingClientRect().top === 0;
-    document.activeElement.blur();
+    const dialog = document.querySelector("#found-window");
+    const list = document.querySelector("#found");
+    const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true}));
+    controls = controls && dialog.open && list.scrollHeight > list.clientHeight;
+    press("ArrowUp");
+    controls = controls && list.scrollTop > 0;
+    press("Escape");
+    controls = controls && !dialog.open;
+    document.querySelector("#find-box").click();
+    controls = controls && dialog.open && document.activeElement.id === "find";
+    dialog.close();
     showTerminal(true);
   } else {
     controls = true;

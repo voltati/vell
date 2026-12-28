@@ -375,77 +375,78 @@ $("pull-new").onclick = async () => {
   if (await ask({ title: "Open a pull request?", text: "The current branch is pushed, and the title and description come from its commits.", action: "Open" })) { act("prCreate"); $("pulls").close(); }
 };
 
-/* Search in the sidebar: chats from the engine, commands and skills from what is already here. */
-let finds = [], findAt = 0, foundChats = [];
+/* Global search stays available with the sidebar collapsed. */
+let finds = [], findAt = 0;
+const searchDialog = $("found-window");
+if (document.documentElement.classList.contains("mac-window")) $("find-box").querySelector("kbd").textContent = "⌘ P";
+$("find-box").onclick = focusFind;
 function focusFind() {
-  if (model.prefs.sidebar_collapsed && chat()) toggleSide();
-  document.body.classList.remove("no-side");
+  $("find").value = "";
+  searchDialog.showModal();
   $("find").focus();
-  $("find").select();
-  openFind();
+  if (chat()) act("commands");
+  askFind();
 }
-function askFind() { foundChats = []; send("find", { data: $("find").value }); drawFound(foundChats); }
+function askFind() {
+  findAt = 0;
+  $("found").scrollTop = 0;
+  send("find", { data: $("find").value });
+  drawFound([]);
+}
 function drawFound(chats) {
-  foundChats = chats;
-  if (document.activeElement !== $("find")) return;
+  if (!searchDialog.open) return;
   const query = $("find").value.trim().toLowerCase(), words = query.split(/\s+/).filter(Boolean);
   const match = text => words.every(word => text.toLowerCase().includes(word));
   const commandsFound = actions().filter(row => match(row.label + " " + row.hint)).map(row => ({ ...row, kind: "Commands" }));
-  const suggested = ["New chat", "While you were away", "Open folder", "Settings"];
-  const skills = query.length > 1 ? commands.filter(c => !c.hidden && match(c.cmd + " " + c.desc)).slice(0, 6).map(c => ({ kind: "Skills", label: c.cmd.slice(1), hint: c.desc, run: () => setInput(`${c.cmd} ${$("input").value}`) })) : [];
-  finds = [...chats.filter(row => !query ? row.id !== model.selected : true).slice(0, query ? 8 : 5).map(row => ({ kind: query ? "Chats" : "Recent", label: row.title || row.project, hint: row.text || row.project, run: () => select(row.id) })),
-    ...(query ? commandsFound.slice(0, 8) : commandsFound.filter(row => suggested.includes(row.label))), ...skills];
+  const skills = query.length > 1 ? commands.filter(c => !c.hidden && match(c.cmd + " " + c.desc)).map(c => ({ kind: "Skills", label: c.cmd.slice(1), hint: c.desc, run: () => setInput(`${c.cmd} ${$("input").value}`) })) : [];
+  finds = [...chats.filter(row => !query ? row.id !== model.selected : true).map(row => ({ kind: query ? "Chats" : "Recent", label: row.title || row.project, hint: row.text || row.project, run: () => select(row.id) })),
+    ...commandsFound, ...skills];
   findAt = Math.min(findAt, Math.max(0, finds.length - 1));
   paintFound();
 }
 function paintFound() {
   let kind = "";
   $("found").replaceChildren(...finds.flatMap((row, i) => {
-    const node = el("div", { className: "option", id: `f-${i}`, role: "option", onmousedown: event => { event.preventDefault(); useFound(i); } }, el("span", { textContent: row.label }), el("small", { textContent: row.hint || "" }));
+    const node = el("div", { className: "option", id: `f-${i}`, role: "option", onmousedown: event => event.preventDefault(), onclick: () => useFound(i) }, el("span", { textContent: row.label }), el("small", { textContent: row.hint || "" }));
     node.setAttribute("aria-selected", String(i === findAt));
     const head = row.kind === kind ? [] : [el("h4", { textContent: kind = row.kind })];
     return [...head, node];
   }));
-  if (!finds.length) $("found").replaceChildren(say("Nothing matches."));
-  else { $("find").setAttribute("aria-activedescendant", `f-${findAt}`); $(`f-${findAt}`).scrollIntoView({ block: "nearest" }); }
+  if (!finds.length) {
+    $("find").removeAttribute("aria-activedescendant");
+    $("found").replaceChildren(say("Nothing matches."));
+  } else highlightFound(findAt);
 }
-function closeFind() {
-  $("find").value = "";
-  $("found-window").hidden = true;
-  $("find").setAttribute("aria-expanded", "false");
-  $("find").removeAttribute("aria-activedescendant");
+function highlightFound(i) {
+  $(`f-${findAt}`)?.setAttribute("aria-selected", "false");
+  findAt = i;
+  const option = $(`f-${i}`);
+  option.setAttribute("aria-selected", "true");
+  $("find").setAttribute("aria-activedescendant", option.id);
+  if (i === 0) $("found").scrollTop = 0;
+  else option.scrollIntoView({ block: "nearest" });
 }
 function useFound(i) {
   const row = finds[i];
   if (!row) return;
-  closeFind();
-  $("find").blur();
+  searchDialog.close();
   row.run();
 }
-/* The results are a window of their own beside the field, so the chats stay where they are. */
-function placeFound() {
-  const box = $("find").getBoundingClientRect(), side = $("side").getBoundingClientRect();
-  Object.assign($("found-window").style, { left: `${side.right + 8}px`, top: `${box.top}px` });
-}
-window.addEventListener("resize", () => { if (!$("found-window").hidden) placeFound(); });
-$("found-window").onmousedown = event => event.preventDefault();   // scrolling it keeps the field focused
-function openFind() {
-  if (!$("found-window").hidden) return;
-  $("found-window").hidden = false;
-  placeFound();
-  $("find").setAttribute("aria-expanded", "true");
-  findAt = 0;
-  if (chat()) act("commands");
-  askFind();
-}
-$("find").onfocus = openFind;
-$("find").onblur = closeFind;
-$("find").oninput = () => { findAt = 0; askFind(); };
+searchDialog.onclick = event => {
+  if (event.target !== searchDialog) return;
+  const r = searchDialog.getBoundingClientRect();
+  if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) searchDialog.close();
+};
+$("find").oninput = askFind;
 $("find").onkeydown = event => {
+  if (event.isComposing) return;
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-  if (step && finds.length) { event.preventDefault(); findAt = (findAt + step + finds.length) % finds.length; paintFound(); }
+  if (step && finds.length) {
+    event.preventDefault();
+    highlightFound((findAt + step + finds.length) % finds.length);
+  }
   if (event.key === "Enter") { event.preventDefault(); useFound(findAt); }
-  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFind(); $("input").focus(); }
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); searchDialog.close(); }
 };
 send("window", { data: "bar" });
 send("ready");

@@ -479,7 +479,7 @@ body.no-side #main, #side[hidden] + #main { border-left: 0; }
 .menu, dialog[open] { animation: drop var(--pop-in); }
 .menu.over, #picker, #effort-pop, #meter-more, #suggest, #approval, #limit { animation: rise var(--pop-in); }
 dialog[open]::backdrop { animation: fade .16s ease-out; }
-#found-window, #side { animation: from-left var(--pop-in); }
+#side { animation: from-left var(--pop-in); }
 #rpanel { animation: from-right var(--pop-in); }
 #notice { animation: drop var(--pop-in); }
 #rpanel > section, #settings .page, #tab-doc { animation: fade .14s ease-out; }
@@ -557,19 +557,21 @@ button:active:not(:disabled) { scale: .96; }
 #toggle-panel[aria-expanded="true"] { background: var(--on); color: var(--text); }
 
 /* Sidebar search */
-#find-box { position: relative; flex: none; margin-top: var(--s2); }
-#find { width: 100%; padding-right: var(--s28) !important; }
-#find-box kbd { position: absolute; right: .625rem; top: 50%; transform: translateY(-50%); pointer-events: none; }
-#find:focus + kbd { display: none; }
-#found-window { position: fixed; z-index: 30; width: min(32rem, calc(100vw - 17rem)); max-height: min(32rem, 70vh); display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 1rem 3rem rgb(0 0 0 / .28), 0 0 0 100vmax rgb(0 0 0 / .18); }
-#found-window[hidden] { display: none; }
+#find-box kbd { margin-left: auto; }
+#found-window { width: min(38rem, 92vw); height: min(32rem, 76vh); margin: auto; overflow: hidden; }
+#found-window[open] { display: flex; flex-direction: column; }
+#found-window > header { flex: none; display: flex; align-items: center; gap: var(--s5); padding: 0 var(--s5) 0 var(--s8); border-bottom: 1px solid var(--line); color: var(--muted); }
+#find { flex: 1; min-width: 0; height: 3.25rem; padding: 0; background: transparent; border: 0; outline: 0; font-size: 1rem; }
+#found-window > header:focus-within { border-color: var(--accent); }
 #found-window > p { flex: none; padding: var(--s3) var(--s7); border-top: 1px solid var(--line); font-size: .6875rem; color: var(--faint); }
 #found-window > p kbd { margin: 0 var(--s2) 0 var(--s4); } #found-window > p kbd:first-child { margin-left: 0; }
-#found { flex: 1; min-height: 0; overflow: auto; padding: var(--s3); }
+#found { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4); }
 #found h4 { padding: var(--s4) var(--s5) var(--s1); font-size: .6875rem; font-weight: 500; color: var(--faint); }
-#found .option { display: block; white-space: normal; padding: var(--s2) var(--s5); }
-#found .option > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#found small { font-size: .75rem; color: var(--faint); }
+#found .option { display: flex; align-items: center; justify-content: space-between; padding: var(--s4) var(--s5); }
+#found .option:hover { background: var(--hover); }
+#found .option > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#found small { max-width: 50%; font-size: .75rem; color: var(--faint); }
+#found .none { text-align: center; padding: 3rem 1rem; }
 
 /* Under the message box */
 #under { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s2) 0; min-width: 0; }

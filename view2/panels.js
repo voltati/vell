@@ -166,7 +166,7 @@ function webAddress(text) {
   return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
 }
 function syncFrame() {
-  const covered = document.querySelector("dialog[open], .menu:popover-open, #found-window:not([hidden])");
+  const covered = document.querySelector("dialog[open], .menu:popover-open");
   let rect = "";
   if (!$("rpanel").hidden && !$("browser").hidden && !covered) {
     const box = $("frame").getBoundingClientRect();
@@ -312,7 +312,7 @@ function showTerminal(open = !termOpen()) {
 let results = [], at = 0, sessions = null;
 function actions() {
   const item = chat(), out = [];
-  const add = (label, run, hint = "") => out.push({ label, run, hint });
+  const add = (label, run, hint = "") => out.push({ label, run, hint: shortcutHint(hint) });
   if (item) {
     const home = model.projects.find(p => idOf(p) === (item.parent || idOf(item)));
     add("New chat", () => newChat(), "Ctrl N");
@@ -448,6 +448,11 @@ function drawUsage(page) {
 for (const button of $("period").children) button.onclick = () => { period = Number(button.dataset.days); askUsage(); };
 $("usage-close").onclick = () => $("usage").close();
 
+function shortcutHint(hint) {
+  return document.documentElement.classList.contains("mac-window") && hint === "Ctrl N" ? "⌘ N" : hint;
+}
+$("new-chat").title = "New chat (" + shortcutHint("Ctrl N") + ")";
+
 /* Settings */
 const settings = ["auto_compact", "chapter_size", "queue_by_default", "chat_width", "terminal_history", "theme", "accent", "font_scale", "show_thinking", "notify", "notification_sound", "high_contrast", "reduce_motion", "compact", "wrap_code", "send_ctrl", "auto_route", "economical", "ask_skills", "agent_browser", "fun"];
 function drawSettings() {
@@ -471,7 +476,7 @@ for (const name of settings) $("s-" + name).onchange = event =>
   send("uiPrefs", { [name]: event.target.type === "checkbox" ? event.target.checked : ["font_scale", "chapter_size", "auto_compact", "chat_width", "terminal_history"].includes(name) ? Number(event.target.value) : event.target.value });
 $("keys").replaceChildren(...[["Search", "Ctrl P"], ["New chat", "Ctrl N"], ["Open folder", "Ctrl O"], ["Sidebar", "Ctrl B"], ["Side panel", "Ctrl Shift B"], ["Changes", "Ctrl D"], ["Terminal", "Ctrl `"], ["Notes", "Ctrl J"],
   ["Agent and model", "Ctrl M"], ["Issues", "Ctrl I"], ["Skills", "Ctrl K"], ["Usage", "Ctrl U"], ["While you were away", "Ctrl R"], ["Settings", "Ctrl ,"], ["Allow, deny", "Alt Y, Alt N"]]
-  .flatMap(([what, keys]) => [el("dt", { textContent: what }), el("dd", {}, el("kbd", { textContent: keys }))]));
+  .flatMap(([what, keys]) => [el("dt", { textContent: what }), el("dd", {}, el("kbd", { textContent: shortcutHint(keys) }))]));
 $("settings-close").onclick = () => $("settings").close();
 $("binding").onsubmit = event => {
   event.preventDefault();
@@ -501,7 +506,7 @@ document.addEventListener("keydown", event => {
   }
   if (mod && event.shiftKey && event.key.toLowerCase() === "b" && chat()) { event.preventDefault(); $("toggle-panel").click(); return; }
   if (!mod || event.altKey || event.shiftKey) return;
-  const run = { p: () => $("palette").open ? $("palette").close() : document.querySelector("dialog[open]") || focusFind(), n: () => newChat(), o: () => send("chooseProject"),
+  const run = { p: () => $("found-window").open ? $("found-window").close() : $("palette").open ? $("palette").close() : document.querySelector("dialog[open]") || focusFind(), n: () => newChat(), o: () => send("chooseProject"),
     b: toggleSide, ",": openSettings, u: openUsage, i: () => chat() && openIssues(), k: () => chat() && openSkills(), r: openRecap, j: () => chat() && showNotes(),
     d: () => chat() && showDiff(), m: () => chat() && togglePicker() }[event.key.toLowerCase()];
   if (!run || (document.querySelector("dialog[open]") && event.key.toLowerCase() !== "p")) return;

@@ -66,7 +66,7 @@ static void dictation(NSString *op) {
             if (token != micGeneration || closed) return;
             requestingMic = NO;
             if (!granted) {
-                voice_message(@"notice",@"Allow Bloodline View2 in System Settings → Privacy & Security → Microphone.");
+                voice_message(@"notice",@"Allow Vell in System Settings → Privacy & Security → Microphone.");
                 return;
             }
             g_autofree char *folder = g_dir_make_tmp("bloodline-voice-XXXXXX",NULL);

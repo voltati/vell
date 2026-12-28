@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 name=Bloodline
 case "${1:-view}" in
     view) ;;
-    view2) name="Bloodline View2" ;;
+    view2) name="Vell" ;;
     *) echo "Usage: $0 [view|view2]" >&2; exit 2 ;;
 esac
 dest=${DESTDIR:-$HOME/Applications}
@@ -19,17 +19,19 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/$name.app"
 res="$app/Contents/Resources"
 mkdir -p "$res" "$app/Contents/MacOS" "$stage/AppIcon.iconset"
-cp build/blood-workspace "$app/Contents/MacOS/Bloodline"
+cp build/blood-workspace "$app/Contents/MacOS/$name"
 cp -R view view2 tools .agents .claude "$res/"
 cp macos/Info.plist "$app/Contents/"
 icon=blood-workspace.svg
-if [ "$name" = "Bloodline View2" ]; then
+if [ "$name" = "Vell" ]; then
     plist="$app/Contents/Info.plist"
+    plutil -replace CFBundleExecutable -string "$name" "$plist"
+    plutil -insert CFBundleDisplayName -string "$name" "$plist"
     plutil -replace CFBundleName -string "$name" "$plist"
     plutil -replace CFBundleIdentifier -string com.xyzleonn.bloodline.view2 "$plist"
     plutil -insert BloodlineView -string view2 "$plist"
     plutil -insert NSMicrophoneUsageDescription -string "Record dictation for your prompt. Speech is transcribed locally on this Mac." "$plist"
-    icon=blood-workspace-grey.svg
+    icon=macos/vell-tile.svg
 fi
 sips -s format png -Z 1024 "$icon" --out "$stage/icon.png" >/dev/null
 for n in 16 32 128 256 512; do

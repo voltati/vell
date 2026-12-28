@@ -468,15 +468,15 @@ async function smoke() {
   $("limit-close").click();
   check($("limit").hidden, "The warning stayed");
 
-  // Sidebar: folding it away is remembered, search types right into it
+  // Sidebar: folding it away is remembered, search opens independently
   $("toggle-side").click();
   await wait(() => model.prefs.sidebar_collapsed && !$("side").offsetWidth, "The sidebar did not fold away");
   press(document.body, "b", { ctrlKey: true });
   await wait(() => !model.prefs.sidebar_collapsed && $("side").offsetWidth, "The sidebar did not come back");
   findFor("Keep drafts");
-  await wait(() => [...$("found").querySelectorAll("h4")].some(n => n.textContent === "Chats") && !$("found-window").hidden && !$("chats").hidden, "Search did not open its window: " + $("found").textContent);
+  await wait(() => [...$("found").querySelectorAll("h4")].some(n => n.textContent === "Chats") && $("found-window").open && !$("chats").hidden, "Search did not open its window: " + $("found").textContent);
   press($("find"), "Escape");
-  check($("found-window").hidden, "Escape did not leave the search");
+  check(!$("found-window").open, "Escape did not leave the search");
   check($("crumb").textContent === "Moonbase" && !$("branch-btn").hidden && !$("head").textContent.includes("uncommitted"), "The title bar is wrong: " + $("head").textContent);
 
   // The branch under the box
@@ -513,7 +513,7 @@ async function smoke() {
   await wait(() => $("url").value.endsWith("/next.html"), "The address bar did not follow the page: " + $("url").value);
   await new Promise(resolve => setTimeout(resolve, 300));
   $("base-shot").click();
-  await wait(() => baseline && !$("compare-shot").disabled, "Baseline capture failed " + frameKey + " covered=" + document.querySelector("dialog[open], .menu:popover-open, #found-window:not([hidden])")?.id);
+  await wait(() => baseline && !$("compare-shot").disabled, "Baseline capture failed " + frameKey + " covered=" + document.querySelector("dialog[open], .menu:popover-open")?.id);
   $("web-back").click();
   await wait(() => $("url").value.endsWith("/start.html"), "Back did nothing: " + $("url").value);
   await new Promise(resolve => setTimeout(resolve, 300));

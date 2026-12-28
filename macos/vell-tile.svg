@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Vell — Nightjar</title>
+  <rect x="100" y="100" width="824" height="824" rx="188" fill="#321e22"/>
+  <g transform="translate(207.12 207.12) scale(6.0976)" fill="#ff9965">
+    <path d="M7 10Q25 23 50 23T93 10L88 56C85 77 68 85 50 92C32 85 15 77 12 56Z"/>
+    <path fill="#321e22" d="M18 36Q43 34 50 50Q57 34 82 36C82 55 73 66 58 61L50 74L42 61C27 66 18 55 18 36Z"/>
+    <circle cx="35" cy="48" r="6"/>
+    <circle cx="65" cy="48" r="6"/>
+  </g>
+</svg>

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:">
-  <title>Bloodline</title>
+  <title>Vell</title>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="app.css">
   <script defer src="vendor/xterm.js"></script>
@@ -20,20 +20,16 @@
 <body>
   <a class="skip" href="#input">Skip to message</a>
   <header id="bar">
-    <div id="bar-start"><button type="button" id="toggle-side" class="only" aria-label="Sidebar" aria-controls="side" aria-expanded="true" title="Hide or show the sidebar (Ctrl+B)"></button><span id="brand">Bloodline</span></div>
+    <div id="bar-start"><button type="button" id="toggle-side" class="only" aria-label="Sidebar" aria-controls="side" aria-expanded="true" title="Hide or show the sidebar (Ctrl+B)"></button><span id="brand">Vell</span></div>
     <div id="head" hidden><button type="button" id="crumb" aria-haspopup="menu" aria-expanded="false" title="Choose another project"></button><span aria-hidden="true">/</span><h1 id="title"></h1><button id="chapters-open" class="only" aria-label="Chat chapters" title="Chat chapters" hidden></button></div>
     <div id="bar-end">
       <button type="button" id="toggle-panel" class="only" aria-label="Side panel" aria-controls="rpanel" aria-expanded="false" title="Side panel (Ctrl+Shift+B)" hidden></button>
-      <button type="button" id="quit" class="only" data-icon="close" aria-label="Close Bloodline" title="Close Bloodline"></button>
+      <button type="button" id="quit" class="only" data-icon="close" aria-label="Close Vell" title="Close Vell"></button>
     </div>
   </header>
   <aside id="side" aria-label="Projects and chats">
     <button type="button" id="new-chat" data-icon="compose" title="New chat (Ctrl+N)">New chat</button>
-    <div id="find-box"><input id="find" role="combobox" aria-expanded="false" aria-controls="found" aria-autocomplete="list" aria-label="Search chats, commands and skills" placeholder="Search" autocomplete="off" spellcheck="false"><kbd>Ctrl P</kbd></div>
-    <div id="found-window" hidden>
-      <div id="found" role="listbox" aria-label="Results"></div>
-      <p aria-hidden="true"><kbd>↑ ↓</kbd> move <kbd>Enter</kbd> open <kbd>Esc</kbd> close</p>
-    </div>
+    <button type="button" id="find-box" data-icon="search" aria-haspopup="dialog" aria-controls="found-window">Search<kbd>Ctrl P</kbd></button>
     <button type="button" id="open-inbox" aria-controls="inbox">Approvals</button>
     <button type="button" id="chat-filter" aria-haspopup="menu" aria-controls="chats" title="Filter sidebar chats">All chats</button>
     <nav id="chats" aria-label="Chats"></nav>
@@ -109,7 +105,7 @@
       </section>
       <section id="empty">
         <h1>Open a project</h1>
-        <p>Pick a folder and start talking to an agent in it.</p>
+        <p>Choose a folder to start a chat.</p>
         <button type="button" id="open-folder" class="primary">Open folder</button>
       </section>
       <div id="diff-split" class="split" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize panel" aria-valuemin="25" aria-valuemax="75" aria-valuenow="45" hidden></div>
@@ -196,6 +192,14 @@
     </div>
   </main>
   <div id="notice" role="status" aria-live="polite" hidden></div>
+  <dialog id="found-window" aria-label="Search chats, commands and skills">
+    <header data-icon="search">
+      <input id="find" role="combobox" aria-expanded="true" aria-controls="found" aria-autocomplete="list" aria-label="Search chats, commands and skills" placeholder="Search chats, commands and skills" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" class="only" data-icon="close" data-close aria-label="Close search"></button>
+    </header>
+    <div id="found" role="listbox" aria-label="Results"></div>
+    <p aria-hidden="true"><kbd>↑ ↓</kbd> Move <kbd>Enter</kbd> Open <kbd>Esc</kbd> Close</p>
+  </dialog>
   <dialog id="palette" aria-label="Commands">
     <input id="palette-input" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Search chats and commands" placeholder="Search chats and commands" autocomplete="off" spellcheck="false">
     <div id="palette-list" role="listbox" aria-label="Results"></div>

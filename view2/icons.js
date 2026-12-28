@@ -1,6 +1,7 @@
 "use strict";
 /* Line icons: Lucide (ISC). A string is a path, everything else is [tag, attributes]. */
 const lines = {
+  "search": [["circle", {cx:10.5, cy:10.5, r:7.5}], "m16 16 5 5"],
   "alert": [["circle", {cx:12, cy:12, r:9}], "M12 7v6M12 17v.1"],
   "clock": [["circle", {cx:12, cy:12, r:9}], "M12 7v5l3 2"],
   "loading": ["M21 12a9 9 0 1 1-9-9"],
