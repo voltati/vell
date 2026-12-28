@@ -231,7 +231,7 @@
   <dialog id="github" class="sheet" aria-labelledby="github-title">
     <header><h2 id="github-title">Import from GitHub</h2><button type="button" id="repo-refresh" class="outline">Refresh</button><button type="button" class="only" data-icon="close" data-close aria-label="Close GitHub import"></button></header>
     <input id="repo-find" type="search" aria-label="Find a repository" placeholder="Find a repository" autocomplete="off">
-    <p id="repo-note" class="none" aria-live="polite"></p>
+    <div class="repo-status"><p id="repo-note" class="none" aria-live="polite"></p><button type="button" id="repo-cancel" class="outline" hidden>Cancel clone</button></div>
     <div id="repo-list" class="rows"></div>
   </dialog>
   <dialog id="pulls" class="sheet" aria-labelledby="pulls-title">

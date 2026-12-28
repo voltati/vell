@@ -605,6 +605,7 @@ window.receive = message => {
     case "githubRepos": repoPage = data(); drawRepos(); break;
     case "githubStatus": githubAccount = data(); drawGithub(); break;
     case "githubClone": cloned(message.key, message.data); break;
+    case "githubProgress": cloneProgress(message.key, message.data); break;
     case "meter": meters.set(message.key, data()); break;
     case "words": drawWords(data()); break;
     case "wordsSeen": if (here) drawCaught(data()); break;

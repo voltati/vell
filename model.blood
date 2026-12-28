@@ -485,6 +485,7 @@ priv struct App {
     repo_run: u64 = 0
     cloning: str = ""
     clone_log: str = ""
+    clone_cancelled: bool = false
     issue_buffer: str = ""
     issue_run: u64 = 0
     pull_buffer: str = ""

@@ -419,6 +419,9 @@ dialog::backdrop { background: var(--veil); }
 #github-form small { color: var(--muted); }
 #repo-find { flex: none; width: 100%; }
 #repo-note:empty { display: none; }
+.repo-status { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); }
+.repo-status:has(#repo-note:empty) { display: none; }
+#repo-note { min-width: 0; overflow-wrap: anywhere; }
 .repo { display: flex; align-items: center; gap: var(--s5); min-height: 2.5rem; padding: 0 var(--s5); }
 .repo .label { max-width: 55%; }
 .repo small:empty { visibility: hidden; }

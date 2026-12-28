@@ -32,6 +32,7 @@ function openGithub() {
 function loadRepos() {
   repoPage = null;
   $("repo-note").textContent = cloningRepo ? `Cloning ${cloningRepo}…` : "";
+  $("repo-cancel").hidden = !cloningRepo;
   drawRepos();
   send("githubRepos");
 }
@@ -50,14 +51,20 @@ function drawRepos() {
 function cloneRepo(name) {
   cloningRepo = name;
   $("repo-note").textContent = `Cloning ${name}…`;
+  $("repo-cancel").hidden = false;
   drawRepos();
   send("githubClone", { data: name });
 }
 function cloned(name, error) {
   if (name === cloningRepo) cloningRepo = "";
   $("repo-note").textContent = error;
+  $("repo-cancel").hidden = !cloningRepo;
   if (!error) $("github").close(); else drawRepos();
 }
+function cloneProgress(name, text) {
+  if (name === cloningRepo) $("repo-note").textContent = `Cloning ${name}… ${text}`;
+}
+$("repo-cancel").onclick = () => send("githubCancel");
 $("open-github").onclick = openGithub;
 
 /* Settings → GitHub. The token is sent once, cleared from the field and never kept here. */

@@ -42,6 +42,8 @@ for n in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$stage/AppIcon.iconset" -o "$res/AppIcon.icns"
+# BUNDLE_LIBS=1 copies the Homebrew libraries in, for an app that runs on a Mac without Homebrew.
+if [ "${BUNDLE_LIBS:-}" = 1 ]; then python3 -I macos/bundle_libs.py "$app" "$name"; fi
 xattr -cr "$app"
 codesign --force -s - "$app"
 codesign --verify --strict "$app"

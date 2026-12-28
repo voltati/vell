@@ -176,7 +176,8 @@ priv fn issue_event(mut app: App, route: GitHubRoute, op: str, data: str) -> boo
 
 priv fn remote_action(mut app: App, index: u64, op: str, data: str, request: std.json.Cursor) needs { Desktop, std.sys.Fs } {
     match op {
-        "gitPush" => run_remote(mut app, index, "push", move ["env", "GIT_TERMINAL_PROMPT=0", "git", "push", "-u", "origin", "HEAD"])
+        // Added after the user's own helpers, so gh only answers when they cannot. No git config is changed.
+        "gitPush" => run_remote(mut app, index, "push", move ["env", "GIT_TERMINAL_PROMPT=0", "git", "-c", "credential.https://github.com.helper=!gh auth git-credential", "push", "-u", "origin", "HEAD"])
         "prCreate" => run_remote(mut app, index, "create", move ["gh", "pr", "create", "--fill"])
         "prStatus" => run_remote(mut app, index, "status", move ["gh", "pr", "view", "--json", "number,url,title,state,statusCheckRollup"])
         "issues" => {
@@ -246,8 +247,10 @@ priv fn gh_trouble(output: str, status: str) -> str {
 priv fn repo_page(output: str, status: str) -> RepoPage {
     if status != "0" { return RepoPage { error: gh_trouble(output, status) } }
     let page = RepoPage {}
-    let list = std.json.Cursor.new(std.bytes.of_str(output))
-    while (list.next_elem() ?? .None) is .Some(item) {
+    for line in output.lines() {
+        // gh writes one object a line; a warning on the way is not one.
+        if !line.starts_with("{") { continue }
+        let item = std.json.Cursor.new(std.bytes.of_str(line))
         let row = RepoRow { name: property(item, "full_name"), description: excerpt(property(item, "description"), 200), private: raw_json(field(item, "private")) == "true" }
         if repo_folder(row.name).is_some() { page.rows.push(move row) }
     }
@@ -283,7 +286,7 @@ priv fn list_repos(mut app: App) needs { Desktop } {
     app.history_seq += 1
     app.repo_run = app.history_seq
     let key = "repos:${app.repo_run}"
-    if spawn(key, app.state_root, "log", ["timeout", "30s", "gh", "api", "user/repos?per_page=100&sort=pushed"]) {
+    if spawn(key, app.state_root, "log", ["timeout", "90s", "gh", "api", "--paginate", "user/repos?per_page=100&sort=pushed", "--jq", ".[] | {full_name, private, description}"]) {
         Desktop.end_input(std.bytes.of_str(key))
     } else { emit("githubRepos", "", std.json.encode(repo_page("", "127"))) }
 }
@@ -321,20 +324,48 @@ priv fn clone_repo(mut app: App, repo: str) needs { Desktop, std.sys.Fs, std.sys
         return
     }
     let key = "clone:$repo"
-    if spawn(key, parent, "log", ["env", "GIT_TERMINAL_PROMPT=0", "timeout", "600s", "gh", "repo", "clone", repo.clone(), target]) {
+    if spawn(key, parent, "log", ["env", "GIT_TERMINAL_PROMPT=0", "timeout", "600s", "gh", "repo", "clone", repo.clone(), target.clone(), "--", "--progress"]) {
         app.cloning = repo.clone()
         app.clone_log = ""
+        app.clone_cancelled = false
         Desktop.end_input(std.bytes.of_str(key))
     } else { emit("githubClone", repo, gh_trouble("", "127")) }
+}
+
+/// git redraws its progress with carriage returns. Returns the newest progress
+/// line and the newest line that is not progress, which explains a failure.
+priv fn clone_output(data: str) -> (str, str) {
+    let progress = ""
+    let said = ""
+    for line in data.replace("\r", "\n").lines() {
+        let text = line.trim()
+        if text.is_empty() { continue }
+        if text.contains("%") { progress = excerpt(text, 120) } else { said = excerpt(text, 300) }
+    }
+    (move progress, move said)
+}
+
+priv fn cancel_clone(mut app: App) needs { Desktop } {
+    if app.cloning.is_empty() { return }
+    app.clone_cancelled = true
+    // git removes what it had written when it is told to stop.
+    Desktop.stop(std.bytes.of_str("clone:${app.cloning}"))
 }
 
 priv fn clone_event(mut app: App, repo: str, op: str, data: str) needs { Desktop, std.sys.Fs, std.sys.Env } {
     if repo != app.cloning { return }
     if op != "childExit" {
-        app.clone_log = excerpt(data, 300)
+        let (progress, said) = clone_output(data)
+        if !progress.is_empty() { emit("githubProgress", repo, progress) }
+        if !said.is_empty() { app.clone_log = said }
         return
     }
     app.cloning = ""
+    if app.clone_cancelled {
+        app.clone_cancelled = false
+        emit("githubClone", repo, "Clone cancelled.")
+        return
+    }
     if data != "0" {
         emit("githubClone", repo, gh_trouble(app.clone_log, data))
         return

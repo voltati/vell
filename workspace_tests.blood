@@ -1365,8 +1365,8 @@ test "only owner/name becomes a clone folder" {
 }
 
 test "GitHub's repository list becomes rows and its failures become advice" {
-    let page = repo_page("[{\"full_name\":\"octo/atlas\",\"private\":true,\"description\":null},{\"full_name\":\"bad name\"}]", "0")
-    assert page.rows.len() == 1 && page.rows[0].name == "octo/atlas" && page.rows[0].private && page.rows[0].description == ""
+    let page = repo_page("{\"full_name\":\"octo/atlas\",\"private\":true,\"description\":null}\nwarning: slow\n{\"full_name\":\"bad name\"}\n{\"full_name\":\"octo/web\",\"private\":false}\n", "0")
+    assert page.rows.len() == 2 && page.rows[1].name == "octo/web" && page.rows[0].name == "octo/atlas" && page.rows[0].private && page.rows[0].description == ""
     assert repo_page("To get started, run: gh auth login", "4").error.contains("Connect GitHub first")
     assert repo_page("", "127").error.contains("not installed")
 }
@@ -1380,4 +1380,10 @@ test "only a GitHub token reaches gh, and a signed-out answer is not an error" {
     let out = github_status_of("To get started, run: gh auth login", "4")
     assert out.login == "" && out.error == ""
     assert github_status_of("", "127").error.contains("not installed")
+}
+
+test "clone output separates progress from what explains a failure" {
+    let (progress, said) = clone_output("Cloning into 'atlas'...\rReceiving objects:  10%\rReceiving objects:  42%\nfatal: early EOF\n")
+    assert progress == "Receiving objects:  42%"
+    assert said == "fatal: early EOF"
 }

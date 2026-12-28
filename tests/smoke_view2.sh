@@ -32,8 +32,8 @@ if [ "$1 $2" = "api user" ]; then
     printf '{"login":"fixture-octo"}'
     exit 0
 fi
-if [ "$1" = api ] && [ "${2%%\?*}" = user/repos ]; then
-    printf '[{"full_name":"fixture/atlas","description":"Maps","private":true}]'
+if [ "$1 $2" = "api --paginate" ]; then
+    printf '{"full_name":"fixture/atlas","description":"Maps","private":true}\n'
     exit 0
 fi
 printf '[{"number":7,"title":"Drafts vanish","body":"Steps **here**","labels":[{"name":"bug"}],"url":"https://example.invalid/7"}]'

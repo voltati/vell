@@ -114,6 +114,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "githubConnect" => connect_github(mut app, data)
         "githubDisconnect" => disconnect_github(mut app)
         "githubClone" => clone_repo(mut app, data)
+        "githubCancel" => cancel_clone(mut app)
         "saveBinding" => save_binding(mut app, request)
         "deleteBinding" => delete_binding(mut app, key)
         "saveAutomation" => save_automation(mut app, request)
