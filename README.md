@@ -1,16 +1,13 @@
-<p align="center">
-  <img src="macos/vell-tile.svg" width="116" alt="Wink, the black and ivory owl icon for Vell">
-</p>
-
-<h1 align="center">Vell</h1>
+<h1 align="center">
+  <img src="assets/vell-hero.svg" width="100%" alt="Vell, a desktop workspace for coding with agents">
+</h1>
 
 <p align="center">
-  A desktop workspace for coding with agents.<br>
   Keep conversations, diffs, a terminal and a browser beside your code.
 </p>
 
 <p align="center">
-  <a href="#macos">macOS</a> · <a href="#linux">Linux</a> · <a href="#first-project">First project</a> · <a href="#development">Development</a>
+  <a href="#macos">macOS</a> · <a href="#linux">Linux</a> · <a href="#first-project">First project</a> · <a href="#usage">Usage</a> · <a href="#development">Development</a>
 </p>
 
 ![Vell on macOS with the command palette open over the Atlas sample project](assets/vell-search.png)
@@ -38,6 +35,26 @@ Search works with the sidebar closed. Scroll or use ↑ and ↓ to browse, press
 - **Split the workspace** to follow two conversations. Open **Approvals** to see which agents need a decision.
 - **Review a checkpoint** before restoring tracked files. Checkpoints exclude untracked files.
 - **Compare browser snapshots** at the same viewport size to see what changed after an edit.
+
+## Usage
+
+<img src="assets/vell-usage.svg" width="100%" alt="Usage: tokens, models, costs and limits">
+
+Open **Usage** in the sidebar to see what Claude Code and Codex used over the last 7 or 30 days, counted from their logs on this computer.
+
+| Tab | Shows |
+| --- | --- |
+| Overview | Totals, daily tokens per agent, active days and cache read share |
+| Tokens | New input, cached input and output, with daily totals |
+| Models | Each model’s share and token breakdown |
+| Costs | A calculator that uses the rates you enter per million tokens |
+| Limits | The limits your providers report and when they reset |
+
+Costs are estimates, not bills. Vell ships no price list, excludes subscription fees and forgets your rates when you quit.
+
+<p align="center">
+  <img src="assets/vell-usage.png" width="640" alt="Usage overview with sample data: token totals and a daily chart split by agent">
+</p>
 
 ## macOS
 
