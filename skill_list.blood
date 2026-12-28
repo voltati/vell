@@ -140,7 +140,7 @@ priv fn hidden_by(rules: Vec<str>, cmd: str) -> bool {
 
 /// What shows at the start: Blood, design, and the few tools that are used to get code finished.
 priv fn default_hidden_skills() -> Vec<str> {
-    ["*", "!/blood*", "!/bediz", "!/ui-consistency", "!/leons-design-language:*", "!/frontend-design:*", "!/humanizer:*",
+    ["*", "!/blood*", "!/ui-consistency", "!/frontend-design:*", "!/humanizer:*",
         "!/superpowers:brainstorming", "!/superpowers:systematic-debugging", "!/superpowers:writing-plans",
         "!/superpowers:verification-before-completion", "!/installed-skills:git-ship-clean", "!/installed-skills:root-cause-debug",
         "!/installed-skills:deploy-security-guard", "!/code-review", "!/simplify", "!/security-review", "!/init",
