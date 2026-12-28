@@ -112,7 +112,7 @@ function drawUpdate(next) {
   update = next;
   $("update-row").hidden = update.state === "none";
   $("update-text").textContent = update.text;
-  $("update-button").textContent = { checking: "Checking…", available: "Update", installing: "Updating…", done: "Quit Vell" }[update.state] || "Check for updates";
+  $("update-button").textContent = { checking: "Checking…", available: "Update", installing: "Updating…", done: "Quit Vell" }[update.state] || "Check now";
   $("update-button").disabled = update.state === "checking" || update.state === "installing";
 }
 $("update-button").onclick = () => {
