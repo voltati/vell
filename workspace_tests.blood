@@ -650,6 +650,31 @@ test "quitting ends only the automations this window started" {
     assert app.saved.automations[2].last_status == "done"
 }
 
+test "code search reads the whole project" {
+    provide { Desktop, std.sys.Host } {
+        let root = temp_dir("/tmp")
+        assert !root.is_empty()
+        for i in 1000..2500 { std.sys.write_text(std.path.join(root, "f$i.txt"), "first\n  Needle in $i\n")? }
+        std.sys.write_text(std.path.join(root, ".gitignore"), "f1000.txt\n")?
+        assert capture(root, "/bin/sh", ["-c", "printf 'caf\\351 needle in latin\\n' > a.txt; printf 'needle\\0' > b.bin"]).is_some()
+        // Not a git repository yet.
+        let plain = search_project(root, paths_for(root), "needle in 21", 12)
+        assert plain.len() == 12
+        assert capture(root, "git", ["init", "-q"]).is_some()
+        let hits = search_project(root, paths_for(root), "needle IN 2499", 12)
+        assert hits.len() == 1
+        assert hits[0].path == "f2499.txt"
+        assert hits[0].line == 2
+        assert hits[0].text == "Needle in 2499"
+        assert search_project(root, paths_for(root), "needle in 1000", 12).is_empty()
+        assert search_project(root, paths_for(root), "-needle", 12).is_empty()
+        // One file in another encoding does not end the search.
+        assert search_project(root, paths_for(root), "needle", 5000).len() >= 1499
+        assert search_project(root, paths_for(root), "needle", 7).len() == 7
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
 test "file pickers see new files and files past the first 1200" {
     provide { Desktop, std.sys.Host } {
         let root = temp_dir("/tmp")

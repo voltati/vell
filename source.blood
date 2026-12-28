@@ -290,19 +290,35 @@ priv fn search_in_text(path: str, content: str, query: str, limit: u64, mut hits
     }
 }
 
+/// Every hit of `git grep` over the files `paths_for` lists, up to 4 MB of them. None outside a repository.
+priv fn git_grep(root: str, query: str) -> Option<str> needs { std.sys.Process } {
+    let search = "git -c grep.column=false -c grep.fullName=false grep --no-color --untracked -nzIiF -e \"$$1\""
+    let script = "{ $search; [ $$? -le 1 ] || printf '\\0failed'; } | head -c 4000000"
+    let out = capture(root, "/bin/sh", ["-c", script, "sh", query.clone()]) ?? return .None
+    if out.stdout.ends_with("\u{0}failed") { return .None }
+    .Some(out.stdout)
+}
+
 priv fn search_project(root: str, paths: Vec<str>, raw_query: str, limit: u64) -> Vec<SearchHit> needs {
-    Desktop, std.sys.Fs
+    Desktop, std.sys.Fs, std.sys.Process
 } {
     let query = raw_query.trim()
     let hits: Vec<SearchHit> = []
     if query.len() < 2 { return move hits }
-    let scanned: u64 = 0
-    for path in paths {
-        if hits.len() >= limit || scanned >= 400 { break }
-        if read_source(root, path) is .Some(content) {
-            scanned += 1
-            search_in_text(path, content, query, limit, mut hits)
+    if git_grep(root, query) is .Some(found) {
+        for line in found.lines() {
+            if hits.len() >= limit { break }
+            // path NUL line number NUL text
+            let parts = line.split("\u{0}")
+            if parts.len() != 3 { continue }
+            hits.push(SearchHit { path: parts[0].clone(), line: parse_u64_str(parts[1]), text: excerpt(parts[2].trim(), 180) })
         }
+        return move hits
+    }
+    let start = std.perf.now_ns()
+    for path in paths {
+        if hits.len() >= limit || std.perf.now_ns() - start > 2000000000 { break }
+        if read_source(root, path) is .Some(content) { search_in_text(path, content, query, limit, mut hits) }
     }
     move hits
 }

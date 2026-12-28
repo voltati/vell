@@ -879,7 +879,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
         }
         "searchCode" => {
             list_files(mut app, selected_dir(app))
-            let hits = search_project(selected_dir(app), filter_files(app.cached_files, "", 1200), data, 150)
+            let hits = search_project(selected_dir(app), app.cached_files, data, 150)
             emit("searchResults", app.saved.selected, std.json.encode(hits))
             return
         }
