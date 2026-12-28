@@ -743,6 +743,12 @@ test "task lists from the agents replace and update each other" {
     assert project.tasks[1].status == "in_progress"
     update_task(mut project, "1", "deleted", "")
     assert project.tasks.len() == 1
+    assert !all_tasks_done(project.tasks)
+    update_task(mut project, "2", "completed", "")
+    assert all_tasks_done(project.tasks)
+    let app = App { saved: Saved { projects: [project] }, connections: [Connection {}], state_file: "", state_root: "" }
+    turn_begin(mut app, 0, "next prompt")
+    assert app.saved.projects[0].tasks.is_empty()
 }
 
 test "plan mode tells agents without their own switch not to change files" {

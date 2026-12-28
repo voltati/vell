@@ -790,6 +790,7 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
                 }
             }
             answer_approval(app.saved.projects[index], mut app.connections[index], data)
+            if all_tasks_done(app.saved.projects[index].tasks) { app.saved.projects[index].tasks.clear() }
             if is_local_approval {
                 if find_binding(app.saved, app.saved.projects[index].provider) is .Some(binding) {
                     resume_local_approval(mut app, index, binding, data, approved_path)

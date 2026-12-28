@@ -525,6 +525,33 @@ function drawLimit(warning) {
   $("limit-switch").onclick = () => { act("provider", { data: warning.other }); $("limit").hidden = true; setTimeout(() => checkLimits(true), 300); };
   $("limit-close").onclick = () => { dismissed.add(about); $("limit").hidden = true; $("input").focus(); };
 }
+function drawTasks(item) {
+  const box = $("tasks"), tasks = item.tasks || [];
+  const key = JSON.stringify([idOf(item), tasks, busy(item)]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = !tasks.length;
+  if (!tasks.length) { box.open = false; return; }
+  const total = tasks.length;
+  const done = tasks.filter(task => task.status === "completed").length;
+  const pct = Math.round((done / total) * 100);
+  const allDone = done === total;
+  const now = tasks.find(task => task.status === "in_progress") || tasks.find(task => task.status !== "completed");
+  box.dataset.state = allDone ? "done" : busy(item) ? "active" : "paused";
+  box.querySelector(".tasks-title").textContent = now ? now.text : (allDone ? "All steps complete" : `${done} of ${total} done`);
+  box.querySelector(".tasks-count").textContent = `${done}/${total}`;
+  box.querySelector(".tasks-bar i").style.width = `${pct}%`;
+  box.querySelector(".tasks-now .tasks-kicker").textContent = allDone ? "Completed" : (now?.status === "in_progress" ? "Active step" : "Next step");
+  box.querySelector(".tasks-focus").textContent = now ? now.text : `${total} ${total === 1 ? "step" : "steps"} finished cleanly.`;
+  box.querySelector(".tasks-track i").style.width = `${pct}%`;
+  box.querySelector(".tasks-big").textContent = `${done}/${total}`;
+  const left = total - done;
+  box.querySelector(".tasks-sub").textContent = allDone ? "100% · Ready" : `${pct}% · ${left} left`;
+  box.querySelector(".tasks-list").replaceChildren(...tasks.map((task, idx) =>
+    el("li", { className: task.status },
+      el("span", { className: "tasks-mark", "aria-hidden": "true", textContent: task.status === "completed" ? "✓" : String(idx + 1) }),
+      el("span", { className: "tasks-step", textContent: task.text }))));
+}
 let wasWorking = false;
 function drawDock(item) {
   drawPicker(item);
@@ -534,14 +561,7 @@ function drawDock(item) {
   $("stop").hidden = !busy(item);
   $("stop").disabled = item.phase === "stopping";
   drawMeter(item);
-  const tasks = busy(item) ? item.tasks || [] : [];
-  $("tasks").hidden = !tasks.length;
-  if (tasks.length) {
-    const done = tasks.filter(task => task.status === "completed").length;
-    const now = tasks.find(task => task.status === "in_progress") || tasks.find(task => task.status !== "completed");
-    $("tasks").firstElementChild.textContent = `${done} of ${tasks.length} done${now ? ". Now: " + now.text : ""}`;
-    $("tasks").lastElementChild.replaceChildren(...tasks.map(task => el("li", { className: task.status, textContent: task.text })));
-  }
+  drawTasks(item);
   const waiting = item.queued || [], key = JSON.stringify([idOf(item), waiting, item.queue_paused]);
   if (key === queueKey) return;
   queueKey = key;
@@ -666,6 +686,10 @@ function submit() {
   const data = promptWithFiles(text, docs);
   if (new TextEncoder().encode(data).length > 60000) { notice("That message is too long to send. Shorten it or remove a file."); return; }
   for (const file of images) act("addRef", { name: file.name, ...file.image, scope: "project", project_root: item.root, excluded_roots: [], once: true, attachment_chat: key });
+  if (!busy(item) || (item.tasks || []).every(t => t.status === "completed")) {
+    item.tasks = [];
+    drawTasks(item);
+  }
   act("prompt", { data, mode: model.prefs.queue_by_default ? "queue" : "" });
   files.delete(key);
   drafts.set(key, "");

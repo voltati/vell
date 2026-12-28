@@ -17,6 +17,12 @@ priv fn task_status(raw: str) -> str {
     "pending"
 }
 
+priv fn all_tasks_done(tasks: Vec<TaskItem>) -> bool {
+    if tasks.is_empty() { return false }
+    for task in tasks { if task.status != "completed" { return false } }
+    true
+}
+
 /// Replaces the list from an array whose entries name their text with one of the usual keys.
 priv fn set_tasks(mut project: Project, entries: std.json.Cursor) {
     let tasks: Vec<TaskItem> = []

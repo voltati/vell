@@ -151,6 +151,7 @@ priv fn turn_begin(mut app: App, index: u64, text: str) {
     app.saved.projects[index].worked_secs = 0
     app.saved.projects[index].active_prompt = text.clone()
     app.saved.projects[index].attention = ""
+    app.saved.projects[index].tasks.clear()
     app.connections[index].decisions.clear()
     if app.saved.projects[index].recovery == text { app.saved.projects[index].recovery = "" }
     app.connections[index].failure = false
