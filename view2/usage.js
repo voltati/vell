@@ -2,10 +2,12 @@
 
 // Usage in View2. Daily counts are unrounded, including cache reads within input.
 const { openUsage, drawUsage } = (() => {
-  const tabs = { overview: "Overview", activity: "Tokens", "model-usage": "Models", costs: "Costs", limits: "Limits" };
+  const tabs = { overview: "Overview", activity: "Tokens", "model-usage": "Models", "by-project": "Projects", costs: "Costs", limits: "Limits" };
   const names = ["New input", "Cached input", "Output"];
   const colors = ["var(--accent)", "var(--violet)", "var(--green)"];
-  const rates = new Map();
+  // Prices are kept by the engine. Typed counts only last until the app closes.
+  const rates = new Map(), typed = new Map(), saving = new Map();
+  let drawCosts = () => {};
   let active = "overview", period = 7, lastPage, selectedModel = "";
   const number = n => n.toLocaleString("en-US");
   const percent = (n, total) => total ? (100 * n / total).toFixed(1) + "%" : "—";
@@ -50,8 +52,9 @@ const { openUsage, drawUsage } = (() => {
     }
     $("tokens").scrollTop = 0;
     $("period").hidden = id === "limits";
-    $("usage-source").textContent = id === "limits" ? "Current provider reports. Reset times are independent of log history."
-      : id === "costs" ? "Estimates only. Rates are kept until you quit Vell."
+    $("usage-export").hidden = id === "limits";
+    $("usage-source").textContent = id === "limits" ? "Current provider reports. You are warned when a window drops under 10%."
+      : id === "costs" ? "Estimates only, not bills. Your prices are saved on this computer."
       : "Local Claude Code and Codex logs · All projects · Includes today";
   }
   for (const [id,label] of Object.entries(tabs)) {
@@ -79,6 +82,7 @@ const { openUsage, drawUsage } = (() => {
   for (const b of $("period").children) b.onclick = () => { period = +b.dataset.days; request(); };
   $("usage-close").onclick = () => $("usage").close();
   $("usage-refresh").onclick = () => request(true);
+  $("usage-export").onclick = () => send("usageExport");
   function openUsage() {
     show(active);
     if (!$("usage").open) $("usage").showModal();
@@ -137,7 +141,42 @@ const { openUsage, drawUsage } = (() => {
     }), title("Token breakdown"), table(["Model", ...names], models.map(m => [modelName(m), ...m.values.map(number)])));
   }
 
-  function calculator(models) {
+  /* What tokens cost at a model's prices; NaN while a used category has no usable price. */
+  const price = (tokens, rate) => tokens.map((n, i) => {
+    if (n === 0) return 0;
+    const each = rate?.[i] ? Number(rate[i]) : NaN;
+    return each >= 0 ? n / 1e6 * each : NaN;
+  });
+
+  function savePrices(id, values) {
+    rates.set(id, values);
+    clearTimeout(saving.get(id));
+    saving.set(id, setTimeout(() => send("usageRate", { model: id, input: values[0], cached: values[1], output: values[2] }), 400));
+  }
+
+  function dailyCost(bars) {
+    let unpriced = 0, priced = 0;
+    const costs = bars.map(bar => sum(bar.rows.map(row => {
+      const amount = sum(price(counts(row), rates.get(key(row))));
+      if (!Number.isFinite(amount)) { unpriced += row.input + row.output; return 0; }
+      priced += row.input + row.output;
+      return amount;
+    })));
+    if (!priced) return [title("Daily cost"), note("Enter prices for a model above to chart what each day cost.")];
+    const peak = Math.max(...costs);
+    const days = bars.map((bar, i) => {
+      const text = bar.label + " · " + money(costs[i]);
+      const column = el("i", { className: "cost" });
+      column.style.height = (peak ? 100 * costs[i] / peak : 0) + "%";
+      return el("div", { className: "day", role: "listitem", tabIndex: 0, ariaLabel: text, title: text }, column);
+    });
+    return [el("h3", {}, "Daily cost", el("small", { textContent: money(sum(costs)) + " in " + period + " days" })),
+      el("div", { className: "days", role: "list", ariaLabel: "Cost per day" }, ...days),
+      el("p", { className: "axis" }, bars[0].label, el("span", { textContent: "Peak · " + money(peak) }), "Today"),
+      ...(unpriced ? [note(number(unpriced) + " tokens from models without prices are not included.")] : [])];
+  }
+
+  function calculator(models, bars) {
     const select = el("select", { ariaLabel: "Model for cost estimate" });
     for (const m of models) select.add(new Option(agentName(m.agent) + " · " + modelName(m),key(m)));
     select.add(new Option("Custom scenario","custom"));
@@ -145,47 +184,72 @@ const { openUsage, drawUsage } = (() => {
     select.value = selectedModel;
     const form = el("div", { className: "u-form" });
     const result = el("div", { className: "u-result", ariaLive: "polite" });
+    const chart = el("div", { id: "cost-days" });
+    const picker = el("div", {}, select);
+    dropdown(select);
+    drawCosts = () => chart.replaceChildren(...(bars.length ? dailyCost(bars) : []));
     function populate() {
       selectedModel = select.value;
       const model = models.find(m => key(m) === selectedModel);
       const values = model?.values || [0,0,0];
       const saved = rates.get(selectedModel) || ["","",""];
-      const field = (label,value,step) => el("input", { type:"number", min:"0", step, value:String(value),
-        ariaLabel:label, placeholder:"—", oninput:calculate });
-      const tokens = names.map((name,i) => field(name + " tokens",values[i],"1"));
-      const prices = names.map((name,i) => field(name + " USD per million",saved[i],"any"));
+      const field = (label,value,step,oninput) => el("input", { type:"number", min:"0", step, value:String(value),
+        ariaLabel:label, placeholder:"—", oninput });
+      const tokens = names.map((name,i) => field(name + " tokens",typed.get(selectedModel)?.[i] ?? values[i],"1",
+        () => { typed.set(selectedModel,tokens.map(t => t.value)); calculate(); }));
+      const prices = names.map((name,i) => field(name + " USD per million",saved[i],"any",
+        () => { savePrices(selectedModel,prices.map(p => p.value)); calculate(); drawCosts(); }));
       const parts = names.map(() => el("span", { className:"u-part" }));
       function calculate() {
-        rates.set(selectedModel,prices.map(p => p.value));
-        const amounts = tokens.map((t,i) => {
-          const price = prices[i];
-          if (!Number.isSafeInteger(t.valueAsNumber) || !t.validity.valid || !price.validity.valid) return NaN;
-          return t.valueAsNumber === 0 ? 0 : t.valueAsNumber / 1e6 * price.valueAsNumber;
-        });
+        const amounts = price(tokens.map(t => Number.isSafeInteger(t.valueAsNumber) && t.validity.valid ? t.valueAsNumber : NaN),
+          prices.map(p => p.validity.valid ? p.value : ""));
         amounts.forEach((v,i) => { parts[i].textContent = Number.isFinite(v) ? money(v) : "—"; });
         const total = sum(amounts);
         const changed = tokens.some((t,i) => t.valueAsNumber !== values[i]);
         if (!Number.isFinite(total)) {
-          result.replaceChildren(note("Enter nonnegative token counts and a rate for each used category. Use 0 for free tokens."));
+          result.replaceChildren(note("Enter nonnegative token counts and a price for each used category. Use 0 for free tokens."));
           return;
         }
         result.replaceChildren(stats([[changed || !model ? "Scenario" : period + "-day estimate", money(total)],
           ["Total tokens",number(sum(tokens.map(t => t.valueAsNumber)))]]), breakdown(amounts,money));
       }
       const reset = el("button", { type:"button",className:"outline",textContent:model ? "Restore log counts" : "Clear counts",
-        onclick:() => { tokens.forEach((t,i) => { t.value = String(values[i]); }); calculate(); } });
+        onclick:() => { typed.delete(selectedModel); tokens.forEach((t,i) => { t.value = String(values[i]); }); calculate(); } });
       form.replaceChildren(...["Category","Tokens","USD / 1M","Estimate"].map(textContent => el("small",{textContent})),
         ...names.flatMap((name,i) => [el("span",{},dot(colors[i]),name),tokens[i],prices[i],parts[i]]));
-      $("costs").replaceChildren(title("Cost calculator"),select,
-        note("Enter your model’s rates per million tokens. Edit counts to try a scenario. Cache writes count as new input. Subscription fees are excluded."),
-        form,reset,result);
+      $("costs").replaceChildren(title("Cost calculator"),picker,
+        note("Enter your model’s prices per million tokens. Edit counts to try a scenario. Cache writes count as new input. Subscription fees are excluded."),
+        form,reset,result,chart);
       calculate();
     }
     select.onchange = populate;
     populate();
+    drawCosts();
+  }
+
+  function projectsReport(rows, total) {
+    const projects = new Map();
+    for (const row of rows) {
+      const found = projects.get(row.project) || { tokens: 0, agents: new Map() };
+      const n = row.input + row.output;
+      found.tokens += n;
+      found.agents.set(row.agent, (found.agents.get(row.agent) || 0) + n);
+      projects.set(row.project, found);
+    }
+    $("by-project").replaceChildren(title("Tokens by project"), ...[...projects].sort((a,b) => b[1].tokens - a[1].tokens).map(([path, project]) => {
+      const bar = el("div", { className: "bar u-stack" }, ...[...project.agents].map(([agent, n]) => {
+        const part = el("i", { className: agent });
+        part.style.width = n / total * 100 + "%";
+        return part;
+      }));
+      return el("div", { className: "u-rank", title: path }, el("div", { className: "u-split" },
+        el("span", {}, path.split("/").filter(Boolean).at(-1) || "Unknown folder", el("small", { textContent: " · " + [...project.agents.keys()].map(agentName).join(", ") })),
+        el("strong", { textContent: number(project.tokens) }), el("small", { textContent: percent(project.tokens,total) })), bar);
+    }));
   }
 
   function drawUsage(page) {
+    for (const rate of page.rates || []) if (!rates.has(rate.key)) rates.set(rate.key, [rate.input, rate.cached, rate.output]);
     if (page.days !== period) return;
     limits(page.accounts);
     $("usage-refresh").disabled = page.loading;
@@ -204,9 +268,9 @@ const { openUsage, drawUsage } = (() => {
     const models = [...groups.values()].sort((a,b) => sum(b.values) - sum(a.values));
     if (page.failed || !rows.length) {
       const message = page.failed ? "Could not read the logs. Try refreshing." : page.loading ? "Reading local logs…" : "No tokens recorded in this period.";
-      for (const id of ["overview","activity","model-usage"]) $(id).replaceChildren(note(message));
+      for (const id of ["overview","activity","model-usage","by-project"]) $(id).replaceChildren(note(message));
       if (page.loading) $("costs").replaceChildren(note(message));
-      else calculator([]);
+      else calculator([], []);
       return;
     }
     const mix = names.map((_,i) => sum(models.map(m => m.values[i])));
@@ -219,7 +283,10 @@ const { openUsage, drawUsage } = (() => {
     $("activity").replaceChildren(title("Token mix"), breakdown(mix,number), title("Daily totals"),
       table(["Day", ...names],page.bars.map(bar => [bar.label,...names.map((_,i) => number(sum(bar.rows.map(r => counts(r)[i]))))]).reverse()));
     modelsReport(models,total);
-    calculator(models);
+    projectsReport(rows,total);
+    // A refresh can land while a price is typed or the model list is open; leave the form alone then.
+    const busy = $("costs").querySelector("[data-open]") || $("costs").contains(document.activeElement) && document.activeElement.matches("input");
+    if (!busy) calculator(models, page.bars);
   }
   show(active);
   return { openUsage, drawUsage };

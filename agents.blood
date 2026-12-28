@@ -369,6 +369,25 @@ priv fn parse_agy_models_output(raw: str) -> Vec<ModelOption> {
     move options
 }
 
+/// Asks each built-in CLI whether it is signed in. Only the exit status is read,
+/// so no account details pass through. `timeout` reports 127 for a missing CLI.
+priv fn check_agents(mut app: App) needs { Desktop } {
+    for check in [["codex", "codex", "login", "status"], ["claude", "claude", "auth", "status"], ["antigravity", "agy", "usage", "--json"]] {
+        let agent = check[0].clone()
+        if app.checking_agents.contains(agent) { continue }
+        let args: Vec<str> = ["timeout", "15s"]
+        for i in 1..check.len() { args.push(check[i].clone()) }
+        if spawn("status:$agent", app.state_root, "log", move args) { app.checking_agents.push(move agent) }
+    }
+}
+
+priv fn agent_checked(mut app: App, agent: str, status: str) needs { Desktop } {
+    for i in 0..app.checking_agents.len() {
+        if app.checking_agents[i] == agent { let _done = app.checking_agents.try_remove(i); break }
+    }
+    emit("agentStatus", agent, status)
+}
+
 priv fn refresh_models(mut app: App, provider: str) needs { Desktop, std.sys.Env } {
     if !is_provider(provider) { return }
     emit_models(app.catalogs, provider)

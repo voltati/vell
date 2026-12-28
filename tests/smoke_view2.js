@@ -601,9 +601,17 @@ async function smoke() {
     fields[i].dispatchEvent(new Event("input"));
   }
   check($("costs").querySelector("dd")?.textContent === "$0.0058", "Incorrect cost estimate");
+  check($("cost-days").querySelectorAll(".day").length === 7, "Daily cost chart missing");
+  $("tab-by-project").click();
+  check($("by-project").querySelector(".u-rank"), "Project breakdown missing");
   $("tab-limits").click();
   check(!$("limits").hidden && !$("limits").querySelector(".bar b"), "Limits panel or meter failed");
   $("tab-overview").click();
+  const root = document.documentElement;
+  press($("tab-overview"), "Tab");
+  check(root.hasAttribute("data-keys"), "Tab did not turn the focus ring on");
+  document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  check(!root.hasAttribute("data-keys"), "A click did not turn the focus ring off");
   $("period").lastElementChild.click();
   await wait(() => $("tokens").querySelectorAll(".day").length === 30, "Thirty days did not show");
   $("usage-close").click();
@@ -611,6 +619,14 @@ async function smoke() {
   // Settings
   $("open-settings").click();
   check($("settings").open, "Settings did not open");
+  showTab("providers");
+  check($("builtins").querySelectorAll(".binding").length === 3, "Built-in agents missing from Providers");
+  const bindingForm = $("binding");
+  check(logoFor("https://api.groq.com/openai/v1") === "groq" && !logoFor("https://notgroq.com/v1"), "Wrong provider logo");
+  bindingForm.querySelector('[data-preset="anthropic"]').click();
+  check(bindingForm.base_url.value === "https://api.anthropic.com" && bindingForm.agentic.disabled, "Provider preset did not fill the form");
+  $("binding-cancel").click();
+  check(!bindingForm.base_url.value && !bindingForm.agentic.disabled, "Cancel did not clear the provider form");
   $("settings-find").value = "Auto-compact";
   $("settings-find").dispatchEvent(new Event("input"));
   $("settings-results").querySelector("button").click();

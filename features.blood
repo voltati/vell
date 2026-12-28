@@ -88,8 +88,9 @@ priv fn notify_user(mut app: App, title: str, body: str) needs { Desktop, std.sy
     if !app.saved.prefs.notify { return }
     app.notify_seq += 1
     if app.saved.prefs.notification_sound {
-        let sound = "/usr/share/sounds/freedesktop/stereo/message.oga"
-        let player = if installed("/usr/bin/paplay") { "paplay" } else { "pw-play" }
+        let mac = installed("/usr/bin/afplay")
+        let sound = if mac { "/System/Library/Sounds/Glass.aiff" } else { "/usr/share/sounds/freedesktop/stereo/message.oga" }
+        let player = if mac { "afplay" } else if installed("/usr/bin/paplay") { "paplay" } else { "pw-play" }
         if installed(sound) {
             let _played = spawn("notify:sound:${app.notify_seq}", app.state_root, "log", [player, sound])
         }
@@ -98,8 +99,15 @@ priv fn notify_user(mut app: App, title: str, body: str) needs { Desktop, std.sy
         emit("activity", "", "$title · ${excerpt(body, 120)}")
         return
     }
-    let _started = spawn("notify:${app.notify_seq}", app.state_root, "log",
-        ["notify-send", "--app-name=Vein", "--hint=boolean:suppress-sound:true", "--", title.clone(), excerpt(body, 200)])
+    let _started = spawn("notify:${app.notify_seq}", app.state_root, "log", alert_command("Vein", title, excerpt(body, 200)))
+}
+
+/// macOS has no notify-send. The text travels as arguments, never as script.
+priv fn alert_command(app_name: str, title: str, body: str) -> Vec<str> needs { std.sys.Fs } {
+    if installed("/usr/bin/osascript") {
+        return ["/usr/bin/osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title.clone(), body.clone()]
+    }
+    ["notify-send", "--app-name=$app_name", "--hint=boolean:suppress-sound:true", "--", title.clone(), body.clone()]
 }
 
 @derive(std.Json)

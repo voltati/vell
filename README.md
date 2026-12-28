@@ -38,7 +38,7 @@ Search works with the sidebar closed. Scroll or use ↑ and ↓ to browse, press
 
 ## Usage
 
-<img src="assets/vell-usage.svg" width="100%" alt="Usage: tokens, models, costs and limits">
+<img src="assets/vell-usage.svg" width="100%" alt="Usage: tokens, models, projects, costs and limits">
 
 Open **Usage** in the sidebar to see what Claude Code and Codex used over the last 7 or 30 days, counted from their logs on this computer.
 
@@ -47,10 +47,13 @@ Open **Usage** in the sidebar to see what Claude Code and Codex used over the la
 | Overview | Totals, daily tokens per agent, active days and cache read share |
 | Tokens | New input, cached input and output, with daily totals |
 | Models | Each model’s share and token breakdown |
-| Costs | A calculator that uses the rates you enter per million tokens |
+| Projects | Tokens per project folder |
+| Costs | A calculator that uses the prices you enter per million tokens, and a chart of daily cost |
 | Limits | The limits your providers report and when they reset |
 
-Costs are estimates, not bills. Vell ships no price list, excludes subscription fees and forgets your rates when you quit.
+**Export CSV** saves the daily counts of the selected period to your Downloads folder. Vell warns you once when a limit window drops under 10%.
+
+Costs are estimates, not bills. Vell ships no price list and excludes subscription fees. The prices you enter are saved on this computer.
 
 <p align="center">
   <img src="assets/vell-usage.png" width="640" alt="Usage overview with sample data: token totals and a daily chart split by agent">

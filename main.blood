@@ -108,6 +108,7 @@ priv fn dispatch(mut app: App, request: std.json.Cursor) needs {
         "assistantBrief" => request_assistant_brief(mut app, data, property(request, "now"))
         "alertRead" => mark_alert_read(mut app, key, data == "all")
         "alertDelete" => delete_assistant_alert(mut app, key, data == "all")
+        "agentStatus" => check_agents(mut app)
         "saveBinding" => save_binding(mut app, request)
         "deleteBinding" => delete_binding(mut app, key)
         "saveAutomation" => save_automation(mut app, request)
@@ -787,6 +788,14 @@ priv fn project_action(mut app: App, index: u64, op: str, data: str, request: st
             open_usage(mut app, request.u64_or("days", 7) ?? 7, request.bool_or("refresh", false) ?? false)
             return
         }
+        "usageRate" => {
+            save_rate(mut app, request)
+            return
+        }
+        "usageExport" => {
+            export_usage(app)
+            return
+        }
         "usagePlan" => {
             let limit = request.u64_or("window_limit_tokens", app.saved.usage_plan.window_limit_tokens) ?? app.saved.usage_plan.window_limit_tokens
             let hours = request.u64_or("window_hours", app.saved.usage_plan.window_hours) ?? app.saved.usage_plan.window_hours
@@ -918,7 +927,7 @@ priv fn mark_sent(mut refs: Vec<ReferenceAsset>, mut sent: Set<str>, ids: Vec<st
     }
 }
 
-priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) needs { Desktop, std.sys.Fs } {
+priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) needs { Desktop, std.sys.Env, std.sys.Fs } {
     let project = app.saved.projects[index]
     let name = if project.title.is_empty() { project.root.clone() } else { project.title.clone() }
     if waiting == 0 && app.connections[index].approvals.len() > 0 {
@@ -928,6 +937,8 @@ priv fn notify_change(mut app: App, index: u64, was_busy: bool, waiting: u64) ne
         if project.phase != "cancelled" {
             notify_user(mut app, if project.phase == "failed" { "Agent failed" } else { "Agent finished" }, name)
         }
+        // A finished turn is when a limit is most likely to have moved.
+        warn_low_limits(mut app, limit_accounts(app))
     }
 }
 
@@ -947,6 +958,10 @@ priv fn child_event(mut app: App, op: str, key: str, data: str) needs {
     let kind = parts.before
     let path = parts.after
     if kind == "notify" { return }
+    if kind == "status" {
+        if op == "childExit" { agent_checked(mut app, path, data) }
+        return
+    }
     if kind == "gitbadge" {
         if op == "childLog" {
             let prev = app.git_badge_bufs.lookup(path).unwrap_or("")

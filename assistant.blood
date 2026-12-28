@@ -181,8 +181,7 @@ priv fn push_assistant_alert(mut app: App, move alert: AssistantAlert) -> str ne
     app.saved.alerts = move kept
     if app.saved.assistant.notify_desktop {
         app.notify_seq += 1
-        let _ok = spawn("notify:${app.notify_seq}", app.state_root, "log",
-            ["notify-send", "--app-name=Bloodline Assistant", "--", title, excerpt(summary, 220)])
+        let _ok = spawn("notify:${app.notify_seq}", app.state_root, "log", alert_command("Bloodline Assistant", title, excerpt(summary, 220)))
     }
     persist(app)
     render(app)

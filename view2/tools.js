@@ -214,6 +214,7 @@ function showTab(next) {
   design = "";
   for (const button of $("tabs").children) { button.setAttribute("aria-selected", String(button.dataset.tab === next)); button.tabIndex = button.dataset.tab === next ? 0 : -1; if (button.dataset.tab === next) $("page-name").textContent = button.textContent; }
   for (const page of $("settings").querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== next;
+  if (next === "providers") checkAgents();
   const doc = Boolean(hints[next]);
   $("tab-doc").hidden = !doc;
   $("designs").hidden = next !== "design";

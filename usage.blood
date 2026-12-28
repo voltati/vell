@@ -12,6 +12,16 @@ priv struct UsageRow {
     input: u64 = 0
     output: u64 = 0
     cached: u64 = 0
+    project: str = ""
+}
+
+/// The prices one model was given in the cost calculator, as typed, per million tokens.
+@derive(std.Json)
+priv struct ModelRate {
+    key: str
+    input: str = ""
+    cached: str = ""
+    output: str = ""
 }
 
 @derive(std.Json)
@@ -35,7 +45,6 @@ priv struct UsageAccount {
 @derive(std.Json)
 priv struct UsageShare {
     agent: str
-    label: str
     tokens: str
     share: u64
 }
@@ -43,7 +52,6 @@ priv struct UsageShare {
 @derive(std.Json)
 priv struct UsageBar {
     label: str
-    total: str
     parts: Vec<UsageShare> = []
     rows: Vec<UsageRow> = []
 }
@@ -63,7 +71,7 @@ priv struct UsagePage {
     figures: Vec<UsageFigure> = []
     bars: Vec<UsageBar> = []
     agents: Vec<UsageShare> = []
-    models: Vec<UsageShare> = []
+    rates: Vec<ModelRate> = []
 }
 
 /// What the sidebar and the conversation say about a chat's work.
@@ -167,17 +175,17 @@ priv fn claude_account(text: str, now: u64) -> UsageAccount {
     account
 }
 
-priv fn add_usage(mut rows: Vec<UsageRow>, day: i64, agent: str, model: str, used: TurnUsage) {
+priv fn add_usage(mut rows: Vec<UsageRow>, day: i64, agent: str, model: str, project: str, used: TurnUsage) {
     if used.input + used.output == 0 { return }
     for row in mut rows {
-        if row.day == day && row.model == model && row.agent == agent {
+        if row.day == day && row.model == model && row.agent == agent && row.project == project {
             row.input += used.input
             row.output += used.output
             row.cached += used.cached
             return
         }
     }
-    rows.push(UsageRow { day: day, agent: agent.clone(), model: model.clone(), input: used.input, output: used.output, cached: used.cached })
+    rows.push(UsageRow { day: day, agent: agent.clone(), model: model.clone(), input: used.input, output: used.output, cached: used.cached, project: project.clone() })
 }
 
 priv fn local_day(epoch: u64, offset: i64) -> i64 { (epoch.to_i64() + offset) / 86400 }
@@ -196,18 +204,19 @@ priv fn read_claude_line(line: str, since: i64, offset: i64, mut seen: Set<str>,
         if used.input + used.output == 0 { return }
         let id = property(message, "id")
         if !id.is_empty() && !seen.insert(move id) { return }
-        add_usage(mut rows, day, "claude", property(message, "model"), used)
+        add_usage(mut rows, day, "claude", property(message, "model"), property(doc, "cwd"), used)
     }
 }
 
 /// Codex repeats its running total whenever limits change; only a new total is a new reply.
-priv fn read_codex_line(line: str, since: i64, offset: i64, mut model: str, mut total: u64, mut rows: Vec<UsageRow>) {
+priv fn read_codex_line(line: str, since: i64, offset: i64, mut model: str, mut project: str, mut total: u64, mut rows: Vec<UsageRow>) {
     let turn = line.contains("\"turn_context\"")
     if !turn && !line.contains("\"token_count\"") { return }
     let doc = std.json.Cursor.new(std.bytes.of_str(line))
     let payload = field(doc, "payload")
     if turn && property(doc, "type") == "turn_context" {
         model = property(payload, "model")
+        project = property(payload, "cwd")
         return
     }
     if property(payload, "type") != "token_count" { return }
@@ -218,7 +227,7 @@ priv fn read_codex_line(line: str, since: i64, offset: i64, mut model: str, mut 
     let day = local_day(epoch_of(property(doc, "timestamp")), offset)
     if day < since { return }
     let last = field(info, "last_token_usage")
-    add_usage(mut rows, day, "codex", model, TurnUsage {
+    add_usage(mut rows, day, "codex", model, project, TurnUsage {
         input: json_u64_num(last, "input_tokens"),
         output: json_u64_num(last, "output_tokens"),
         cached: json_u64_num(last, "cached_input_tokens")
@@ -236,6 +245,22 @@ priv fn recent_logs(root: str, since: i64) -> Vec<str> needs { Desktop, std.sys.
     recent
 }
 
+/// A log's lines. One damaged byte costs its own line, not the whole file.
+priv fn log_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = read_log_text(path)
+    if !text.is_empty() { return [line.clone() for line in text.lines()] }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return [] }
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 && i + 1 != bytes.len() { continue }
+        let line = try { std.bytes.to_str(bytes.view_of()[start..i + 1])?.trim().clone() } catch { std.Malformed { .. } => empty_log_str() }
+        if !line.is_empty() { lines.push(move line) }
+        start = i + 1
+    }
+    lines
+}
+
 /// Runs as `bloodline --usage HOME` next to the app: a month of logs is too much to read in the window's own thread.
 priv fn usage_worker(home: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let now = std.sys.Clock.wall()
@@ -244,14 +269,13 @@ priv fn usage_worker(home: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Clock
     let rows: Vec<UsageRow> = []
     let seen: Set<str> = Set.new()
     for path in recent_logs(std.path.join(home, ".claude/projects"), since) {
-        let text = read_log_text(path)
-        for line in text.lines() { read_claude_line(line, since, offset, mut seen, mut rows) }
+        for line in log_lines(path) { read_claude_line(line, since, offset, mut seen, mut rows) }
     }
     for path in recent_logs(std.path.join(home, ".codex/sessions"), since) {
-        let text = read_log_text(path)
         let model = ""
+        let project = ""
         let total: u64 = 0
-        for line in text.lines() { read_codex_line(line, since, offset, mut model, mut total, mut rows) }
+        for line in log_lines(path) { read_codex_line(line, since, offset, mut model, mut project, mut total, mut rows) }
     }
     try {
         std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(rows)}\n"))?
@@ -265,13 +289,13 @@ priv fn day_label(day: i64) -> str {
     "${names[date.month.to_u64() - 1]} ${date.day.to_u64()}"
 }
 
-priv fn add_share(mut list: Vec<UsageRow>, agent: str, model: str, tokens: u64) {
-    add_usage(mut list, 0, agent, model, TurnUsage { input: tokens })
+priv fn add_share(mut list: Vec<UsageRow>, agent: str, tokens: u64) {
+    add_usage(mut list, 0, agent, "", "", TurnUsage { input: tokens })
 }
 
 priv fn shares_of(mut list: Vec<UsageRow>, whole: u64) -> Vec<UsageShare> {
     list.sort_by(|a, b| b.input.cmp(a.input))
-    [UsageShare { agent: row.agent.clone(), label: row.model.clone(), tokens: token_text(row.input), share: percent_of(row.input, whole) } for row in list]
+    [UsageShare { agent: row.agent.clone(), tokens: token_text(row.input), share: percent_of(row.input, whole) } for row in list]
 }
 
 /// Fills the token part of the page: totals, one bar per day, and who used them.
@@ -279,7 +303,6 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
     let first = today - page.days.to_i64() + 1
     let sum = TurnUsage {}
     let agents: Vec<UsageRow> = []
-    let models: Vec<UsageRow> = []
     let peak: u64 = 0
     for day in first..today + 1 {
         let total: u64 = 0
@@ -289,25 +312,21 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
             sum.input += row.input
             sum.output += row.output
             sum.cached += row.cached
-            add_share(mut agents, row.agent, "", row.input + row.output)
-            add_share(mut models, row.agent, row.model, row.input + row.output)
+            add_share(mut agents, row.agent, row.input + row.output)
         }
         peak = std.num.max(peak, total)
     }
     if peak == 0 { return }
     for day in first..today + 1 {
-        let total: u64 = 0
-        let bar = UsageBar { label: day_label(day), total: "" }
+        let bar = UsageBar { label: day_label(day) }
         for row in rows { if row.day == day { bar.rows.push(row.clone()) } }
         // Fixed order, so an agent keeps its place in every bar.
         for agent in ["claude", "codex"] {
             let tokens: u64 = 0
-            for row in rows { if row.day == day && row.agent == agent { tokens += row.input + row.output } }
+            for row in bar.rows { if row.agent == agent { tokens += row.input + row.output } }
             if tokens == 0 { continue }
-            total += tokens
-            bar.parts.push(UsageShare { agent: agent.clone(), label: "", tokens: token_text(tokens), share: std.num.max(percent_of(tokens, peak), 1) })
+            bar.parts.push(UsageShare { agent: agent.clone(), tokens: token_text(tokens), share: std.num.max(percent_of(tokens, peak), 1) })
         }
-        bar.total = token_text(total)
         page.bars.push(move bar)
     }
     let whole = sum.input + sum.output
@@ -318,23 +337,120 @@ priv fn usage_tokens(mut page: UsagePage, rows: Vec<UsageRow>, today: i64) {
         UsageFigure { label: "Output", value: token_text(sum.output) }
     ]
     page.agents = shares_of(mut agents, whole)
-    page.models = shares_of(mut models, whole)
 }
 
-priv fn emit_usage(app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
-    if app.usage_days == 0 { return }
-    let page = UsagePage { days: app.usage_days, loading: app.usage_pending, failed: app.usage_failed }
+priv fn limit_accounts(app: App) -> Vec<UsageAccount> needs { std.sys.Env, std.sys.Fs } {
+    let accounts: Vec<UsageAccount> = []
     let home = std.sys.Env.var("HOME").unwrap_or("")
     let claude = claude_account(read_log_text(std.path.join(home, ".claude.json")), app.now)
-    if !claude.limits.is_empty() { page.accounts.push(move claude) }
+    if !claude.limits.is_empty() { accounts.push(move claude) }
     let codex = usage_account(app.codex_usage, app.now)
     if app.codex_usage_pending { codex.note = "checking" }
-    if !codex.limits.is_empty() || app.codex_usage_pending { page.accounts.push(move codex) }
+    if !codex.limits.is_empty() || app.codex_usage_pending { accounts.push(move codex) }
     let agy = usage_account(ProviderLiveUsage { provider: "antigravity", quotas: app.agy_usage.clone() }, app.now)
     if app.agy_usage_pending { agy.note = "checking" }
-    if !agy.limits.is_empty() || app.agy_usage_pending { page.accounts.push(move agy) }
+    if !agy.limits.is_empty() || app.agy_usage_pending { accounts.push(move agy) }
+    accounts
+}
+
+/// The warnings due now. A window warns once, and again only after it has recovered.
+priv fn low_limits(mut warned: Vec<str>, accounts: Vec<UsageAccount>) -> Vec<str> {
+    let due: Vec<str> = []
+    for account in accounts {
+        let name = if account.agent == "claude" { "Claude Code" } else if account.agent == "codex" { "Codex" } else { "Antigravity" }
+        for limit in account.limits {
+            let key = "${account.agent}|${limit.label}"
+            if limit.left >= 10 {
+                for i in 0..warned.len() {
+                    if warned[i] == key { let _gone = warned.try_remove(i); break }
+                }
+            } else if !warned.contains(key) {
+                warned.push(key.clone())
+                due.push("$name ${limit.label}: ${limit.left}% left")
+            }
+        }
+    }
+    due
+}
+
+priv fn warn_low_limits(mut app: App, accounts: Vec<UsageAccount>) needs { Desktop, std.sys.Fs } {
+    for text in low_limits(mut app.warned_limits, accounts) { notify_user(mut app, "Usage limit almost reached", text) }
+}
+
+priv fn emit_usage(mut app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    if app.usage_days == 0 { return }
+    let page = UsagePage { days: app.usage_days, loading: app.usage_pending, failed: app.usage_failed }
+    page.accounts = limit_accounts(app)
+    warn_low_limits(mut app, page.accounts)
+    page.rates = [rate.clone() for rate in app.saved.rates]
     usage_tokens(mut page, app.usage_rows, local_day(app.now, app.zone))
     emit("usage", "", std.json.encode(page))
+}
+
+/// Blank prices forget the model. The list is bounded because the view names the keys.
+priv fn save_rate(mut app: App, request: std.json.Cursor) needs { std.sys.Fs, Desktop } {
+    let key = excerpt(property(request, "model"), 200)
+    if key.is_empty() { return }
+    let rate = ModelRate {
+        key: key.clone(),
+        input: excerpt(property(request, "input"), 24),
+        cached: excerpt(property(request, "cached"), 24),
+        output: excerpt(property(request, "output"), 24)
+    }
+    for i in 0..app.saved.rates.len() {
+        if app.saved.rates[i].key == key { let _old = app.saved.rates.try_remove(i); break }
+    }
+    if !(rate.input.is_empty() && rate.cached.is_empty() && rate.output.is_empty()) && app.saved.rates.len() < 100 {
+        app.saved.rates.push(move rate)
+    }
+    persist(app)
+}
+
+/// A quoted CSV field. A leading formula sign is disarmed for spreadsheets.
+priv fn csv_field(value: str) -> str {
+    let risky = value.starts_with("=") || value.starts_with("+") || value.starts_with("-") || value.starts_with("@")
+    let safe = if risky { "'$value" } else { value.clone() }
+    "\"${safe.replace("\"", "\"\"")}\""
+}
+
+priv fn usage_csv(rows: Vec<UsageRow>, first: i64, last: i64) -> str {
+    let out = ["date,agent,model,project,new_input,cached_input,output"]
+    let lines: Vec<str> = []
+    for day in first..last + 1 {
+        let date = std.time.utc(std.time.Timestamp { ns: day * 86400000000000 }).date
+        let month = date.month.to_u64()
+        let dom = date.day.to_u64()
+        let stamp = "${date.year}-${if month < 10 { "0" } else { "" }}$month-${if dom < 10 { "0" } else { "" }}$dom"
+        for row in rows {
+            if row.day != day { continue }
+            let cached = std.num.min(row.cached, row.input)
+            lines.push("$stamp,${csv_field(row.agent)},${csv_field(row.model)},${csv_field(row.project)},${row.input - cached},$cached,${row.output}")
+        }
+    }
+    let text = out[0].clone()
+    for line in lines { text = "$text\n$line" }
+    "$text\n"
+}
+
+/// Writes the shown period to Downloads, never over an existing file.
+priv fn export_usage(app: App) needs { Desktop, std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME").unwrap_or("")
+    if home.is_empty() || app.usage_days == 0 { return }
+    let today = local_day(app.now, app.zone)
+    let text = usage_csv(app.usage_rows, today - app.usage_days.to_i64() + 1, today)
+    let folder = std.path.join(home, "Downloads")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let path = std.path.join(folder, "vell-usage-${app.usage_days}d.csv")
+        let n: u64 = 2
+        while std.sys.Fs.exists(path)? && n < 1000 {
+            path = std.path.join(folder, "vell-usage-${app.usage_days}d-$n.csv")
+            n += 1
+        }
+        if std.sys.Fs.exists(path)? { notice("Move some old usage exports out of Downloads first."); return }
+        std.sys.write_text(path, text)?
+        notice("Usage saved to your Downloads folder.")
+    } catch { std.sys.IoError { .. } => notice("Could not write the CSV to Downloads.") }
 }
 
 /// Opening the page reads again when the last reading is older than two minutes.
@@ -350,7 +466,7 @@ priv fn open_usage(mut app: App, days: u64, refresh: bool) needs { Desktop, std.
         app.usage_pending = spawn("usage:tokens", app.state_root, "lines", ["/proc/self/exe", "--usage", home])
         app.usage_failed = !app.usage_pending
     }
-    emit_usage(app)
+    emit_usage(mut app)
 }
 
 priv fn usage_tokens_event(mut app: App, op: str, data: str) needs { Desktop, std.sys.Env, std.sys.Fs } {
@@ -359,7 +475,7 @@ priv fn usage_tokens_event(mut app: App, op: str, data: str) needs { Desktop, st
     } else if op == "childExit" {
         app.usage_pending = false
         app.usage_failed = data != "0"
-        emit_usage(app)
+        emit_usage(mut app)
     }
 }
 

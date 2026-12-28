@@ -74,7 +74,7 @@ priv fn antigravity_quota_event(mut app: App, op: str, data: str) needs {
         if app.cached_live_usage_loaded {
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
         }
-        emit_usage(app)
+        emit_usage(mut app)
     }
 }
 
@@ -121,7 +121,7 @@ priv fn codex_quota_event(mut app: App, op: str, data: str) needs { Desktop, std
         if app.cached_live_usage_loaded {
             emit("analytics", app.saved.selected, std.json.encode(compute_full_analytics(mut app, false)))
         }
-        emit_usage(app)
+        emit_usage(mut app)
     }
 }
 

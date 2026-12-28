@@ -422,9 +422,52 @@ function drawSettings() {
     if (node.type === "checkbox") node.checked = Boolean(value); else node.value = String(value ?? (name === "theme" ? "system" : ""));
   }
   paintThemeChoices();
-  $("bindings").replaceChildren(...(model.bindings || []).map(b => el("div", { className: "binding" },
-    el("span", { textContent: `${b.label}, ${b.model || "default model"}`, title: b.base_url }),
-    el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${b.label}`, onclick: async () => { if (await ask({ title: `Remove ${b.label}?`, action: "Remove", danger: true })) send("deleteBinding", { key: b.id }); } }))));
+  $("bindings").replaceChildren(...(model.bindings || []).map(providerRow));
+}
+/* The built-in agents. The engine answers with each CLI's exit status. */
+const builtins = [
+  { id: "codex", name: "Codex", mark: "openai", signIn: "codex login" },
+  { id: "claude", name: "Claude Code", mark: "anthropic", signIn: "claude auth login" },
+  { id: "antigravity", name: "Antigravity", mark: "", signIn: "agy" }
+];
+const agentStates = new Map();
+function drawBuiltins() {
+  $("builtins").replaceChildren(...builtins.map(agent => {
+    const code = agentStates.get(agent.id);
+    const [state, text, hint] = code === undefined ? ["", "Checking…", "Asking its command line tool"]
+      : code === "0" ? ["ok", "Connected", "Signed in on this computer"]
+      : code === "127" ? ["bad", "Not installed", `Install it so the ${agent.id === "antigravity" ? "agy" : agent.id} command works`]
+      : code === "124" ? ["bad", "No answer", "The check took longer than 15 seconds"]
+      : ["bad", "Not signed in", `Run “${agent.signIn}” in a terminal`];
+    return el("div", { className: "binding" },
+      el("i", { ariaHidden: "true" }, agent.mark ? logo(agent.mark) : agent.name.slice(0, 1)),
+      el("span", { className: "about" }, el("b", { textContent: agent.name }), el("small", { textContent: hint })),
+      el("small", { className: `chip ${state}`.trim(), textContent: text }));
+  }));
+}
+function checkAgents() {
+  agentStates.clear();
+  drawBuiltins();
+  send("agentStatus");
+}
+function providerRow(b) {
+  let host = b.base_url, local = false;
+  try {
+    const url = new URL(b.base_url);
+    host = url.host;
+    local = ["localhost", "127.0.0.1"].includes(url.hostname);
+  } catch { /* shown as typed */ }
+  const chip = text => el("small", { className: "chip", textContent: text });
+  const mark = logoFor(b.base_url);
+  return el("div", { className: "binding" },
+    el("i", { ariaHidden: "true" }, mark ? logo(mark) : b.label.slice(0, 1).toUpperCase()),
+    el("span", { className: "about" },
+      el("b", { textContent: b.label }),
+      el("small", { textContent: `${b.model || "default model"} · ${host}`, title: b.base_url }),
+      el("span", { className: "chips" },
+        chip(local ? "This computer" : b.api_key_env || "No key"), ...(b.agentic ? [chip("Tools")] : []))),
+    el("button", { type: "button", className: "only", title: "Remove", ariaLabel: `Remove ${b.label}`,
+      onclick: async () => { if (await ask({ title: `Remove ${b.label}?`, action: "Remove", danger: true })) send("deleteBinding", { key: b.id }); } }, svg("close")));
 }
 function openSettings(tab) {
   $("settings-find").value = "";
@@ -439,12 +482,42 @@ $("keys").replaceChildren(...[["Search", "Ctrl P"], ["New chat", "Ctrl N"], ["Op
   ["Agent and model", "Ctrl M"], ["Issues", "Ctrl I"], ["Skills", "Ctrl K"], ["Usage", "Ctrl U"], ["While you were away", "Ctrl R"], ["Settings", "Ctrl ,"], ["Allow, deny", "Alt Y, Alt N"]]
   .flatMap(([what, keys]) => [el("dt", { textContent: what }), el("dd", {}, el("kbd", { textContent: shortcutHint(keys) }))]));
 $("settings-close").onclick = () => $("settings").close();
+/* Addresses only: model names change too often to guess. */
+const presets = {
+  custom: ["", "", "openai", "", true],
+  ollama: ["Ollama", "http://127.0.0.1:11434/v1", "openai", "", true],
+  lmstudio: ["LM Studio", "http://127.0.0.1:1234/v1", "openai", "", true],
+  openai: ["OpenAI", "https://api.openai.com/v1", "openai", "OPENAI_API_KEY", true],
+  anthropic: ["Anthropic", "https://api.anthropic.com", "anthropic", "ANTHROPIC_API_KEY", false]
+};
+function paintProtocol() {
+  const form = $("binding"), tools = form.protocol.value === "openai";
+  if (!tools) form.agentic.checked = false;
+  form.agentic.disabled = !tools;
+}
+function pickPreset(name) {
+  const form = $("binding");
+  [form.label.value, form.base_url.value, form.protocol.value, form.api_key_env.value, form.agentic.checked] = presets[name];
+  for (const button of form.querySelectorAll("[data-preset]")) button.ariaPressed = String(button.dataset.preset === name);
+  paintProtocol();
+}
+for (const button of $("binding").querySelectorAll("[data-preset]")) {
+  const mark = logoFor(presets[button.dataset.preset][1]);
+  if (mark) button.prepend(logo(mark));
+  button.onclick = () => pickPreset(button.dataset.preset);
+}
+$("binding").protocol.onchange = paintProtocol;
+function closeBinding() {
+  $("binding").reset();
+  pickPreset("custom");
+  $("binding-add").open = false;
+}
+$("binding-cancel").onclick = closeBinding;
 $("binding").onsubmit = event => {
   event.preventDefault();
   const form = event.target, data = Object.fromEntries(new FormData(form));
   send("saveBinding", { ...data, agentic: form.agentic.checked });
-  form.reset();
-  $("binding-add").open = false;
+  closeBinding();
 };
 
 for (const node of $("settings").querySelectorAll("select")) dropdown(node, { end: true });
@@ -527,6 +600,7 @@ window.receive = message => {
     case "activity": notice(message.data); break;
     case "work": setWorks(data()); break;
     case "usage": drawUsage(data()); break;
+    case "agentStatus": agentStates.set(message.key, message.data); drawBuiltins(); break;
     case "meter": meters.set(message.key, data()); break;
     case "words": drawWords(data()); break;
     case "wordsSeen": if (here) drawCaught(data()); break;

@@ -312,6 +312,7 @@ priv struct Saved {
     words: Vec<Word> = []
     hidden_skills: Vec<str> = []
     habits: Vec<str> = []   // requests already offered as a skill
+    rates: Vec<ModelRate> = []
 }
 
 @derive(std.Json)
@@ -468,6 +469,8 @@ priv struct App {
     usage_read_at: u64 = 0
     usage_pending: bool = false
     usage_failed: bool = false
+    warned_limits: Vec<str> = []
+    checking_agents: Vec<str> = []
     notes_owner: str = ""
     notes_agent: str = ""
     notes_reply: str = ""

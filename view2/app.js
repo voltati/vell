@@ -20,6 +20,10 @@ const gits = new Map();    // chat -> branch and uncommitted count
 const files = new Map();   // chat -> attachments for the next message
 
 const idOf = item => item.id || item.root;
+/* Arrows that move a text caret are typing, not navigating. */
+const keyboardRing = on => document.documentElement.toggleAttribute("data-keys", on);
+addEventListener("keydown", event => { if (event.key === "Tab" || (event.key.startsWith("Arrow") && !event.target.closest?.("input, textarea, [contenteditable]"))) keyboardRing(true); }, true);
+addEventListener("pointerdown", () => keyboardRing(false), true);
 const chat = () => model.projects.find(item => idOf(item) === model.selected);
 const act = (op, fields = {}) => send(op, { chat: model.selected, ...fields });
 const folder = path => path.split("/").filter(Boolean).at(-1) || path;

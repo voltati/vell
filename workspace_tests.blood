@@ -1116,6 +1116,15 @@ test "usage limits give what is left, the reset and the pace" {
     assert account.note == "as of 5m ago"
 }
 
+test "a damaged byte costs one log line, not the whole log" {
+    provide { std.sys.MemFs } {
+        let bytes: Vec<u8> = [97u8, 10, 255, 10, 98, 10]
+        std.sys.Fs.write("/log.jsonl", bytes)?
+        let lines = log_lines("/log.jsonl")
+        assert lines.len() == 2 && lines[0] == "a" && lines[1] == "b"
+    }
+}
+
 test "usage counts every reply once and groups it by local day" {
     let rows: Vec<UsageRow> = []
     let seen: Set<str> = Set.new()
@@ -1134,11 +1143,12 @@ test "usage counts every reply once and groups it by local day" {
     assert east[0].day == today + 1
 
     let model = ""
+    let project = ""
     let total: u64 = 0
     let count = "{\"type\":\"event_msg\",\"timestamp\":\"2026-12-26T12:00:00Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":300},\"last_token_usage\":{\"input_tokens\":250,\"cached_input_tokens\":50,\"output_tokens\":50}}}}"
-    read_codex_line("{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt\"}}", 0, 0, mut model, mut total, mut rows)
-    read_codex_line(count, 0, 0, mut model, mut total, mut rows)
-    read_codex_line(count, 0, 0, mut model, mut total, mut rows)
+    read_codex_line("{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt\"}}", 0, 0, mut model, mut project, mut total, mut rows)
+    read_codex_line(count, 0, 0, mut model, mut project, mut total, mut rows)
+    read_codex_line(count, 0, 0, mut model, mut project, mut total, mut rows)
     assert rows.len() == 2
     assert rows[1].model == "gpt" && rows[1].input == 250
 
@@ -1149,6 +1159,14 @@ test "usage counts every reply once and groups it by local day" {
     assert page.bars[5].rows[0].input == 250 && page.bars[5].rows[0].cached == 50
     assert page.figures[0].value == "405"
     assert page.agents[0].agent == "codex" && page.agents[0].share == 74
+    let warned: Vec<str> = []
+    let low: Vec<UsageAccount> = [UsageAccount { agent: "claude", limits: [UsageLimit { label: "Weekly", left: 9 }] }]
+    assert low_limits(mut warned, low)[0] == "Claude Code Weekly: 9% left"
+    assert low_limits(mut warned, low).is_empty()
+    low[0].limits[0].left = 60
+    assert low_limits(mut warned, low).is_empty() && warned.is_empty()
+    assert csv_field("=1+1") == "\"'=1+1\"" && csv_field("a\"b") == "\"a\"\"b\""
+    assert usage_csv(rows, today, today).starts_with("date,agent,model,project,new_input,cached_input,output\n2026-12-27,")
     let quiet = UsagePage { days: 7 }
     usage_tokens(mut quiet, rows, today + 60)
     assert quiet.bars.is_empty()
